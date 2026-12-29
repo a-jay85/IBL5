@@ -1418,9 +1418,11 @@ _gc_path_under() {
 _gc_tmp_in_use() {
     local dir="$1" open args rc=0
     _gc_have "$WT_GC_LSOF" || return 2
-    # lsof can exit 1 and still print the table. An answer with no path at all
-    # is a failed probe.
-    open="$("$WT_GC_LSOF" -nP -Fn 2>/dev/null)" || true
+    # lsof can exit 1 and still print the table. A higher status (killed) or an
+    # answer with no path at all is a failed probe.
+    open="$("$WT_GC_LSOF" -nP -Fn 2>/dev/null)" || rc=$?
+    [ "$rc" -le 1 ] || return 2
+    rc=0
     grep -q '^n/' <<< "$open" || return 2
     _gc_path_under "$open" "$dir" n || rc=$?
     [ "$rc" -eq 1 ] || return "$rc"
@@ -1623,7 +1625,7 @@ _gc_tmp_stored_object() {
 # _gc_tmp_lends <copy> <real root>... — 0 = a repo outside <copy> borrows objects
 # from one inside it (git clone --shared or --reference) and would break without
 # it (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). Only repos below the temp
-# roots are searched. The search takes seconds, so it runs once, for the first copy
+# roots are searched. The search can take minutes, so it runs once, for the first copy
 # that every other check cleared. GC_TMP_LENT holds "<borrower>TAB<object dir>" lines,
 # or "failed" when the search could not finish, which keeps every copy of this run.
 _gc_tmp_lends() {
@@ -1638,9 +1640,11 @@ _gc_tmp_lends() {
         list="$(LC_ALL=C find "$@" \( -path '*/objects/pack' -o -path '*/objects/??' \) -prune \
             -o -type f -path '*/objects/info/alternates' -print 2>"$err")" || rc=$?
         # find exits 1 on Apple folders that macOS protects ("Operation not
-        # permitted"). Any other error may hide a borrower.
-        line="$(sed '/: Operation not permitted$/d' "$err")" || line="cannot read its errors"
-        if [ "$rc" != 0 ] && [ ! -s "$err" ]; then line="find exited $rc"; fi
+        # permitted") and on a folder that was deleted during the search, which
+        # borrows nothing. Any other error, or a killed find, may hide a borrower.
+        line="$(sed -e '/: Operation not permitted$/d' -e '/: No such file or directory$/d' "$err")" \
+            || line="cannot read its errors"
+        if [ "$rc" -gt 1 ] || { [ "$rc" != 0 ] && [ ! -s "$err" ]; }; then line="find exited $rc"; fi
         rm -f "$err"
         if [ -n "$line" ]; then log "tmp-copies: borrower search failed: ${line%%$'\n'*}"; return 2; fi
         GC_TMP_LENT=$'\n'
@@ -1782,6 +1786,17 @@ reap_tmp_copies() {
                 1) ;;
                 *) log "tmp-copies keep $copy: probe error"; continue ;;
             esac
+            # The checks above can take minutes. Ask again whether someone came back.
+            rc=0; _gc_tmp_in_use "$top" || rc=$?
+            case "$rc" in
+                0) log "tmp-copies keep $copy: in use since the checks began"; continue ;;
+                1) ;;
+                *) log "tmp-copies keep $copy: probe error"; continue ;;
+            esac
+            if ! recent="$(find "$copy" -cnewer "$ref" -print -quit 2>/dev/null)"; then
+                log "tmp-copies keep $copy: unreadable"; continue
+            fi
+            if [ -n "$recent" ]; then log "tmp-copies keep $copy: changed since the checks began"; continue; fi
             if ! _gc_do rm -rf -- "$copy"; then
                 log "tmp-copies delete failed $copy"; failed=1
                 # rm may have removed the folder that marks a copy. Put it back, or

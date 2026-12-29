@@ -3086,7 +3086,8 @@ mkdir -p "$CD/findwrap"; FIND_BIN="$(command -v find)"
 {
     printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$FIND_BIN"
     printf 'case "$*" in *info/alternates*) ;; *) exit "$rc" ;; esac\n'
-    printf '[ -z "$STUB_FIND_MSG" ] || printf "%%s\\n" "$STUB_FIND_MSG" >&2\nexit 1\n'
+    printf '[ -z "$STUB_FIND_HOOK" ] || { sh "$STUB_FIND_HOOK"; exit "$rc"; }\n'
+    printf '[ -z "$STUB_FIND_MSG" ] || printf "%%s\\n" "$STUB_FIND_MSG" >&2\nexit "${STUB_FIND_RC:-1}"\n'
 } > "$CD/findwrap/find"; chmod +x "$CD/findwrap/find"
 # Only an archive ref, which expires, holds this file's content.
 mkdir -p "$R/archived/ibl5/classes"; printf 'archived\n' > "$R/archived/ibl5/classes/A.php"
@@ -3108,6 +3109,8 @@ rt "${TC[@]}" STUB_LSOF_ERR=1 -- --force
 log_has "tmp-copies keep $R/bare: probe error" || note_err "lsof failure not kept"
 rt "${TC[@]}" WT_GC_LSOF= -- --force
 log_has "tmp-copies keep $R/bare: probe error" || note_err "missing lsof not kept"
+rt "${TC[@]}" STUB_LSOF_RC=137 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "killed lsof not kept"
 same || note_err "a failed probe deleted something"
 rt "${TC[@]}" WT_GC_TMP_DAYS=0 STUB_LSOF_OUT="$CD/lsof-none" -- --force
 chk_rc "TMP_DAYS=0" 1
@@ -3124,10 +3127,30 @@ for msg in "find: $R/shut: Permission denied" "find: $R/shut: Input/output error
     log_has "tmp-copies: borrower search failed: ${msg:-find exited 1}" || note_err "search error not named: $msg"
     same || note_err "a failed borrower search deleted something: $msg"
 done
-# macOS protects some Apple folders from every search, so that error alone is no failure.
-rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="find: $R/apple: Operation not permitted" \
-    STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
-log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "a protected Apple folder blocked every delete"
+# macOS protects some Apple folders from every search, and a folder can be deleted
+# during the search. Those errors alone are no failure, but a killed find is one.
+for msg in "find: $R/apple: Operation not permitted" "find: $R/brief: No such file or directory"; do
+    rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
+    log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "a harmless search error blocked every delete: $msg"
+done
+rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_FIND_RC=137 \
+    STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies: borrower search failed: find exited 137" || note_err "killed search not named"
+same || note_err "a killed borrower search deleted something"
+# Someone comes back to copy "a" while the search for its borrowers runs. The cutoff
+# is 2 seconds from now: after the setup, before the new file.
+mkdir -p "$CD"/race-{write,open}/{a,idle}/ibl5/classes
+cp "$CD/lsof-none" "$CD/lsof-race"
+printf 'sleep 4\nprintf new > "%s"\n' "$CD/race-write/a/ibl5/classes/New.php" > "$CD/hook-write"
+printf 'printf "n%%s\\n" "%s" >> "%s"\n' "$CD/race-open/a/x" "$CD/lsof-race" > "$CD/hook-open"
+for c in write open; do
+    rt "${TC[@]}" WT_GC_TMP_NOW="$(( $(date +%s) + 2 * 86400 + 2 ))" WT_GC_TMP_ROOTS="$CD/race-$c" \
+        PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_HOOK="$CD/hook-$c" STUB_LSOF_OUT="$CD/lsof-race" -- --force
+    [ -d "$CD/race-$c/a/ibl5/classes" ] || note_err "a copy was deleted after a late $c"
+    [ ! -e "$CD/race-$c/idle/ibl5" ] || note_err "the idle copy beside a late $c was not deleted"
+    case "$c" in write) why="changed" ;; *) why="in use" ;; esac
+    log_has "tmp-copies keep $CD/race-$c/a: $why since the checks began" || note_err "late $c not named"
+done
 rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
 chk_rc TC1 0
 for c in bare notes/repo jsb known cprepo; do [ -e "$R/$c" ] && note_err "$c not deleted"; done

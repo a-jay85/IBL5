@@ -1118,14 +1118,35 @@ def _diff_of(files):
     ({"engine/a.go": ["+x := 1"]}, set()),
     ({"ibl5/docs/a.md": ["+# Heading"]}, set()),
     ({PHP: ["+$a = 1;"], "ibl5/docs/a.md": ["+<!-- note -->"]}, {1, 2, 3}),
+    ({"ibl5/phpstan.neon": ["+    # why this path is left out"]}, {1, 2, 5}),
+    ({"ibl5/phpstan.neon": ["+    level: 9"]}, set()),
+    ({"ibl5/a.json": ["+  // why"]}, {1, 2, 5}),
+    ({"ibl5/a.json": ['+  "url": "https://example.com"']}, set()),
+    ({"docker/a.cnf": ["+; why"]}, {1, 2, 5}),
+    ({"ibl5/phpunit.xml": ["+<!-- why -->"]}, {1, 2, 5}),
+    ({"Dockerfile": ["+# why"]}, {1, 2, 5}),
+    ({"ibl5/docs/a.md": ["+<!-- note -->"]}, set()),
+    ({PHP: ["+$a = 1;"], "ibl5/phpstan.neon": ["+# why"]}, {1, 2, 3, 5}),
 ], ids=["php-comment", "php-trailing-comment", "php-bare", "removed-comment", "shell-shebang",
         "bin-script-comment", "bin-script-trailing", "shell-trailing-context", "shell-trailing-removed",
         "shell-hash-and-dashes-in-code", "python-division", "python-trailing", "yaml-trailing",
-        "sql-trailing", "js-trailing", "js-trailing-block", "css-colour", "engine-comment", "engine-bare", "docs-only", "docs-comment-ignored"])
+        "sql-trailing", "js-trailing", "js-trailing-block", "css-colour", "engine-comment", "engine-bare", "docs-only", "docs-comment-ignored",
+        "neon-comment", "neon-bare", "json-comment", "json-url", "ini-comment", "xml-comment",
+        "suffixless-comment", "docs-comment-only", "config-comment-beside-code"])
 def test_sections_rules(files, expected):
     diff = _diff_of(files)
     assert seats.pick_sections(list(files), diff) == expected
-    assert seats.seat_skips("a", list(files), diff) is (not expected)
+    # Engine code without a comment launches the seat with no section to run.
+    skips = not expected and not any(f.startswith("engine/") for f in files)
+    assert seats.seat_skips("a", list(files), diff) is skips
+
+
+def test_engine_code_without_a_comment_still_runs_seat_a(tmp_path):
+    path = "engine/x.go"
+    assert not seats.seat_skips("a", [path], _diff_of({path: ["-a := 1", "+a := 2"]}))
+    r = _repo(tmp_path, change={path: "package x\n\nvar a = 2\n"})
+    prompt = seats.build_prompt(r["root"], _case(r), "a", tmp_path / "tree")
+    assert "Run these sections: none." in prompt
 
 
 @pytest.mark.parametrize("path, skips", [

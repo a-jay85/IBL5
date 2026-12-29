@@ -980,6 +980,8 @@ _SECTION_RE = re.compile(r"^### Section (?P<num>\d+): (?P<title>.+?)\s*$")
 _PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
 _CODE_SUFFIXES = frozenset(
     ".php .go .js .mjs .ts .tsx .css .py .sh .sql .yml .yaml".split())
+# Files that are no code file but can carry a code comment. Prose files are not among them.
+_CONFIG_SUFFIXES = frozenset(".neon .toml .ini .conf .cnf .json .jsonc .xml .html".split())
 # A line that is a comment, by language. `#main {` and `* {` are selectors in CSS, `#name` is a
 # private field in JS, and `* FROM` is a column list in SQL. A bin/ script has no suffix and can
 # be shell, Python or PHP.
@@ -988,12 +990,14 @@ _SLASH_LINE = r"//|/\*|\*\s|<!--"
 _COMMENT_LINES = {
     ".css": r"/\*|\*\s(?!\s*[>+~.#:\[{]|.*[{,]\s*(?:/\*.*)?$|.*\{.*\})",
     ".sql": rf"--\s|/\*|\*\s(?!\s*from\b)|{_HASH_LINE}",
-    **dict.fromkeys((".py", ".sh", ".yml", ".yaml"), _HASH_LINE),
+    **dict.fromkeys((".py", ".sh", ".yml", ".yaml", ".neon", ".toml"), _HASH_LINE),
+    **dict.fromkeys((".ini", ".conf", ".cnf"), rf"{_HASH_LINE}|;"),
     **dict.fromkeys((".php", ""), rf"{_SLASH_LINE}|{_HASH_LINE}"),
 }
 # A comment after code, by language: `#` is no comment in CSS, `--` is an operator in PHP and an
 # argument in a shell call, and `//` is a division in Python.
-_HASH_SUFFIXES = frozenset(("", ".py", ".sh", ".yml", ".yaml"))  # "" is a bin/ script
+_HASH_SUFFIXES = frozenset(  # "" is a bin/ script or a file such as Dockerfile
+    ("", ".py", ".sh", ".yml", ".yaml", ".neon", ".toml", ".ini", ".conf", ".cnf"))
 _HASH_TAIL_RE = re.compile(r"\s#")
 _SQL_TAIL_RE = re.compile(r"\s(?:--\s|/\*|#)")
 _SLASH_TAIL_RE = re.compile(r"\s(?://|/\*|<!--)")
@@ -1083,6 +1087,11 @@ def _is_code(path: str) -> bool:
     return p.suffix in _CODE_SUFFIXES or (not p.suffix and "bin" in p.parts[:-1])
 
 
+def _can_hold_comment(path: str) -> bool:
+    suffix = PurePosixPath(path).suffix
+    return not suffix or suffix in _CODE_SUFFIXES or suffix in _CONFIG_SUFFIXES
+
+
 def _has_comment(path: str, line: str) -> bool:
     """True when an added or context line of a diff carries a code comment."""
     if line[:1] not in (" ", "+"):
@@ -1094,27 +1103,32 @@ def _has_comment(path: str, line: str) -> bool:
     return bool(re.match(rf"\s*(?:{whole})", line[1:], re.I) or tail.search(line[1:]))
 
 
+def _diff_has_comment(diff: str) -> bool:
+    return any(_can_hold_comment(path) and any(_has_comment(path, ln) for ln in section.splitlines())
+               for path, section in sql_comments.diff_sections(diff) or [])
+
+
 def pick_sections(files: list[str], diff: str) -> set[int]:
-    """Agent A's sections for a diff, by the rules in SKILL.md. Section 4 is always off."""
-    code = {f for f in files if _is_code(f)}
-    if not code:
+    """Agent A's sections for a diff, by the rules in SKILL.md. Section 4 is always off.
+
+    An empty set is no skip: the live skill still launches the seat on engine code without a
+    comment, with every section left out."""
+    if seat_skips("a", files, diff):
         return set()
     picked: set[int] = set()
     if not all(f.startswith("engine/") for f in files):
         picked |= {1, 2}
         if any(f.endswith(".php") for f in files):
             picked.add(3)
-    for path, section in sql_comments.diff_sections(diff) or []:
-        if path in code and any(_has_comment(path, ln) for ln in section.splitlines()):
-            picked.add(5)
-            break
+    if _diff_has_comment(diff):
+        picked.add(5)
     return picked
 
 
 def seat_skips(seat: str, files: list[str], diff: str) -> bool:
     """True when the live skill would not launch this seat on the diff."""
     if seat == "a":
-        return not pick_sections(files, diff)
+        return not any(_is_code(f) for f in files) and not _diff_has_comment(diff)
     # SKILL.md launches Agent E for any file under a bin/ directory. is_agent_e_path does not
     # know every such file, for example bin/lib/x.py.
     if any("bin" in PurePosixPath(p).parts[:-1] for p in files):

@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-12-21
+last_verified: 2026-12-29
 ---
 
 # JSB per-call trace capture
@@ -106,6 +106,19 @@ The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) 
 A capture or golden change needs the plan's `golden_change:` reason unless the parity lane or trace evidence supplies one. Red CI and the plan-fidelity verdict still hold a lane PR.
 
 When a replay result blocks a row, the parity loop parks that row and starts the next untraced row. The owner hears once, through the `all-parked` blocker, when no untraced row is left and no port is in flight. A new recording of a parked row lets the loop retry it.
+
+## Captures from a forced branch side
+
+A branch row can carry forced passes. The loop adds one pass for each side that no recorded season reached. Each pass changes one path through the routine for one call, and then the hook puts the original code back.
+
+- Records from a forced pass come from a made-up state. They prove what the routine does with its `in` values.
+- They do not show that a season reaches that side. Do not use later records from the same run as a replay reference.
+- When the row lists both sides, the pinned test must assert both.
+- The loop blocks a row whose passes did not all run.
+
+### Turning the loop back on
+
+A milestone PR can land while the parity loop is off. `bin/post-merge-steps/jsb-parity-rearm` loads the watcher. The T3 task has its own switch, so turn it on through `schedule_task`. A webhook sent while the task is off is lost. The watcher sends an unchanged state again after 6 hours.
 
 ## Rows blocked on a richer capture
 

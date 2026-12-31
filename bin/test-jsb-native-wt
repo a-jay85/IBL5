@@ -635,6 +635,28 @@ run_landed pjl-held "" "" "$PJL_HOLD"
 h_eq "landed_hold_unknown: exit 1" 1 "$RC"
 h_contains "landed_hold_unknown: unverified" "$OUT" "jsb-native unverified: git cannot open unknown"
 
+# The nested checkout moved off the held commit. It passes, but the record still counts.
+mknest pjl-moved
+add_commit "$DEST" pjl-moved.txt one
+PJL_SHA="$(git -C "$DEST" rev-parse HEAD)"
+printf 'HEAD %s\n' "$PJL_SHA" > "$PJL_HOLD"
+setup git_q -C "$DEST" checkout -q --detach origin/main
+run_landed "$(basename "$WT")"
+h_eq "landed_moved_unheld: exit 0" 0 "$RC"
+run_landed "$(basename "$WT")" "" "" "$PJL_HOLD"
+h_eq "landed_moved_held: exit 1" 1 "$RC"
+h_contains "landed_moved_held: records the commit again" "$OUT" "jsb-native at: HEAD $PJL_SHA"
+# A later commit rewrites the held one and lands. The passing branch answers for both.
+setup git_q -C "$DEST" checkout -q b-pjl-moved
+add_commit "$DEST" pjl-moved.txt two
+land pjl-moved
+run_landed "$(basename "$WT")" "" "" "$PJL_HOLD"
+h_eq "landed_moved_rewritten_landed: exit 0" 0 "$RC"
+h_eq "landed_moved_rewritten_landed: silent" "" "$OUT"
+printf 'HEAD unknown\n' > "$PJL_HOLD"
+run_landed "$(basename "$WT")" "" "" "$PJL_HOLD"
+h_eq "landed_moved_unknown_record: exit 0" 0 "$RC"
+
 mknest pjl-offline
 add_commit "$DEST" pjl-offline.txt one
 setup git_q -C "$JSB" remote set-url origin "$TMP/nowhere.git"

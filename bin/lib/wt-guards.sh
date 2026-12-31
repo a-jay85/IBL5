@@ -450,11 +450,13 @@ _jsb_check_commits() {
 # Looks first in the plan's worktrees: the given one, then <root>/<name> for the slug, the
 # branch, and every branch bin/wt-new recorded for the plan. With no nested checkout left it
 # looks for branches of those names in the main jsb-native repo, and last at the commits an
-# earlier hold recorded.
+# earlier hold recorded. A hold record is judged even when a checkout passes, because a
+# checkout can move off the held commit.
 plan_jsb_native_landed() {
     local main="$1/jsb-native" root=$2 slug=$3 hold="${6:-}"
     local key owner name sha wt out found=0 bad=0
-    local -a names=("$3") wts=("${5:-}") heads=()
+    local -a names=("$3") wts=("${5:-}") heads=() tips=()
+    local tip covered
     local -A seen=()
     [ -z "${4:-}" ] || names+=("$4")
     while read -r key owner; do
@@ -469,6 +471,7 @@ plan_jsb_native_landed() {
         # A link is the shared checkout, so its branch is not this plan's work.
         [ -e "$wt/jsb-native" ] && [ ! -L "$wt/jsb-native" ] || continue
         if [ -e "$wt/jsb-native/.git" ]; then found=1; fi
+        if tip=$(git -C "$wt/jsb-native" rev-parse -q --verify HEAD 2>/dev/null); then tips+=("$tip"); fi
         out=$(_jsb_check_merged "$wt") && continue
         # Uncommitted files do not hold a plan here: bin/wt-remove already keeps that worktree.
         if [[ "$out" == 'jsb-native unverified: uncommitted files in jsb-native'* ]]; then
@@ -480,7 +483,7 @@ plan_jsb_native_landed() {
         printf '%s\njsb-native at: %s %s\n' \
             "${out:-jsb-native unverified: the check on $wt printed nothing}" "$name" "$sha"
     done
-    [ "$found$bad" = 00 ] || return "$bad"
+    [ "$found$bad" = 00 ] || [ -f "$hold" ] || return "$bad"
 
     # git skips a broken .git and answers for the IBL5 repo above it.
     if [ ! -e "$main/.git" ] \
@@ -501,13 +504,21 @@ plan_jsb_native_landed() {
         seen[$name]=1
         git -C "$main" show-ref --verify --quiet "refs/heads/$name" || continue
         found=1
+        if tip=$(git -C "$main" rev-parse -q --verify "refs/heads/$name" 2>/dev/null); then tips+=("$tip"); fi
         out=$(_jsb_check_ref "$main" "refs/heads/$name") && continue
         bad=1
         sha=$(git -C "$main" rev-parse -q --verify "refs/heads/$name" 2>/dev/null) || sha=unknown
         printf 'jsb-native branch %s in %s:\n%s\njsb-native at: %s %s\n' "$name" "$main" "$out" "$name" "$sha"
     done
-    [ "$found" -eq 0 ] || return "$bad"
     for sha in ${heads[@]+"${heads[@]}"}; do
+        # "unknown" names no commit, so work found above answers for it.
+        if [ "$sha" = unknown ] && [ "$found" -eq 1 ]; then continue; fi
+        # A checkout or branch judged above that holds the commit already answered for it.
+        covered=0
+        for tip in ${tips[@]+"${tips[@]}"}; do
+            if git -C "$main" merge-base --is-ancestor "$sha" "$tip" 2>/dev/null; then covered=1; fi
+        done
+        [ "$covered" -eq 0 ] || continue
         out=$(_jsb_check_ref "$main" "$sha") && continue
         bad=1
         printf 'jsb-native commit %s, recorded by an earlier hold:\n%s\njsb-native at: HEAD %s\n' "$sha" "$out" "$sha"

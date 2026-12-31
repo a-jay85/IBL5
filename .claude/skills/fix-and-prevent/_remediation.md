@@ -1,15 +1,11 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 ---
 
 # /fix-and-prevent remediation procedure
 
-Shared include. Two callers:
-
-- `.claude/skills/fix-and-prevent/SKILL.md` reads it by path (same directory).
-- `.claude/review-shared/_phase65-remediation.md` loads it with
-  `git show <MASTER_SHA>:.claude/skills/fix-and-prevent/_remediation.md`.
+Shared include. `.claude/skills/fix-and-prevent/SKILL.md` reads it by path (same directory).
 
 Callers MUST declare their mode at invocation. Write one of these two lines
 into the run notes before step 1, verbatim:
@@ -165,14 +161,16 @@ covers the same surface, comment on it and file nothing new. Otherwise run the
 `bin/backlog new <label> "<title>" "<body>"` command from Step 3. Legacy
 markdown IDs survive as title prefixes (e.g. `E46: <title>`).
 
-In `Mode: in-PR`, file in descending severity order. `bin/backlog new` keeps each origin PR to 3 follow-up issues and folds the fourth and later into a roll-up on the third, so filing order decides which findings keep a standalone issue. The full rule is the **Order and cap** bullet in `.claude/review-shared/_phase65-remediation.md`.
+In `Mode: in-PR`, file in descending severity order: blocking findings first, then notes, each group in the order the review listed it. `bin/backlog new` keeps each origin PR to 3 follow-up issues, counted on GitHub across all filers, and folds the fourth and later into a roll-up on the third. Filing order therefore decides which findings keep a standalone issue. The stderr line `followcap: exists #N` means this PR already has the item. Keep its title unchanged and move to the next finding.
 
 Filing rules. A finding whose only location is a file the PR deletes or renames
 away gets no issue. A finding with no nameable failure scenario gets no issue.
 A cosmetic-only finding (wording, formatting, comment style, naming with no
 behavior change) is fixed now or dropped. It is never filed. In `Mode: in-PR`,
-also apply the file-after-the-last-fix rule in
-`.claude/review-shared/_phase65-remediation.md` step 3.
+also file after the last fix. Write issues only once every fix for this pass is
+in the tree. Re-check any issue filed earlier in the run against `git diff HEAD`,
+and close each one the final diff resolved with
+`bin/backlog close <n> "resolved in-PR by <pr-url>"`.
 
 `bin/backlog new` rejects a body that breaks the first two lines below, so write
 them first. Line 1 is the origin PR URL alone

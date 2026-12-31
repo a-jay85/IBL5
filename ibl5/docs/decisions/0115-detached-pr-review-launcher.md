@@ -1,6 +1,6 @@
 ---
 description: Why /pr-ready fires bin/pr-review-now as a detached launcher with its own slot namespace instead of running the review inline.
-last_verified: 2026-11-23
+last_verified: 2026-12-31
 ---
 
 # ADR-0115: Detached `/pr-review` launcher with its own slot namespace
@@ -38,7 +38,7 @@ The Decision above records `bin/test-pr-review-now` as 9 cases and names `bin/te
 - `bin/test-pr-review-now` — its harness.
 - `bin/post-plan-fleet` — the mirrored architecture (renamed from `bin/pr-ready-now` (example) when /pr-ready was retired). <!-- slop-ok -->
 - `.claude/skills/pr-ready/scripts/review-owed.sh` (example) — the fire path, including the live-slot skip. (script deleted when /pr-ready was retired) <!-- slop-ok -->
-- `.claude/review-shared/_phase7-verdict.md` — the terminator amendment naming this as the one permitted action. <!-- slop-ok -->
+- `.claude/review-shared/_phase7-verdict.md` (example) — the terminator amendment naming this as the one permitted action. <!-- slop-ok -->
 
 ## Addendum (2026-09-22) — launcher renamed, skill retired <!-- slop-ok -->
 

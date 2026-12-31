@@ -1074,7 +1074,7 @@ _precheck_bucket() {
 #
 # The tree comparison is load-bearing, not belt-and-braces. The sticky comment is edited
 # in place and therefore renders at its original timeline position forever, above every
-# commit that has landed since (_phase7-verdict.md records PR #2083: verdict written, then
+# commit that has landed since (seen on PR #2083: verdict written, then
 # six further commits, comment untouched). A bare "the comment says READY" test honours a
 # verdict for a tree that no longer exists.
 #

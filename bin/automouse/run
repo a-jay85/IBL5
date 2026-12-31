@@ -2121,15 +2121,77 @@ dispose_entry() {
     return "$rc"
 }
 
+# plan_jsb_landed <plan_name> <slug> [branch]: 0 when none of the plan's jsb-native commits
+# is missing from jsb-native origin/main. 1 when some are or git could not tell, with the
+# reason on stdout (empty when the library itself failed). Rules and lookup order:
+# plan_jsb_native_landed in bin/lib/wt-guards.sh.
+plan_jsb_landed() {
+    local plan_name=$1 slug=$2 branch="${3:-}" wt
+    [ -n "$branch" ] || branch=$(automouse_branch_for_plan "$plan_name" "$slug")
+    # The resolver logs a post-plan message that would mislead here.
+    wt=$(LOG=/dev/null; automouse_worktree_for_plan "$plan_name" "$slug") || wt=""
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" \
+        && plan_jsb_native_landed "$REPO" "$WORKTREES_ROOT" "$slug" "$branch" "$wt" \
+               "$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold" ) 2>/dev/null
+}
+
+# hold_plan_jsb_unmerged <plan_name> <slug> <pr_state> <pr_url> <site> <why>: the PR counts as
+# shipped but jsb-native work did not land. Moves the plan to skipped/ with an owner-hold
+# report. Keeps the worktree, which holds the work, and the handoff, whose branch the
+# self-heal merged sweep needs. That sweep files the plan as done once both parts land.
+# Prints nothing on stdout.
+hold_plan_jsb_unmerged() {
+    local plan_name=$1 slug=$2 pr_state=$3 pr_url=$4 site=$5 why=$6 hold report
+    hold="$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold"
+    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${slug}.md"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$NIGHTLY_DIR/reports"
+    # Before the move, so a sweep that sees the plan in skipped/ also sees the record.
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" && jsb_native_hold_write "$hold" "$why" ) 2>/dev/null \
+        || printf 'HEAD unknown\n' > "$hold"
+    dispose_entry "$plan_name" skipped 2>/dev/null || true
+    touch -h -- "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
+    {
+        printf 'Plan "%s" is not done. Its IBL5 PR is %s, but automouse could not show that its jsb-native work is on jsb-native origin/main.\n\n' \
+            "$slug" "$pr_state"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        printf -- '- PR: %s\n- Checked at: %s\n\n' "$pr_url" "$site"
+        printf '```\n%s\n```\n\n' "${why:-The check itself failed to run.}"
+        printf 'Fix:\n  1. Push the jsb-native branch named above and open a PR into main.\n'
+        printf '  2. Squash-merge it. Once the IBL5 PR is merged too, the next automouse run moves this plan to done/.\n\n'
+        printf 'If the check says unverified, the next run tries again by itself after the IBL5 PR merges.\n\n'
+        printf 'To drop the jsb-native work and close the plan:\n  mv %q %q && rm -f %q\n' \
+            "$NIGHTLY_DIR/skipped/$plan_name" "$NIGHTLY_DIR/done/" "$hold"
+    } > "$report"
+    echo "Loop-side disposition ($site): PR $pr_state ($pr_url), but jsb-native work is not on origin/main. Holding $plan_name in skipped/." >> "$LOG"
+}
+
 # Loop-side terminal disposition: the branch has an OPEN or MERGED PR, so this plan
 # is finished regardless of what the agent did or did not do. Moves the plan to done/,
 # removes the handoff, clears the attempt sidecars, and writes a minimal completion
 # report if the agent did not write one. Caller owns lock release and control flow.
+# A plan with jsb-native commits missing from jsb-native origin/main goes to skipped/ instead.
+# Optional arg 6 is the branch, for a caller that knows it from somewhere other than the handoff.
 dispose_plan_done() {
     local plan_name=$1 slug=$2 pr_state=$3 pr_url=$4 site=$5
     local reports_dir="$NIGHTLY_DIR/reports"
-    local report
+    local report unlanded
     report="$reports_dir/$(date +%Y-%m-%d)-done-${slug}.md"
+    rm -f "$QUEUE_DIR/${plan_name}.attempts" \
+          "$QUEUE_DIR/${plan_name}.failure" \
+          "$QUEUE_DIR/${plan_name}.cap-refunds" \
+          "$QUEUE_DIR/${plan_name}.env-reports" \
+          "$QUEUE_DIR/${plan_name}.prefire-refunds" \
+          "$QUEUE_DIR/${plan_name}.wt-fail" \
+          "$QUEUE_DIR/${plan_name}.plan-defect"
+    # Every "the PR shipped, so the plan is done" path runs through here, so the
+    # jsb-native check sits here (backlog#2785). It reads the handoff, which is removed below.
+    if ! unlanded=$(plan_jsb_landed "$plan_name" "$slug" "${6:-}"); then
+        hold_plan_jsb_unmerged "$plan_name" "$slug" "$pr_state" "$pr_url" "$site" "$unlanded"
+        return 0
+    fi
     mkdir -p "$NIGHTLY_DIR/done" "$reports_dir"
     dispose_entry "$plan_name" "done" 2>/dev/null || true
     # The morning digest selects done/ entries by their OWN mtime — the disposition date
@@ -2137,14 +2199,7 @@ dispose_plan_done() {
     # time), so stamp the moved entry now. -h touches the LINK, never its target, and works on
     # a broken symlink; a failed/absent mv leaves nothing to touch, hence `|| true`.
     touch -h -- "$NIGHTLY_DIR/done/$plan_name" 2>/dev/null || true
-    rm -f "$QUEUE_DIR/${plan_name}.attempts" \
-          "$QUEUE_DIR/${plan_name}.failure" \
-          "$QUEUE_DIR/${plan_name}.cap-refunds" \
-          "$QUEUE_DIR/${plan_name}.env-reports" \
-          "$QUEUE_DIR/${plan_name}.prefire-refunds" \
-          "$QUEUE_DIR/${plan_name}.wt-fail" \
-          "$QUEUE_DIR/${plan_name}.plan-defect" \
-          "$HANDOFF_DIR/${plan_name}.json"
+    rm -f "$HANDOFF_DIR/${plan_name}.json" "$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold"
     if [ ! -f "$report" ]; then
         {
             printf 'Automouse disposed "%s" to done/ — branch PR is %s.\n\n' "$slug" "$pr_state"
@@ -2206,7 +2261,7 @@ dispose_resumed_postplan_lock() {
     if wtlock_branch_live "$branch" >/dev/null; then return 1; fi
     if [ "$slug" != "$branch" ] && wtlock_branch_live "$slug" >/dev/null; then return 1; fi
     pr=$(automouse_pr_state "$branch") || return 1
-    dispose_plan_done "$plan_name" "$slug" "${pr%% *}" "${pr#* }" resumed-postplan
+    dispose_plan_done "$plan_name" "$slug" "${pr%% *}" "${pr#* }" resumed-postplan "$branch"
 }
 
 # Postplan no-worktree disposition. Called when the postplan phase has no worktree

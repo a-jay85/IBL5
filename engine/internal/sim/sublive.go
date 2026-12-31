@@ -253,14 +253,67 @@ func (t *teamState) picksPastFoulLimit(picks [5]int) bool {
 	return false
 }
 
+// refillRecords is how many league records the closing refill reads.
+const refillRecords = 15
+
+// buildRefillPool lists the players the closing refill can pick. JSB reads raw
+// league records there (0x4e03bc to 0x4e03e6), not the game roster, and starts
+// one record early. Team N gets the last record of team N-1, then its own first
+// 14. Nothing checks who dressed, so a player who came in hurt can be put on the
+// floor.
+//
+// A player off the game roster has no rates and no energy in JSB: the league
+// load zeroes them and the game setup fills them only for the roster. A player
+// who dressed earlier in the same JSB process may keep old rates. The engine
+// cannot see that, so he gets zeros too.
+func (t *teamState) buildRefillPool(allPlayers []bundle.Player) {
+	first := (t.teamID - 1) * franchiseRecords
+	for _, p := range allPlayers {
+		if p.Ordinal <= 0 || p.Ordinal < first || p.Ordinal >= first+refillRecords {
+			continue
+		}
+		if dressed, ok := t.playerByPID[p.PID]; ok {
+			p = dressed
+		} else {
+			p = withoutRates(p)
+			if t.undressed == nil {
+				t.undressed = make(map[int]bool)
+			}
+			t.undressed[p.PID] = true
+		}
+		t.refillPool = append(t.refillPool, p)
+	}
+	for _, p := range t.refillPool {
+		t.playerByPID[p.PID] = p
+	}
+	slices.SortStableFunc(t.refillPool, func(a, b bundle.Player) int { return a.Ordinal - b.Ordinal })
+}
+
+// withoutRates returns the player with every per-game rate at zero. Composites
+// is set and the count ratings are cleared so that no rating stand-in fills a
+// zero back in.
+func withoutRates(p bundle.Player) bundle.Player {
+	return bundle.Player{
+		PID: p.PID, Name: p.Name, TeamID: p.TeamID, Ordinal: p.Ordinal, Pos: p.Pos,
+		OO: p.OO, OD: p.OD, DriveOff: p.DriveOff, DD: p.DD,
+		PO: p.PO, PD: p.PD, TransOff: p.TransOff, TD: p.TD,
+		Composites: true,
+	}
+}
+
 // rosterOrderPicks ports the refill that closes the sweep (0x4e0328 to
-// 0x4e0496): the first five named players in roster order who are short of six
+// 0x4e0496): the first five named players in record order who are short of six
 // fouls, one per slot. It reads no injury, depth or energy, and draws nothing.
-// A slot with nobody left stays 0.
+// A slot with nobody left stays 0. A bundle without record numbers uses the game
+// roster instead of the records.
 func (t *teamState) rosterOrderPicks() [5]int {
 	var picks [5]int
 	n := 0
-	for _, p := range t.roster {
+	pool := t.refillPool
+	if len(pool) == 0 {
+		pool = t.roster
+	}
+	for _, p := range pool {
 		if n == len(picks) {
 			break
 		}

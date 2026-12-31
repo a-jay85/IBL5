@@ -2360,17 +2360,21 @@ fi
 # PRD points to the review-shared directory where moved scripts and includes now live.
 PRD="$SCRIPT_DIR/../.claude/review-shared"
 
-# --- case: post-plan-fleet aborts when review-shared assets absent --------------------
-# Static assertion: verify bin/post-plan-fleet contains the Phase 4d gate that checks for
-# review-shared/scripts/digest.sh before running. Behavioral test would need to remove the
-# file from the main checkout (ROOT), not the worktree — not safe to do here.
-if should_run "post-plan-fleet-digest-gate"; then
+# --- case: post-plan-fleet startup checks -------------------------------------------------
+# A checkout with bin/post-plan-now passes startup with no review-shared assets, and a root
+# without it is refused. The stop-verb plus --dry-run conflict sits right after the startup
+# checks and exits, so reaching its message proves startup passed and nothing fires.
+if should_run "fleet-startup-checks"; then
 begin_case
-grep -qF 'review-shared/scripts/digest.sh' "$SCRIPT_DIR/../bin/post-plan-fleet" \
-  || fail "post-plan-fleet: review-shared/scripts/digest.sh gate missing from bin/post-plan-fleet"
-grep -qF 'repo may be missing review assets' "$SCRIPT_DIR/../bin/post-plan-fleet" \
-  || fail "post-plan-fleet: Phase 4d abort message 'repo may be missing review assets' missing from bin/post-plan-fleet"
-end_case post-plan-fleet-digest-gate
+_fsr="$SCRATCH/fleet-startup"; mkdir -p "$_fsr/ok/.git" "$_fsr/ok/bin" "$_fsr/bare/.git"
+: > "$_fsr/ok/bin/post-plan-now"
+_o="$(POST_PLAN_FLEET_ROOT="$_fsr/ok" bash "$SCRIPT_DIR/post-plan-fleet" --stop-all --dry-run 2>&1)" && _rc=0 || _rc=$?
+[[ $_rc -eq 2 ]] || fail "fleet-startup-checks: stop verb plus --dry-run exited $_rc, want 2 (out: $_o)"
+grep -qF 'cannot be combined with --go or --dry-run' <<<"$_o" || fail "fleet-startup-checks: did not get past startup (out: $_o)"
+_o="$(POST_PLAN_FLEET_ROOT="$_fsr/bare" bash "$SCRIPT_DIR/post-plan-fleet" --dry-run 2>&1)" && _rc=0 || _rc=$?
+[[ $_rc -eq 1 ]] || fail "fleet-startup-checks: root without bin/post-plan-now exited $_rc, want 1"
+grep -qF 'no bin/post-plan-now' <<<"$_o" || fail "fleet-startup-checks: wrong refusal (out: $_o)"
+end_case fleet-startup-checks
 fi
 
 # --- case 19: E15 rebase delegate is never told to push ----------------------------------
@@ -2388,413 +2392,18 @@ grep -qiE '(NOT|may not|must not) run.*git push' "$REBASE" \
 end_case e15-delegate-no-push
 fi
 
-# --- case 22: new pr-ready companions carry doc-freshness frontmatter --------------------
-# bin/check-docs' IN_SCOPE_GLOBS covers .claude/skills/*/SKILL.md but NOT _*.md, so nothing
-# else in the repo enforces this. The two PRE-EXISTING companions predate the convention and
-# are deliberately excluded rather than retrofitted in an unrelated PR.
-if should_run "pr-ready-companion-frontmatter"; then
+
+# --- case: pins on live files that outlived the merge-digest-shape case -------------------
+if should_run "review-shared-live-file-pins"; then
 begin_case
-for _c in _phase65-remediation.md _phase7-verdict.md; do
-    grep -qx -- '---' < <(head -1 "$PRD/$_c") \
-        || fail "$_c does not open with a YAML frontmatter fence"
-    grep -q '^description: ' < <(head -5 "$PRD/$_c") \
-        || fail "$_c is missing a 'description:' frontmatter key"
-    grep -qE '^last_verified: [0-9]{4}-[0-9]{2}-[0-9]{2}$' < <(head -5 "$PRD/$_c") \
-        || fail "$_c is missing a well-formed 'last_verified: YYYY-MM-DD' key"
-done
-end_case pr-ready-companion-frontmatter
+# harness/fidelity.py cites no stale review-shared path. The voice-contract Read
+# instruction left with the plan-fidelity prompt (ADR-0328).
+f="$SCRIPT_DIR/../tools/postplan-harness/harness/fidelity.py"
+[[ -s "$f" ]] || fail "live-file pins: fidelity.py missing or empty at $f"
+if grep -qF '.claude/skills/review-shared/' "$f"; then
+    fail "28t: fidelity.py cites the non-existent .claude/skills/review-shared/ path"
 fi
-
-
-# --- case 27: E22/E23 prevention prose pins -----------------------------------------------
-# Pins the load-bearing phrases added by this PR's prevention work so a prose gutting is
-# caught immediately rather than discovered in a future /pr-ready Phase 6 review.
-if should_run "e22-e23-prevention-prose-pins"; then
-begin_case
-# 27a: E22 Class B — pre-commit scope-reconciliation step. Removing the numstat command
-# from _phase65-remediation.md step 4 makes this fail.
-grep -qF 'git diff --numstat HEAD' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27a: _phase65-remediation.md lost 'git diff --numstat HEAD' — E22 Class B prevention removed"
-# 27b: E22 Class B — body correction command. Removing the gh pr edit line from step 4
-# makes this fail.
-grep -qF 'gh pr edit' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27b: _phase65-remediation.md lost 'gh pr edit' — E22 Class B prevention removed"
-# 27c: E23 — named-constant-volume check (sub-clause 4a). Removing the 4a sub-clause from
-# _plan-fidelity-review.md makes this fail.
-grep -qF 'inheriting its blocking verdict' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27c: _plan-fidelity-review.md lost 'inheriting its blocking verdict' — E23 4a sub-clause removed"
-# 27d: E23 — EXPECTED constant array check. Removing the named-constant prose from 4a
-# makes this fail.
-grep -qF '`EXPECTED` constant array' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27d: _plan-fidelity-review.md lost '\`EXPECTED\` constant array' — E23 4a sub-clause removed"
-# 27e: coupling pin — "all six 6d checks" in 6a and "all six 6d classes" in
-# _phase65-remediation.md forbid a 7th 6d class item; changing this count breaks both
-# coupling statements and makes this fail.
-grep -qF 'all six 6d checks' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27e: _plan-fidelity-review.md lost 'all six 6d checks' — coupling that forbids a 7th 6d class item removed"
-# 27f: backlog #669 author side — _phase65-remediation.md step 4 binds every factual body
-# assertion to a named proof command or explicit uncertainty. Removing the widened self-check
-# makes this fail.
-grep -qF 'names the proof command that was run in this step' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27f: _phase65-remediation.md lost 'names the proof command that was run in this step' — #669 author-side self-check removed"
-# 27g: backlog #669 reader side — _plan-fidelity-review.md 6d.4c external-state carve-out.
-# Removing the 4c sub-clause makes this fail.
-grep -qF 'not decidable from the diff' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27g: _plan-fidelity-review.md lost 'not decidable from the diff' — #669 reader-side 4c carve-out removed"
-# 27h: backlog #1237 — _plan-fidelity-review.md 6d.4d omitted-behaviors check and its
-# non-blocking verdict. Removing the 4d heading or its note-not-blocker sentence makes this fail.
-grep -qF 'Omitted behaviors within a named file' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27h: _plan-fidelity-review.md lost 'Omitted behaviors within a named file' — 4d omitted-behaviors check removed"
-grep -qF 'never `NOT READY`' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27h: _plan-fidelity-review.md lost 'never \`NOT READY\`' — 4d non-blocking verdict removed"
-end_case e22-e23-prevention-prose-pins
-fi
-
-# --- case 28 (pr-ready skill block): merge-digest extraction + body shape ---
-# Tests the digest.sh script (Phase 4) and the prose contracts in the four edited files.
-# Four arms:
-#   28a: a well-formed DIGEST section extracts verbatim (4 lines, correct labels, exact body)
-#   28b: missing DIGEST section degrades to 4 placeholders (all "unavailable —", rc=0)
-#   28c: 3-line DIGEST degrades wholly — no partial mix of real and placeholder
-#   28d–f: label drift, absent/empty file, missing argument
-#   28g: assembled-body ordering — ### Merge digest sits between fidelity and remediation,
-#        <!-- pr-ready-verdict --> is the last line
-#   28h–k: prose pins for the four edited files (DIGEST contract, labels, last_verified)
-#   28n–28s: continuation-line fold coverage — multi-line digests with wrapped values
-#     now parse; a stray labelled fifth line and an over-cap appendix still degrade;
-#     MAX_PHYSICAL=9 is the cap boundary that arm 28s pins as inclusive (≤, not <).
-# The placeholder uses an em dash (U+2014) — not a hyphen. A hyphen here fails 28b.
-if should_run "pr-ready-merge-digest-shape"; then
-begin_case pr-ready-merge-digest-shape
-
-D="$PRD/scripts/digest.sh"
-DG="$SCRATCH/digest"; mkdir -p "$DG"
-
-[[ -x "$D" ]] || fail "28: $D missing or not executable — Phase 4 chmod +x skipped"
-bash -n "$D" 2>/dev/null || fail "28: digest.sh is not valid bash"
-
-LABELS=( '**What changed:**' '**Why:**' '**Watch:**' '**Machine-authored fixes:**' )
-
-# --- 28a: well-formed digest extracts verbatim ---
-FIX="$DG/a.md"
-cat > "$FIX" <<'FIX_A'
-Plan fidelity: the diff matches the plan.
-
-PASS
-
-## DIGEST
-**What changed:** Added a four-line merge digest to the pr-ready sticky comment.
-**Why:** Prose and one new script; no runtime behavior on the PR itself changes.
-**Watch:** .claude/review-shared/** and bin/test-post-plan-fleet.
-**Machine-authored fixes:** Digest text is model-authored and unverified against the diff.
-FIX_A
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28a: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28a: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28a: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'Added a four-line merge digest' <<<"$out" || fail "28a: body text not preserved verbatim"
-grep -qF 'unavailable' <<<"$out" && fail "28a: placeholder emitted for a valid digest"
-grep -qxF 'PASS' <<<"$out" && fail "28a: verdict word leaked into digest output"
-
-# --- 28b: no DIGEST section → 4 unavailable lines ---
-FIX="$DG/b.md"
-cat > "$FIX" <<'FIX_B'
-Plan fidelity: the diff matches the plan.
-
-PASS
-FIX_B
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28b: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28b: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28b: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'Plan fidelity' <<<"$out" && fail "28b: file content leaked into degrade output"
-
-# --- 28c: 3-line DIGEST degrades wholly (not partially) ---
-FIX="$DG/c.md"
-cat > "$FIX" <<'FIX_C'
-PASS
-
-## DIGEST
-
-**What changed:** Something.
-**Why:** Reasons.
-**Watch:** Small.
-FIX_C
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28c: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28c: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28c: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'Something.' <<<"$out" && fail "28c: partial digest emitted — first 3 lines kept real text, last one placeholdered"
-
-# --- 28d: label drift → all 4 unavailable ---
-FIX="$DG/d.md"
-cat > "$FIX" <<'FIX_D'
-PASS
-
-## DIGEST
-**What changed:** Something.
-**Why this is safe:** Drift.
-**Watch:** nothing specific.
-**Machine-authored fixes:** none.
-FIX_D
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28d: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28d: expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28d: line $((i+1)) not a placeholder: $line"
-done
-
-# --- 28e: absent and empty file ---
-out=$(bash "$D" "$DG/nope.md" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28e: absent file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: absent file expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: absent: line $((i+1)) not a placeholder"
-done
-: > "$DG/empty.md"
-out=$(bash "$D" "$DG/empty.md" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28e: empty file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: empty file expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: empty: line $((i+1)) not a placeholder"
-done
-
-# --- 28f: missing argument → STOP + exit 1 ---
-out=$(bash "$D" 2>&1); rc=$?
-[[ $rc -eq 1 ]] || fail "28f: missing arg rc=$rc (expected 1)"
-grep -qF 'STOP:' <<<"$out" || fail "28f: missing arg: expected STOP: in output"
-
-# --- 28g: assembled-body ordering ---
-BODY="$DG/body.md"
-{ printf '### Plan fidelity\nPASS\n\n### Merge digest\n%s\n\n### Remediation\nnone\n\n<!-- pr-ready-verdict -->\n' "${out2-}"; } > "$BODY"
-# Use fixture A output for the digest lines
-out_a=$(bash "$D" "$DG/a.md" 2>&1)
-{ printf '`covers head 8ec4cd648189 \xc2\xb7 master d9e4478d64a9 \xc2\xb7 written 2026-09-06T22:04Z`\n\n### Plan fidelity\nPASS\n\n### Merge digest\n%s\n\n### Remediation\nnone\n\n<!-- pr-ready-verdict -->\n' "$out_a"; } > "$BODY"
-n_fid=$(grep -n '^### Plan fidelity' "$BODY" | head -1 | cut -d: -f1)
-n_dig=$(grep -n '^### Merge digest' "$BODY" | head -1 | cut -d: -f1)
-n_rem=$(grep -n '^### Remediation' "$BODY" | head -1 | cut -d: -f1)
-[[ $n_fid -lt $n_dig ]] || fail "28g: ### Plan fidelity must precede ### Merge digest"
-[[ $n_dig -lt $n_rem ]] || fail "28g: ### Merge digest must precede ### Remediation"
-n_dig_count=$(grep -c '^### Merge digest' "$BODY" || true)
-[[ $n_dig_count -eq 1 ]] || fail "28g: expected exactly 1 ### Merge digest, got $n_dig_count"
-[[ "$(tail -1 "$BODY")" == '<!-- pr-ready-verdict -->' ]] || fail "28g: <!-- pr-ready-verdict --> must be last line"
-[[ $(grep -c '^<!-- pr-ready-verdict -->$' "$BODY" || true) -eq 1 ]] || fail "28g: expected exactly 1 marker"
-
-# --- 28m: provenance line is the body's first line, above every heading ---
-# It must sit above the first `### ` heading, never in or after the digest block:
-# bin/digest-dm-build's _digest_labels folds any line lacking a `**Label:**` prefix onto the
-# preceding label's value, so a provenance line inside that block corrupts the digest parse.
-grep -qE '^`covers head [0-9a-f]{12} [^ ]+ master [0-9a-f]{12} [^ ]+ written [0-9T:Z-]+`$' < <(head -1 "$BODY") \
-  || fail "28m: first body line is not the provenance line: $(head -1 "$BODY")"
-n_prov=$(grep -c '^`covers head ' "$BODY" || true)
-[[ $n_prov -eq 1 ]] || fail "28m: expected exactly 1 provenance line, got $n_prov"
-n_prov_line=$(grep -n '^`covers head ' "$BODY" | head -1 | cut -d: -f1)
-n_first_head=$(grep -n '^#' "$BODY" | head -1 | cut -d: -f1)
-[[ $n_prov_line -lt $n_first_head ]] || fail "28m: provenance line must precede the first heading"
-# The digest block must still fold to exactly the four labels with the provenance line present.
-n_lbl=$(sed -n '/^### Merge digest/,/^### /p' "$BODY" | grep -c '^\*\*[^*]*:\*\*' || true)
-[[ $n_lbl -eq 4 ]] || fail "28m: digest block folds to $n_lbl labels, expected 4"
-
-# --- 28i: _plan-fidelity-review.md prose pins ---
-f="$PRD/_plan-fidelity-review.md"
-grep -qF '## DIGEST' "$f" || fail "28i: ## DIGEST missing from _plan-fidelity-review.md"
-grep -qF 'descriptive, never a verdict' "$f" || fail "28i: 'descriptive, never a verdict' missing from _plan-fidelity-review.md"
-
-# --- 28j: _phase7-verdict.md prose pins ---
-f="$PRD/_phase7-verdict.md"
-grep -qF 'scripts/digest.sh' "$f" || fail "28j: digest.sh materialise line missing from _phase7-verdict.md"
-n_merge=$(grep -c '### Merge digest' "$f" || true)
-[[ $n_merge -eq 4 ]] || fail "28j: expected exactly 4 '### Merge digest' in _phase7-verdict.md, got $n_merge"
-grep -qF '**What changed:**' "$f" || fail "28j: **What changed:** missing from _phase7-verdict.md"
-grep -qF '**Why:**' "$f" || fail "28j: **Why:** missing from _phase7-verdict.md"
-grep -qF '**Watch:**' "$f" || fail "28j: **Watch:** missing from _phase7-verdict.md"
-grep -qF '**Touches:**' "$f" && fail "28j: dropped **Touches:** row is back in _phase7-verdict.md"
-grep -qF '**Machine-authored fixes:**' "$f" || fail "28j: **Machine-authored fixes:** missing from _phase7-verdict.md"
-grep -qF 'a stable-shaped degraded block is' "$f" || fail "28j: degraded-block clause missing from _phase7-verdict.md"
-grep -qF 'covers head <SHORT_HEAD_SHA>' "$f" || fail "28j: provenance-line template missing from _phase7-verdict.md"
-grep -qF 'the second line of the body' "$f" || fail "28j: provenance placement clause missing from _phase7-verdict.md"
-grep -qF '_digest_labels' "$f" || fail "28j: _digest_labels rationale missing from _phase7-verdict.md"
-grep -qF 'git rev-parse --short=12 HEAD' "$f" || fail "28j: provenance capture command missing from _phase7-verdict.md"
-lv=$(grep -m1 -oE '^last_verified: [0-9-]+' "$f" | cut -d' ' -f2); [[ "$lv" > "2026-09-05" ]] || fail "28j: last_verified not bumped in _phase7-verdict.md (got $lv)"
-
-# --- 28t: harness/fidelity.py cites no stale review-shared path ---------------
-# The voice-contract Read instruction left with the plan-fidelity prompt (ADR-0328).
-f="tools/postplan-harness/harness/fidelity.py"
-grep -qF '.claude/skills/review-shared/' "$f" \
-    && fail "28t: fidelity.py cites the non-existent .claude/skills/review-shared/ path"
-
-# --- 28l: trailing space on ## DIGEST heading is normalised, not degraded ---
-FIX="$DG/l.md"
-printf 'READY\n## DIGEST \n**What changed:** trailing-space fix\n**Why:** grep and awk agree\n**Watch:** nothing specific\n**Machine-authored fixes:** none\n' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28l: rc=$rc (expected 0) — trailing-space heading degraded"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28l: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-grep -qF 'unavailable' <<<"$out" && fail "28l: trailing-space heading produced unavailable placeholder: $out" || true
-
-# --- 28n: #2218 shape — 5 physical lines, one continuation, tolerates ---
-FIX="$DG/n.md"
-printf '%s\n' '## DIGEST' \
-  '**What changed:** Tolerate wrapped continuation lines in the digest parser.' \
-  '**Why:** The Phase 6 reviewer wrapped one label onto a second physical line,' \
-  'which the parser counted as a sixth record and degraded the whole digest.' \
-  '**Watch:** Nothing user-facing; dev tooling only.' \
-  '**Machine-authored fixes:** none' \
-  > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28n: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28n: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28n: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28n: placeholder emitted for a valid wrapped digest"
-grep -qF '**Why:** The Phase 6 reviewer wrapped one label onto a second physical line, which the parser counted as a sixth record and degraded the whole digest.' <<<"$out" || fail "28n: joined **Why:** value not found — fold did not attach both halves"
-line3=$(printf '%s\n' "$out" | sed -n '3p')
-[[ "$line3" == '**Watch:** Nothing user-facing; dev tooling only.' ]] || fail "28n: output line 3 is not the unmodified **Watch:** line — fold cascaded: $line3"
-
-# --- 28o: stray 5th line that is a label still degrades ---
-FIX="$DG/o.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' \
-  '**What changed:** duplicate line.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28o: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28o: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28o: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'malformed' <<<"$out" || fail "28o: degrade reason does not contain 'malformed'"
-grep -qF 'duplicate line' <<<"$out" && fail "28o: stray label content leaked into output"
-
-# --- 28p: 6 physical lines, two continuations, both tolerated ---
-FIX="$DG/p.md"
-printf '%s\n' '## DIGEST' \
-  '**What changed:** Added a fold step to the digest parser and six new harness' \
-  'arms covering wrapped values.' '**Why:** Reasons.' '**Watch:** nothing specific.' \
-  '**Machine-authored fixes:** the local-gate fixer and' 'the conformance fixer.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28p: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28p: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28p: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28p: placeholder emitted for a valid two-continuation digest"
-grep -qF '**What changed:** Added a fold step to the digest parser and six new harness arms covering wrapped values.' <<<"$out" || fail "28p: first joined sentence not found"
-grep -qF '**Machine-authored fixes:** the local-gate fixer and the conformance fixer.' <<<"$out" || fail "28p: second joined sentence not found"
-
-# --- 28q: over physical-line cap (11 physical) degrades, appendix not published ---
-FIX="$DG/q.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
-for i in 1 2 3 4 5 6 7; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28q: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28q: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28q: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'physical lines' <<<"$out" || fail "28q: degrade reason does not contain 'physical lines'"
-grep -qF 'Appendix' <<<"$out" && fail "28q: appendix content leaked into output"
-
-# --- 28r: indented continuation normalizes; pre-label noise dropped ---
-FIX="$DG/r.md"
-printf '%s\n' '## DIGEST' 'Reviewer preamble.' '**What changed:** Something.' \
-  '**Why:** Reasons.' '**Watch:** first half' '  second half' \
-  '**Machine-authored fixes:** none.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28r: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28r: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28r: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28r: placeholder emitted for a valid digest with preamble"
-grep -qF '**Watch:** first half second half' <<<"$out" || fail "28r: indented continuation not normalized to single space at seam"
-grep -qF 'Reviewer preamble' <<<"$out" && fail "28r: pre-label noise leaked into output"
-
-# --- 28s: boundary — exactly 9 physical lines still tolerates ---
-FIX="$DG/s.md"
-printf '%s\n' '## DIGEST' '**What changed:** alpha' 'one' '**Why:** beta' 'two' \
-  '**Watch:** gamma' 'three' \
-  '**Machine-authored fixes:** epsilon' 'four' 'five' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28s: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28s: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28s: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28s: placeholder emitted at the cap boundary (9 physical lines)"
-grep -qF '**Machine-authored fixes:** epsilon four five' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
-
-# --- 28t: 4 labels + 6 appendix paragraphs = 10 physical lines degrades (cap is 9) ---
-FIX="$DG/t.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
-for i in 1 2 3 4 5 6; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28t: rc=$rc (expected 0)"
-grep -qF 'physical lines' <<<"$out" || fail "28t: 10 physical lines did not degrade (cap not 9)"
-grep -qF 'Appendix' <<<"$out" && fail "28t: appendix content leaked into output"
-
-end_case pr-ready-merge-digest-shape
-fi
-# === Marker-parse and prose-pin cases (skill slice, 28–38) ===============================
-_PRD="$SCRIPT_DIR/../.claude/review-shared"
-_VM_PR=8801
-TMP_LOGS+=("/tmp/pr-ready-holdsout-${_VM_PR}.txt")
-
-# --- case 35: no-command-substitution-after-worktree -------------------------------------
-if should_run "no-command-substitution-after-worktree"; then
-begin_case
-for _f in "$_PRD"/_phase*.md; do
-    _enter_line="$(grep -n 'EnterWorktree' "$_f" | head -1 | cut -d: -f1)"
-    [[ -n "$_enter_line" ]] || continue
-    _range_end="${_enter_line:-$}"
-    _hits="$(sed -n "1,${_range_end}p" "$_f" \
-        | awk '/^```/{b=!b;next}!b' \
-        | grep -Ec '\$\(|<\(')" || true
-    [[ "$_hits" -eq 0 ]] \
-        || fail "no-command-substitution-after-worktree: $(basename "$_f") has $_hits command-substitution(s) in prose before EnterWorktree"
-done
-end_case no-command-substitution-after-worktree
-fi
-
-# --- case 36: phase3-holds-tee-pin -------------------------------------------------------
-if should_run "phase3-holds-tee-pin"; then
-begin_case
-_P7="$_PRD/_phase7-verdict.md"
-grep -qF '| tee /tmp/pr-ready-holdsout-' "$_P7" \
-    || fail "phase3-holds-tee-pin: holds.sh invocation missing tee to /tmp/pr-ready-holdsout-"
-grep -qF 'prints exactly six labelled lines' "$_P7" \
-    || fail "phase3-holds-tee-pin: 'prints exactly six labelled lines' constraint removed"
-end_case phase3-holds-tee-pin
-fi
-
-if should_run "phase3-terminator-shasum"; then
-begin_case
-_term_line38="$(grep -n '^[0-9]\+\. \*\*STOP — hard terminator' "$_PRD/_phase7-verdict.md" | head -1 | cut -d: -f1)"
-[[ -n "$_term_line38" ]] \
-    || fail "phase3-terminator-shasum: could not locate STOP hard terminator in _phase7-verdict.md"
-grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' < <(sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' \
-    | shasum) \
-    || fail "phase3-terminator-shasum: STOP hard terminator content changed — update the pin if intentional"
-end_case phase3-terminator-shasum
+end_case review-shared-live-file-pins
 fi
 
 # --- cases pr-ready-collapse-guard-* (8 arms) --------------------------------------------
@@ -3024,36 +2633,6 @@ grep -q 'PRIOR-COLLAPSE-DETECTED' <<<"$_out" \
 end_case pr-ready-collapse-guard-meta-arm
 fi
 
-# --- case pr-ready-terminator-still-forbids ----------------------------------------------
-# Pins the six hard-stop clauses in _phase7-verdict.md; dropping any one makes this fail.
-if should_run "pr-ready-terminator-still-forbids"; then
-begin_case
-grep -qF 'No merge' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No merge' absent from _phase7-verdict.md"
-grep -qF 'No auto-merge arming' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No auto-merge arming' absent from _phase7-verdict.md"
-grep -qF 'No `/post-plan` chain' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No /post-plan chain' absent from _phase7-verdict.md"
-grep -qF 'No worktree teardown' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No worktree teardown' absent from _phase7-verdict.md"
-grep -qF 'No second comment' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No second comment' absent from _phase7-verdict.md"
-end_case pr-ready-terminator-still-forbids
-fi
-
-# --- case pr-ready-review-coverage-marker ------------------------------------------------
-# Pins the coverage-marker idiom in _plan-fidelity-review.md.
-if should_run "pr-ready-review-coverage-marker"; then
-begin_case
-grep -qF 'REVIEW-COVERAGE: NONE' "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: 'REVIEW-COVERAGE: NONE' absent from _plan-fidelity-review.md"
-grep -qF 'REVIEW-COVERAGE: CURRENT' "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: 'REVIEW-COVERAGE: CURRENT' absent from _plan-fidelity-review.md"
-grep -qF "never as the file's last line" "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: \"never as the file's last line\" absent from _plan-fidelity-review.md"
-end_case pr-ready-review-coverage-marker
-fi
-
 
 # --- case pr-ready-phase67-no-substitution -----------------------------------------------
 # Pins that the review-shared scripts used in manual testing are executable.
@@ -3172,15 +2751,18 @@ end_case pr-ready-tick-zero-pass-no-edit
 fi
 
 # --- skip-review companion assertions (rows 24-29) ---------------------------------------
-# These rows assert contracts between skip-review.sh and digest.sh in review-shared.
+# These rows assert contracts between skip-review.sh and the harness that writes the sticky.
 
 PRD_SR="$SCRIPT_DIR/../.claude/review-shared"
 if should_run "skip-review-companion-assertions"; then
 begin_case
-# Row 24e: label-list identity — four labels in skip-review.sh match digest.sh.
+# Row 24e: label-list identity. The four labels in skip-review.sh match the live
+# producer, LABELS in tools/postplan-harness/harness/fidelity.py.
 SKIP_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/skip-review.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
-DIGEST_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/digest.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
-[ "$SKIP_LABELS" = "$DIGEST_LABELS" ] || fail "LABELS in skip-review.sh and digest.sh diverge"
+HARNESS_LABELS="$(cd "$SCRIPT_DIR/../tools/postplan-harness" \
+  && python3 -c 'from harness.fidelity import LABELS; print("\n".join(LABELS))' | sort)"
+[ "$(grep -c . <<< "$HARNESS_LABELS")" -eq 4 ] || fail "fidelity.LABELS did not yield four labels"
+[ "$SKIP_LABELS" = "$HARNESS_LABELS" ] || fail "LABELS in skip-review.sh and harness/fidelity.py diverge"
 # Row 24f: test-review-shared-skip help span is not truncated (a bare '#' inside would shorten it).
 HELP_SPAN="$(sed -n '/^# Usage:/,/^#$/p' "$(dirname "$0")/test-review-shared-skip")"
 SPAN_LINES="$(printf '%s\n' "$HELP_SPAN" | wc -l | tr -d ' ')"
@@ -3195,9 +2777,6 @@ begin_case
 grep -qF -- '--delta' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh missing --delta flag"
 # Row 30b: skip-review.sh emits DELTA-STATUS output token.
 grep -qF 'DELTA-STATUS' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh missing DELTA-STATUS token"
-# Row 30e: _phase7-verdict.md still carries the Reviewed-tree contract string (skip-review.sh match target).
-grep -qF '**Reviewed tree:**' "$PRD_SR/_phase7-verdict.md" \
-    || fail "_phase7-verdict.md missing Reviewed-tree contract line (skip-review.sh match target)"
 end_case "skip-review-delta-row 30"
 fi
 
@@ -3352,7 +2931,7 @@ cat > "$ROD/bin/gh" <<'GH_EOF'
 cat "${RO_GH_JSON:?}"
 GH_EOF
 chmod +x "$ROD/bin/gh"
-# Real stickies end with the marker (_phase7-verdict.md); the gh path only counts that shape.
+# Real stickies end with the marker (compose_sticky in harness/fidelity.py); the gh path only counts that shape.
 ro_sticky_last() { printf '**Reviewed tree:** %s\n### Plan-fidelity verdict\nprose\n%s\nREADY\n<!-- pr-ready-verdict -->\n' "$1" "$2"; }
 ro_json() { jq -n --arg a "${1:-}" --arg b "${2:-}" '{comments: ([$a,$b] | map(select(. != "")) | map({authorAssociation: "OWNER", body: .}))}' > "$ROD/gh.json"; }
 ro_gh() { PATH="$ROD/bin:$PATH" RO_GH_JSON="$ROD/gh.json" PRN_LOG="$ROD/fired.log" REVIEW_OWED_PR_REVIEW_NOW="$ROD/bin/prn" bash "$RO" 123 --current-tree "$T1" 2>/dev/null | tail -1; }

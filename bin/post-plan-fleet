@@ -283,10 +283,6 @@ fi
     echo "ERROR: $ROOT does not look like the IBL5 checkout (no bin/post-plan-now)" >&2
     exit 1
 }
-[[ -f "$ROOT/.claude/review-shared/scripts/digest.sh" ]] || {
-    echo "ERROR: $ROOT/.claude/review-shared/scripts/digest.sh not found; repo may be missing review assets" >&2
-    exit 1
-}
 
 # The stop verbs are a distinct mode, not a modifier: combining them with a firing flag is
 # always a mistake, and silently ignoring one of the two is how a "stop" turns into a fire.

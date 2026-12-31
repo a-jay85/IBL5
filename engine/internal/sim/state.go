@@ -201,6 +201,9 @@ type gameState struct {
 	// EVERY possession() call so a stale true never leaks into a later iteration
 	// or a non-steal-armed possession.
 	stealPushFired bool
+	// openingCoin is the rand_int(2) this possession's opening drew, 1 or 2.
+	// The staff shifts read it on every trip of the possession.
+	openingCoin int
 
 	// lateLeadRedraw is JSB's clock flag +0x30: this possession's offense leads
 	// late (lateLead), so the next clock step is redrawn by lateLeadStep.

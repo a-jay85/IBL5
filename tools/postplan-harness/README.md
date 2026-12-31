@@ -195,76 +195,13 @@ When a rung above the first pass changed the resolution, the conflict report quo
 
 **Pre-merged heads.** `bin/postplan-fix --headless` can rebase the branch onto its base (same resolver) before the harness runs. It passes that base to `harness.premerge record --base`. When it does, it writes `/tmp/postplan-premerged-<key>.json` through `python3 -m harness.premerge record` and records the condition-14 flag for the rebased commit. The harness's own sync is then a no-op. When the manifest's SHA equals HEAD, `_rebase_onto` writes the lost-work PRE patch from the pre-fix head, runs the strict `_prove_tree_equivalent`, and runs the conflict review on the manifest's files. A failed proof raises `rebase-conflict` before any push. If `origin/master` moved after the fix, `_rebase_onto` replays the pre-merged head onto it with `rebase --onto` and reruns the proof against the same pre-fix patch. A passing replay rebinds the manifest and the condition-14 marker to the new HEAD, then runs the conflict review. A replay conflict or a failed proof resets the head to the pre-merged SHA and stops the run without entering the ladder, because the ladder's review would cover only its own files. Rerun `bin/postplan-fix --headless` then.
 
-## Held-unchanged skip
-
-`bin/pr-cycle` Stage 1 skips a PR without calling the fleet when its
-newest harness run (ignoring `rebased-held`) ended `shipped-held` on conditions only a human
-clears, (1), (3), (8) or a stored (7), the patch-id equals the sticky `**Reviewed diff:**`, and
-`python3 -m harness.holdrepeat human-only-eligible` exits **10**. That call reads the hold record
-through `load_record`, so a missing or unreadable record, a foreign condition or a stale
-fingerprint means the PR runs. `PR_CYCLE_SKIP_HELD_UNCHANGED=0` turns the skip off. A DIRTY or
-BLOCKED-CHECK PR is exempt, so `bin/pr-cycle-tick` needs no filter: its retry cap already stops
-a second rescue on an unchanged patch-id. A skipped PR stays in the your-turn DM under
-`**Skipped (K)**` with the condition names after `waiting on:`. The skip never arms a PR.
-New runs never record (7), which ADR-0364 retired. `harness/holdrepeat.py` still accepts it from
-older hold records until slice 5 of that ADR.
+## Arming
 
 Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-## Rebase-only mode
+## Tick cleanup
 
-`bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the
-PR's last hold record names only conditions (3), (8) or a stored (7), plus (18) when the record's
-`hold_kinds` carries the matching owner-only kind (`18:self-governing`, `18:one-way`),
-and its patch-id still equals the sticky `**Reviewed diff:**`. A bare (18) without its
-kind never qualifies, and neither does condition (1). `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the
-harness as `--rebase-only` through `bin/post-plan-fleet` and `bin/post-plan-now`, where it also
-implies `--state-changed`. The harness re-checks the record with
-`python3 -m harness.holdrepeat rebase-eligible` and runs the full path when the record is
-absent or names any other condition. (18) gets its kind only in state `SELF-GOVERNING` or
-`ONE-WAY`. The owner merges those by hand, and a rebase cannot change either state. Its
-`MISSING` and `MALFORMED` states never count. Before it rebases, the harness recomputes the hold
-fingerprint (plan bytes, the branch diff and the harness gate code) and runs the full path
-unless it equals the record's `fingerprint`. A PR with no plan file has an empty fingerprint
-and always runs the full path. The `bin/pr-cycle` look-ahead reads the record by slug only, so
-the harness check decides. An eligible run merges the branch's base (see Phase 2) with the usual
-conflict resolver and lost-work proof, pushes, and ends with terminal `rebased-held` and exit
-**0**. It runs no manual-test call and never posts the sticky verdict. Rebase-only runs no full review. It arms only when the slim hold line on the PR's last posted sticky does not hold, and a slim review of the files both the PR and the new master commits changed, with master's change shown to the reviewer, finds nothing important. A hold from that review raises the sticky's slim hold line, so the next run keeps it. A failed proof stops before the push. When the patch-id is unchanged, the run refreshes
-the hold record's fingerprint so the next cycle still declines. A changed patch-id leaves the
-record alone, and the next cycle reviews the new tree. A failed rebase-only run never falls
-back to the skill. The fleet outcome word is `rebased`, and `bin/pr-cycle-tick` logs it
-without charging an attempt. The same tick also removes a `post-plan-running` label that is at least `PCW_STALE_LABEL_MIN` minutes old when no post-plan run for the PR is alive, so a run that died stops holding the PR out of the merge line; `bin/pr-cycle-tick --dry-run` shows what it would remove. When a PR's only failure is the `All checks green` gate timing out on anchors that have since gone green on the same head, the tick runs `gh run rerun <id> --failed` in place of a rescue, at most `PCW_GATE_RERUN_CAP` (2) times per head SHA, and the gate's fail-closed check is unchanged (ADR-0167, addendum `gate-timeout reruns`).
-
-### Red-CI rescue (--red-ci-rescue)
-
-`bin/pr-cycle` fires a BLOCKED-CHECK PR with `--red-ci-rescue-prs=<N>` when
-`python3 -m harness.holdrepeat human-only-eligible` returns 10 for its branch and its patch-id
-still equals the sticky `**Reviewed diff:**`. `PR_CYCLE_RED_CI_RESCUE_HELD=0` turns this off.
-The flag reaches the harness as `--red-ci-rescue` through `bin/post-plan-fleet` and
-`bin/post-plan-now`, where it also implies `--state-changed`. It and `--rebase-only` are
-mutually exclusive.
-
-The harness re-checks the PR before it skips review. The last hold must be owner-only or
-human-only (`human_only_names`) with a fingerprint equal to the live tree's. The record must
-not hold a `red_ci_attempt_fp` for this tree. Nothing may be staged, local HEAD must equal its
-tracking ref, the PR must be open, and auto-merge must not be armed. Any failed check or error
-runs the full path and logs `phase2 red-ci-rescue: ignored (<reason>); running full path`.
-
-An eligible run merges master and pushes through the rebase-only path. It then watches CI on
-the new head. When a check other than `human-signoff` is red and every check has settled, it
-records `red_ci_attempt_fp` and runs the ci-fix loop alone. It runs no review or
-manual-test call. After ci-fix it disables auto-merge, whether the loop returned or raised.
-`red_ci_rescue.outcome` in `result.json` names the branch: `green`, `signoff-only`,
-`unsettled`, `patch-id-changed`, `push-failed`, `marker-failed`, `armed`, `ci-fixed` or
-`ci-fix-failed`. Every branch ends with terminal `rebased-held`, and the run arms only when the last sticky's slim hold line does not hold and a slim review of the fix's changed files found no important finding.
-
-When ci-fix pushed commits, the run posts an `Unreviewed ci-fix commits (red-CI rescue)`
-comment listing them. It adds the same block above the sticky verdict's audit trail. Every
-ci-fix run sends one DM naming the commits and the CI result. The list leaves out master
-commits that a catch-up merge or rebase brought in. A ci-fix commit that stayed local, after a
-gate-path edit or a failed push, stays out of the comment and the sticky block. The DM and the
-`RESULT:` line name it as not pushed. The rescue runs one ci-fix-only
-loop per tree. The next cycle on that tree runs the full path, review included.
+`bin/pr-cycle-tick` also removes a `post-plan-running` label that is at least `PCW_STALE_LABEL_MIN` minutes old when no post-plan run for the PR is alive, so a run that died stops holding the PR out of the merge line; `bin/pr-cycle-tick --dry-run` shows what it would remove. When a PR's only failure is the `All checks green` gate timing out on anchors that have since gone green on the same head, the tick runs `gh run rerun <id> --failed` in place of a rescue, at most `PCW_GATE_RERUN_CAP` (2) times per head SHA, and the gate's fail-closed check is unchanged (ADR-0167, addendum `gate-timeout reruns`).
 
 ## Exit codes
 

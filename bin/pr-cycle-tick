@@ -39,7 +39,7 @@
 #
 # A launch is recorded as pending, not as an attempt: the detached worker outlives the tick.
 # A later tick with no live worker reads the worker's result file and settles each PR. A run
-# that reached post-plan counts as the one rescue. A holdrepeat decline is remembered per key.
+# that reached post-plan counts as the one rescue.
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
 # A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
 # one rescue, because a rerun on the same diff fails the same tests again. A check that could
@@ -48,7 +48,7 @@
 # as an attempt nor on the rescue chain, and strikes its own ledger, thread/strikes/, so two
 # failed reads stop thread rescues on that key without blocking a red-CI or conflict rescue.
 #
-# Red-CI rescue chain cap: red-CI rescues count per chain in rescue-chain/<pr>, at most
+# Rescue chain cap: rescues count per chain in rescue-chain/<pr>, at most
 # PCW_RESCUE_CHAIN_CAP (2). The rescue's own pushes keep the chain. An outside push or a plan
 # change (~/claude-plans/<branch>.md) starts a new one. The third would-be launch is skipped,
 # with one DM per chain. A `not-fired - halt` result takes no strike. It arms the run-level
@@ -79,7 +79,7 @@
 # Env seams (unset and empty both take the default):
 #   PR_CYCLE_STOP_FILE         default $HOME/.ibl5-pr-cycle.stop (same name bin/pr-cycle reads)
 #   PR_CYCLE_WATCH_STATE_DIR   default $HOME/.ibl5-pr-cycle-watch. Holds attempts/, dm-sent/,
-#                              pending/, results/, declined/, strikes/, dm-declined/,
+#                              pending/, results/, strikes/,
 #                              dm-strikes/, dm-patchid/, dm-mergeline/, dm-stuck/, dm-ready/,
 #                              conflict-hold/, retries/, gate-reruns/, rescue-chain/ and the
 #                              halt-backoff file.
@@ -369,9 +369,8 @@ done <<< "$SNAP"
 # `pr-cycle --go` detaches a launchd worker and returns, so the launch itself says nothing
 # about the outcome. The tick records a pending entry, and the first later tick that finds no
 # live worker (guard c) reads the file the worker wrote and settles each PR here.
-DECLINED_MSG='pr-cycle-watch: PR #%s on head %s was not rescued: post-plan holdrepeat declines it (held twice on the same reason, nothing changed). Skipping it until its diff changes.'
 STRIKE_MSG='pr-cycle-watch: PR #%s on head %s: the rescue never reached post-plan %s times (last: %s %s %s). Skipping it until its diff changes.'
-PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a rebase-only push will re-qualify it. See the tick log.'
+PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a plain rebase push will re-qualify it. See the tick log.'
 PROBE_MSG='pr-cycle-watch: PR #%s on head %s: the conflict probe could not run (%s), so the PR re-fires on every new master tip as before, up to the daily cap. See the tick log.'
 THREAD_READ_MSG='pr-cycle-watch: PR #%s on head %s: the thread rescue could not read the review threads %s times, so no fixer ran (last: %s %s %s). Skipping thread rescues on it until its diff changes.'
 CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: %s after %s rescues on this chain (red-CI and thread rescues share the count). Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
@@ -455,7 +454,7 @@ conflict_refire() {
 settle_row() {
     local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" t7 msg pout prc np
     # A thread rescue keeps its own attempts, however it ends, so it never uses up the conflict
-    # or red-CI rescue and its own retry cap sees every run. A conflict outcome means the PR went
+    # or CI rescue and its own retry cap sees every run. A conflict outcome means the PR went
     # DIRTY after launch and the conflict rescue ran, so that one counts as a conflict attempt.
     local ledger="$STATE"
     case "$kind:$outcome" in
@@ -464,7 +463,7 @@ settle_row() {
         stale-hold:*) ledger="$STATE/stale-hold" ;;
     esac
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
-    # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
+    # A paused rescue never ran, so it keeps any hold. Every other fired
     # outcome is a determinate result and drops the hold back to the plain retry cap.
     case "$status:$outcome" in
         fired:conflict|fired:conflict-fix-gave-up)
@@ -486,9 +485,9 @@ settle_row() {
                 log "WARN PR $pr: conflict probe at hold time: $pout; a new master tip re-fires this PR as before"
             fi ;;
         fired:paused|fired:stale) ;;
-        fired:*|holdrepeat:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
+        fired:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
     esac
-    # Red-CI rescue chain: every fired rescue counts, and may have pushed, except a paused or
+    # Rescue chain: every fired rescue counts, and may have pushed, except a paused or
     # stale one and a thread rescue that could not read the threads (no fixer ran, no push).
     # That last run still got past Stage 1, so it clears the halt backoff.
     case "$status:$outcome:$reason" in
@@ -519,33 +518,19 @@ settle_row() {
                     log "PR $pr: a pre-fire check could not run ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
-        fired:declined|holdrepeat:*)
-            if [[ "$kind" == stale-hold ]]; then  # stale-hold: one try, no declined/ write
-                pcw_record_attempt "$ledger" "$pr" "$key"
-                log "PR $pr: stale-hold re-run declined ($outcome); stale-hold attempt recorded (head ${sha:0:7})"
-            else
-                pcw_record_declined "$STATE" "$pr" "$key"
-                log "PR $pr: holdrepeat declined (head ${sha:0:7})"
-                if pcw_kind_dm_due "$STATE" declined "$pr" "$key" "$sha"; then
-                    # shellcheck disable=SC2059  # the message is a fixed printf template
-                    msg="$(printf "$DECLINED_MSG" "$pr" "${sha:0:7}")"
-                    dm_send "$msg" || true
-                    pcw_kind_mark_dm "$STATE" declined "$pr" "$key"
-                fi
-            fi ;;
         fired:rebased)
             if [[ "$kind" == stale-hold ]]; then  # rebased: one try
                 pcw_record_attempt "$ledger" "$pr" "$key"
                 log "PR $pr: stale-hold re-run rebased only; stale-hold attempt recorded (head ${sha:0:7})"
             elif [[ "$reason" == thread-rescue ]]; then
-                # Its own ledger: a thread rescue must not use up the conflict or red-CI rescue.
+                # Its own ledger: a thread rescue must not use up the conflict or CI rescue.
                 pcw_record_attempt "$STATE/thread" "$pr" "$key"
                 log "PR $pr: thread rescue ran; thread attempt recorded (head ${sha:0:7})"
             elif [[ "$reason" == thread-rescue-retry ]]; then
                 log "PR $pr: thread rescue could not read the PR's threads; no attempt recorded (head ${sha:0:7})"
                 strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" "$STATE/thread" "$THREAD_READ_MSG"
             else
-                log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})"
+                log "PR $pr: thread rescue ran, still held for a human; no attempt recorded (head ${sha:0:7})"
             fi ;;
         fired:paused)
             log "PR $pr: paused by usage gate, retry later" ;;
@@ -919,7 +904,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             conflict_refire "$pr" "$sha" "$tip"; crd=$?
         fi
     fi
-    # A thread rescue keeps its own retry ledger, so it and a conflict or red-CI rescue
+    # A thread rescue keeps its own retry ledger, so it and a conflict or CI rescue
     # never use up each other's one attempt.
     ledger="$STATE"
     [[ "$kind" == threads ]] && ledger="$STATE/thread"
@@ -957,16 +942,12 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     fi
     # No human-only-hold filter here. kind=red is a real non-sign-off CI failure (pcw_check_verdict
     # drops human-signoff, so a sign-off-only PR reads green and was skipped above) and kind=DIRTY
-    # is a conflict; bin/pr-cycle Stage 1 exempts both from its held-unchanged skip because the hold
-    # fingerprint cannot see either. A second launch on an unchanged diff is already capped by
+    # is a conflict; bin/pr-cycle Stage 1 fires both. A second launch on an unchanged diff is already capped by
     # pcw_attempted_head (retry cap) above, so a rescue that held for a human re-enters only on a
     # changed patch-id.
-    # These three skips send no DM: reconcile already sent the one that matters.
+    # These two skips send no DM: reconcile already sent the one that matters.
     if pcw_pending_has "$STATE" "$pr"; then
         skip "$pr" "rescue pending"; continue
-    fi
-    if pcw_declined_head "$STATE" "$pr" "$key" "$sha"; then
-        skip "$pr" "holdrepeat declined (head ${sha:0:7})"; continue
     fi
     if [[ "$(pcw_strike_count "$STATE" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
         skip "$pr" "no-op rescue cap (head ${sha:0:7})"; continue
@@ -975,7 +956,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     if [[ "$kind" == threads && "$(pcw_strike_count "$STATE/thread" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
         skip "$pr" "thread read-failure cap (head ${sha:0:7})"; continue
     fi
-    # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
+    # Rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
     # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
     if [[ "$kind" == red || "$kind" == threads || "$kind" == stale-hold ]]; then

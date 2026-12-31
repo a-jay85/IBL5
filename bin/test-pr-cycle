@@ -469,7 +469,6 @@ run_in() {
     [[ -n "${RESCUE+x}" ]]    && extra+=("PR_CYCLE_RESCUE=$RESCUE")
     [[ -n "${SKIPARM+x}" ]]   && extra+=("PR_CYCLE_SKIP_READY_WHEN_ARMABLE=$SKIPARM")
     [[ -n "${AUTHPROBE+x}" ]] && extra+=("PR_CYCLE_AUTH_PROBE_CMD=$AUTHPROBE")
-    [[ -n "${SKIPHELD+x}" ]]  && extra+=("PR_CYCLE_SKIP_HELD_UNCHANGED=$SKIPHELD")
     [[ -n "${UPOLLS+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_POLLS=$UPOLLS")
     [[ -n "${USLEEP+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_SLEEP=$USLEEP")
     [[ -n "${DIRTYRES+x}" ]]  && extra+=("PR_CYCLE_DIRTY_RESERVE=$DIRTYRES")
@@ -486,10 +485,7 @@ run_in() {
         PR_CYCLE_TS="${TSPIN:-$TSBASE}" \
         PR_CYCLE_AUTH_PROBE_CMD="${AUTHPROBE:-true}" \
         PR_CYCLE_PATCH_ID_CMD="$BIN/patchid" \
-        PR_CYCLE_HARNESS_OUT="$SCRATCH/harness-out" \
         PR_CYCLE_FLEET_LOG_DIR="$SCRATCH/fleetlogs" \
-        PR_CYCLE_HOLDREPEAT_HARNESS="${HRHARNESS-$SCRATCH/hr-none}" \
-        PR_CYCLE_HOLDREPEAT_STATE_DIR="${HRSTATE-$SCRATCH/hrstate}" \
         "$DRIVER" "$@" 2>"$ERR")"
     RC=$?
     return 0
@@ -508,7 +504,7 @@ arm_calls() { grep -c -- '--arm' "$SCRATCH/triage.argv" 2>/dev/null || true; }
 rundir() { echo "/tmp/pr-cycle-${TSPIN:-$TSBASE}"; }
 # gen_attack N_ORDERED N_DIRTY: a plan of attack with N_ORDERED table rows (#7001, #7002, ...)
 # and N_DIRTY `## Excluded` DIRTY bullets (#7901, #7902, ...), in the bullet shape bin/pr-attack
-# emits (copied from ATTACK_EXCLUDED). Rescue slugs are dirty-<i> so ro_setup can name the branch.
+# emits (copied from ATTACK_EXCLUDED). Rescue slugs are dirty-<i> so held_setup can name the branch.
 gen_attack() {
     local _no="$1" _nd="$2" _i
     printf '# Plan of attack\n\n| # | PR | Constraint | Needs you? |\n|---|----|-----------|------------|\n'
@@ -547,12 +543,6 @@ grep -qF 'PRs fill the cap first, then DIRTY rescues' <<< "$OUT" \
     && fail "--help still carries the old ordered-first --max-ready wording"
 grep -qF 'PR_CYCLE_LOG' <<< "$OUT" \
     || fail "--help truncated: the trailing PR_CYCLE_LOG seam line is missing"
-grep -qF 'ui-review-floor' <<< "$OUT" \
-    || fail "--help omits the widened held-unchanged condition names"
-grep -qF 'manual-testing-clearance' <<< "$OUT" \
-    || fail "--help omits condition 1's name in the held-unchanged text"
-grep -qF 'conditions {3,7} only' <<< "$OUT" \
-    && fail "--help still carries the old {3,7}-only held-unchanged wording"
 grep -qF 'judged-empty form' <<< "$OUT" \
     || fail "--help omits the gate-nominee handling note"
 for bad in "--nope" "--max-ready 0" "--max-ready -1" "--max-ready abc" "--max-ready" \
@@ -1566,10 +1556,6 @@ grep -qF -- '--worker' "$RUNNER" || fail "runner does not carry --worker"
 grep -qF "NO_DM=''" "$RUNNER" || fail "runner NO_DM not empty by default"
 grep -qE '^export PR_CYCLE_SKIP_READY_WHEN_ARMABLE=' "$RUNNER" \
     || fail "runner does not export the ARMABLE-skip seam"
-grep -qE '^export PR_CYCLE_SKIP_HELD_UNCHANGED=' "$RUNNER" \
-    || fail "runner does not export the SKIP_HELD_UNCHANGED seam"
-grep -qE '^export PR_CYCLE_REBASE_ONLY_HELD=' "$RUNNER" \
-    || fail "rebase-only-env-forwarded: runner does not export the REBASE_ONLY_HELD seam"
 grep -qE '^export PR_CYCLE_DIRTY_RESERVE=' "$RUNNER" \
     || fail "dirty-reserve-env-forwarded: runner does not export the DIRTY_RESERVE seam"
 _rv_thr="$(bash -c "$(grep -m1 '^export PR_CYCLE_THREAD_RESCUE=' "$RUNNER"); printf '%s' \"\$PR_CYCLE_THREAD_RESCUE\"")"
@@ -2872,401 +2858,19 @@ grep -qF 'skipping pr-ready' <<< "$OUT" || fail "fix3 legacy tree: skip line mis
 end_case "case fix3 harness-format sticky verdict"
 fi
 
-# A real copy of the harness, so the fingerprint's harness hash is stable and the copy owns
-# its own out/state. Seed and check both load this copy, so they hash the same bytes.
-HRH="$SCRATCH/hrh/tools/postplan-harness"
-mkdir -p "$HRH"
-cp -R "$SCRIPT_DIR/../tools/postplan-harness/harness" "$HRH/"
-cp "$SCRIPT_DIR/../tools/postplan-harness/runner.py" "$HRH/"
-HR_BRANCHES=()
-
-# hr_fixture <pr> <branch> <conds> [state-dir] [nowt]
-# Builds a PR worktree with a committed change, a plan file, a harness result blocking <conds>,
-# an armed-state entry carrying headRefOid, and a seeded holdrepeat record (DM already sent).
-# With nowt, the worktree is removed after seeding, so the record exists but no worktree does.
-hr_fixture() {
-    local n="$1" branch="$2" conds="$3" sd="${4:-$SCRATCH/hrstate}" nowt="${5:-}"
-    local wt="$SCRATCH/wt-$branch" oid tmp
-    git -C "$REPO" rev-parse --verify -q refs/remotes/origin/master >/dev/null \
-        || git -C "$REPO" update-ref refs/remotes/origin/master HEAD
-    git -C "$REPO" worktree add -q "$wt" -b "$branch" >/dev/null 2>&1
-    HR_BRANCHES+=("$branch")
-    echo "change $branch" > "$wt/hrfile"
-    git -C "$wt" add hrfile
-    git -C "$wt" commit -qm "hr $branch"
-    oid="$(git -C "$wt" rev-parse HEAD)"
-    mkdir -p "$SCRATCH/claude-plans"
-    echo "# plan $branch" > "$SCRATCH/claude-plans/$branch.md"
-    install_harness_result "$n" "$branch" shipped-held "$conds" CLEAN
-    tmp="$SCRATCH/armed-state.tmp"
-    jq --argjson n "$n" --arg oid "$oid" \
-        'map(if .number == $n then . + {headRefOid: $oid} else . end)' \
-        "$SCRATCH/armed-state.json" > "$tmp" && mv "$tmp" "$SCRATCH/armed-state.json"
-    env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$sd" "$branch" "$wt" "$conds" <<'PY'
-import json, os, sys
-from harness.holdrepeat import SCHEMA_VERSION, fingerprint, record_path
-from harness.planfile import locate_plan
-sd, slug, wt, conds = sys.argv[1:5]
-fp = fingerprint(locate_plan(slug).path or "", wt)
-assert fp, "seed fingerprint empty"
-os.makedirs(sd, exist_ok=True)
-rec = {"schema_version": SCHEMA_VERSION, "structural_key": conds, "repeat_count": 3,
-       "dm_sent_key": conds, "fingerprint": fp,
-       "hold_set": [[int(c), ""] for c in conds.split(",") if c]}
-open(record_path(sd, slug), "w").write(json.dumps(rec))
-PY
-    if [[ "$nowt" == nowt ]]; then
-        git -C "$REPO" worktree remove --force "$wt" >/dev/null 2>&1
-    fi
-}
-
-hr_cleanup() {
-    local b
-    for b in ${HR_BRANCHES[@]+"${HR_BRANCHES[@]}"}; do
-        git -C "$REPO" worktree remove --force "$SCRATCH/wt-$b" >/dev/null 2>&1 || true
-        git -C "$REPO" branch -D "$b" >/dev/null 2>&1 || true
-    done
-    HR_BRANCHES=()
-    rm -rf "$SCRATCH/hrstate" "$HRH/out" "$SCRATCH/claude-plans" "$SCRATCH/hr-empty" "$SCRATCH/hr-boom"
-}
-
 # ==========================================================================================
-# Fix 4 — held-unchanged skip
+# Held PRs by triage bucket: the DIRTY head handoff and the thread rescue
 # ==========================================================================================
-if should_run "case fix4 held-unchanged skip"; then
-begin_case
-# Case A: held for {3}, diff unchanged → skip
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-hr_fixture 101 first-slug "3"
-HRHARNESS="$HRH" run --worker
-[[ $RC -eq 0 ]] || fail "fix4 held-cond3: exit $RC, want 0"
-[[ "$(calls ready)" == "0" ]] || fail "fix4 held-cond3: fleet ran $(calls ready) time(s), want 0"
-grep -qF 'held it for' <<< "$OUT" || fail "fix4 held-cond3: held-skip log line missing"
-grep -qF 'unchanged' <<< "$OUT" || fail "fix4 held-cond3: 'unchanged' not in log line"
-hr_cleanup
-
-# Case B: held for {3,12} — 12 is not in {1,3,7,8} → must NOT skip
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-install_harness_result 101 "first-slug" "shipped-held" "3,12" "CLEAN"
-run --worker
-[[ "$(calls ready)" == "1" ]] || fail "fix4 held-cond3,12: fleet skipped; want 1 ready call, got $(calls ready)"
-
-# Case C: held for {3} but diff has changed → must NOT skip
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A" "$DIFF_B"   # actual diff differs from harness record
-install_harness_result 101 "first-slug" "shipped-held" "3" "CLEAN"
-run --worker
-[[ "$(calls ready)" == "1" ]] || fail "fix4 diff-changed: fleet skipped; want 1 ready call, got $(calls ready)"
-
-# Case D: terminal=failed (not shipped-held) → must NOT skip
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-install_harness_result 101 "first-slug" "failed" "3" "CLEAN"
-run --worker
-[[ "$(calls ready)" == "1" ]] || fail "fix4 terminal-failed: fleet skipped; want 1 ready call, got $(calls ready)"
-
-# Case E: mergeStateStatus=DIRTY → must NOT skip
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-install_harness_result 101 "first-slug" "shipped-held" "3" "DIRTY"
-run --worker
-[[ "$(calls ready)" == "1" ]] || fail "fix4 DIRTY: fleet skipped; want 1 ready call, got $(calls ready)"
-
-# Case F: PR_CYCLE_SKIP_HELD_UNCHANGED=0 → skip disabled, fleet runs
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-install_harness_result 101 "first-slug" "shipped-held" "3" "CLEAN"
-SKIPHELD=0 run --worker
-[[ "$(calls ready)" == "1" ]] || fail "fix4 SKIPHELD=0: fleet skipped despite kill switch; want 1 ready call"
-unset SKIPHELD
-end_case "case fix4 held-unchanged skip"
-fi
-
-# hu_prep <conds> [actual-diff] — one NEEDS-WORK PR whose last hold blocked <conds>, a sticky
-# whose **Reviewed diff:** is $DIFF_A, a current patch-id of [actual-diff] (default $DIFF_A),
-# and a real hold record from hr_fixture.
-hu_prep() {
-    reset_state
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-    install_harness_verdict 101 "$DIFF_A" "${2:-$DIFF_A}"
-    hr_fixture 101 first-slug "$1"
-}
-
-if should_run "case fix4 human-only held-unchanged skip"; then
-begin_case
-# A hold on {1,7,8} with an unchanged head is skipped and the skip names every condition.
-hu_prep "1,7,8"
-triage_report > "$SCRATCH/triage-out"   # no row for 101, so its stage1 reason shows under Skipped
-HRHARNESS="$HRH" run --worker
-[[ $RC -eq 0 ]] || fail "human-only-skip-1-7-8: exit $RC, want 0"
-[[ "$(calls ready)" == "0" ]] || fail "human-only-skip-1-7-8: fleet ran $(calls ready) time(s), want 0"
-grep -qF 'held it for (1,7,8)' "$(rundir)/stage1-skipped.txt" \
-    || fail "human-only-skip-1-7-8: skip line lacks 'held it for (1,7,8)'"
-grep -qF 'waiting on: 1 manual-testing-clearance, 7 plan-auto-merge-hold, 8 ui-review-floor' \
-    "$(rundir)/stage1-skipped.txt" \
-    || fail "human-only-skip-1-7-8: skip line lacks the condition names"
-_dm="$(cat "$SCRATCH/dm.argv")"
-grep -qF '**Skipped (1)**' <<< "$_dm" || fail "human-only-skip-1-7-8: DM lacks Skipped (1): $_dm"
-grep -qF 'manual-testing-clearance' <<< "$_dm" || fail "human-only-skip-1-7-8: DM lacks the condition name: $_dm"
-hr_cleanup
-
-# A hold on condition 1 alone, written by the production `observe`, is skipped.
-hu_prep "1"
-env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$SCRATCH/hrstate" first-slug "$SCRATCH/wt-first-slug" <<'PY'
-import sys
-from harness.holdrepeat import fingerprint, observe
-from harness.planfile import locate_plan
-sd, slug, wt = sys.argv[1:4]
-fp = fingerprint(locate_plan(slug).path or "", wt)
-assert fp, "seed fingerprint empty"
-observe(sd, slug, armed=False, conditions=[{"number": 1, "name": "manual-testing-clearance", "blocked": True, "reason": "r"}],
-        fingerprint=fp, pr=101, now="t")
-PY
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "human-only-skip-1-alone: fleet ran $(calls ready) time(s), want 0"
-grep -qF 'held it for (1)' "$(rundir)/stage1-skipped.txt" \
-    || fail "human-only-skip-1-alone: skip line lacks 'held it for (1)'"
-grep -qF 'waiting on: 1 manual-testing-clearance' "$(rundir)/stage1-skipped.txt" \
-    || fail "human-only-skip-1-alone: skip line lacks the condition name"
-hr_cleanup
-
-# A new head (current patch-id differs from the sticky) is not skipped by Fix 4. The pre-fire
-# holdrepeat skip may still decline it at zero tokens, so these rows key on the Fix 4 skip line.
-hu_prep "1,7,8" "$DIFF_B"
-HRHARNESS="$HRH" run --worker
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "human-only-new-head-runs: skip line written for a changed diff"
-hr_cleanup
-
-# A foreign condition (2) in the harness result is not skipped, even with a human-only record
-# ({1,7}): the shell subset test is the only gate that stops it.
-hu_prep "1,7"
-printf '{"terminal":"shipped-held","pr_number":101,"arm":{"conditions":[{"number":1,"blocked":true},{"number":7,"blocked":true},{"number":2,"blocked":true}]}}\n' \
-    > "$SCRATCH/harness-out/live-first-slug-20260901-120000-99999/result.json"
-HRHARNESS="$HRH" run --worker
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "human-only-foreign-condition-runs: skip line written for {1,7,2}"
-hr_cleanup
-
-# A foreign condition (2) in the hold record is not skipped either: the Python subset test.
-hu_prep "1,7,2"
-HRHARNESS="$HRH" run --worker
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "human-only-foreign-record-runs: skip line written for a {1,7,2} record"
-hr_cleanup
-
-# An unreadable hold record runs the fleet.
-hu_prep "1,7,8"
-printf '{not json' > "$SCRATCH/hrstate/first-slug.holdrepeat.json"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "human-only-unreadable-record-runs: fleet ran $(calls ready) time(s), want 1"
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "human-only-unreadable-record-runs: skip line written with an unreadable record"
-hr_cleanup
-
-# A missing hold record runs the fleet.
-hu_prep "1,7,8"
-rm -f "$SCRATCH/hrstate/first-slug.holdrepeat.json"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "human-only-missing-record-runs: fleet ran $(calls ready) time(s), want 1"
-hr_cleanup
-
-# A plan edit (diff and record untouched) moves the fingerprint and runs the fleet.
-hu_prep "1,7,8"
-echo "plan edited" >> "$SCRATCH/claude-plans/first-slug.md"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "human-only-plan-edit-runs: fleet ran $(calls ready) time(s), want 1"
-hr_cleanup
-
-# The kill switch runs a PR that would otherwise be skipped.
-hu_prep "1,7,8"
-SKIPHELD=0 HRHARNESS="$HRH" run --worker
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "human-only-kill-switch: skip line written despite the kill switch"
-unset SKIPHELD
-hr_cleanup
-end_case "case fix4 human-only held-unchanged skip"
-fi
-
-# ==========================================================================================
-# Pre-fire holdrepeat skip
-# ==========================================================================================
-
-# hr_run_case <label> <branch> <conds> — A-C: held PR is skipped, slot never fires.
-hr_skip_case() {
-    local label="$1" branch="$2" conds="$3"
-    reset_state
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-    hr_fixture 101 "$branch" "$conds"
-    HRHARNESS="$HRH" run --worker
-    [[ $RC -eq 0 ]] || fail "holdrepeat $label: exit $RC, want 0"
-    [[ "$(calls ready)" == "0" ]] || fail "holdrepeat $label: fleet ran $(calls ready) time(s), want 0"
-    grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null && fail "holdrepeat $label: 101 is in stage1.txt"
-    grep -qF '#101 — holdrepeat would decline' <<< "$OUT" || fail "holdrepeat $label: skip line missing (out: $OUT)"
-    grep -qF 'held it for' <<< "$OUT" && fail "holdrepeat $label: Fix 4 skipped it; the case proves nothing"
-    return 0
-}
-
-if should_run "case holdrepeat pre-fire skip"; then
-begin_case
-hr_skip_case "A held {7,8} (#2648 shape)" first-slug "7,8"
-hr_cleanup
-hr_skip_case "B held {8} (#2765 shape)" first-slug "8"
-hr_cleanup
-hr_skip_case "C held {3,7,8} (#2459 shape)" first-slug "3,7,8"
-
-# D: after the diff changes, the same PR fires.
-hr_cleanup
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "holdrepeat D: pre-change run fired"
-echo changed >> "$SCRATCH/wt-first-slug/hrfile"
-: > "$SCRATCH/ready.argv"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat D: changed diff did not fire (ready calls $(calls ready))"
-grep -qxF 101 "$(rundir)/stage1.txt" || fail "holdrepeat D: 101 missing from stage1.txt"
-grep -qF '#101 skipped holdrepeat' <<< "$OUT" && fail "holdrepeat D: changed-diff run still printed the skipped line"
-hr_cleanup
-
-# E: no worktree for the branch fires.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 no-wt-slug "7,8" "$SCRATCH/hrstate" nowt
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat E: no-worktree PR did not fire (ready calls $(calls ready))"
-hr_cleanup
-
-# F: worktree HEAD differs from the PR's headRefOid fires.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
-jq 'map(. + {headRefOid: "0000000000000000000000000000000000000000"})' \
-    "$SCRATCH/armed-state.json" > "$SCRATCH/armed-state.tmp" \
-    && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat F: stale worktree did not fire (ready calls $(calls ready))"
-hr_cleanup
-
-# G: python check errors fire (empty harness dir; stub harness that raises).
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
-mkdir -p "$SCRATCH/hr-empty"
-HRHARNESS="$SCRATCH/hr-empty" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat G: empty harness dir did not fire (ready calls $(calls ready))"
-mkdir -p "$SCRATCH/hr-boom/harness"
-: > "$SCRATCH/hr-boom/harness/__init__.py"
-echo 'raise RuntimeError("boom")' > "$SCRATCH/hr-boom/harness/holdrepeat.py"
-: > "$SCRATCH/ready.argv"
-HRHARNESS="$SCRATCH/hr-boom" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat G: raising harness did not fire (ready calls $(calls ready))"
-hr_cleanup
-
-# H: empty seams fall back to defaults. Empty state dir -> <harness>/out/state (skips);
-# empty harness -> <main checkout>/tools/postplan-harness, absent in the scratch repo (fires).
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8" "$HRH/out/state"
-HRSTATE="" HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "holdrepeat H: empty state-dir seam did not fall back to <harness>/out/state"
-: > "$SCRATCH/ready.argv"
-HRSTATE="" HRHARNESS="" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat H: empty harness seam did not fall back to the main-checkout default"
-hr_cleanup
-
-# I: a skipped PR frees its --max-ready slot for the next ordered PR.
-reset_state
-printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
-HRHARNESS="$HRH" run --worker --max-ready 1
-[[ "$(cat "$(rundir)/stage1.txt")" == "102" ]] || fail "holdrepeat I: stage1.txt is '$(cat "$(rundir)/stage1.txt")', want just 102"
-grep -qF '#101 — holdrepeat would decline' <<< "$OUT" || fail "holdrepeat I: 101 skip line missing"
-grep -qF '#102 — over --max-ready cap' <<< "$OUT" && fail "holdrepeat I: 102 was capped out"
-grep -qxF '#101 skipped holdrepeat' <<< "$OUT" || fail "holdrepeat I: per-PR '#101 skipped holdrepeat' line missing"
-grep -qF '#102 skipped' <<< "$OUT" && fail "holdrepeat I: 102 reported as skipped"
-hr_cleanup
-unset HRHARNESS HRSTATE
-end_case "case holdrepeat pre-fire skip"
-fi
-
-# ==========================================================================================
-# Rebase-only mode: a DIRTY PR whose last hold was human-only and whose diff is unchanged
-# ==========================================================================================
-# A stub harness answers `rebase-eligible` with $RO_STUB_RC (10 = eligible) and every other
-# subcommand with 0, so the holdrepeat pre-fire skip never declines.
-RO_STUB="$SCRATCH/ro-stub"
-mkdir -p "$RO_STUB/harness"
-: > "$RO_STUB/harness/__init__.py"
-cat > "$RO_STUB/harness/holdrepeat.py" <<'PY'
-import os
-import sys
-if len(sys.argv) > 1 and sys.argv[1] == "rebase-eligible":
-    sys.exit(int(os.environ.get("RO_STUB_RC", "10")))
-if len(sys.argv) > 1 and sys.argv[1] == "human-only-eligible":
-    print("7 plan-auto-merge-hold")
-    if os.environ.get("HO_STUB_ERR"):
-        print(os.environ["HO_STUB_ERR"], file=sys.stderr)
-    sys.exit(int(os.environ.get("HO_STUB_RC", "0")))
-sys.exit(0)
-PY
-
-# ro_setup <pr> <branch> <bucket> [actual-diff] — one PR in <bucket>, a sticky whose
+# held_setup <pr> <branch> <bucket> [actual-diff] — one PR in <bucket>, a sticky whose
 # **Reviewed diff:** is $DIFF_A, and a current patch-id of [actual-diff] (default $DIFF_A).
-ro_setup() {
+held_setup() {
     local n="$1" branch="$2" bucket="$3" adiff="${4:-$DIFF_A}"
     reset_state
     triage_report "$n $bucket rebase" > "$SCRATCH/triage-out"
     install_harness_verdict "$n" "$DIFF_A" "$adiff"
     install_harness_result "$n" "$branch" shipped-held "7,8" DIRTY
 }
-ro_argv() { sed -n 1p "$SCRATCH/ready.argv"; }
-
-if should_run "rebase-only-selected"; then
-begin_case
-ro_setup 101 first-slug DIRTY
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-[[ $RC -eq 0 ]] || fail "rebase-only-selected: exit $RC, want 0"
-grep -qF -- '--rebase-only-prs=101' <<< "$(ro_argv)" || fail "rebase-only-selected: argv lacks --rebase-only-prs=101: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "rebase-only-selected: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF '#101 — DIRTY, last hold was human-only and the diff is unchanged: rebase-only' <<< "$OUT" \
-    || fail "rebase-only-selected: stdout lacks the rebase-only line (out: $OUT)"
-end_case "rebase-only-selected"
-fi
-
-if should_run "rebase-only-not-eligible"; then
-begin_case
-ro_setup 101 first-slug DIRTY
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "rebase-only-not-eligible: argv carries --rebase-only-prs: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "rebase-only-not-eligible: argv lacks --state-changed-prs=101: $(ro_argv)"
-end_case "rebase-only-not-eligible"
-fi
+fleet_argv() { sed -n 1p "$SCRATCH/ready.argv"; }
 
 # backlog#2457: a DIRTY rescue hands the fleet the head SHA this run's snapshot saw, in
 # POST_PLAN_FLEET_DIRTY_HEADS, so the fleet runner can skip a rescue whose snapshot went stale.
@@ -3274,19 +2878,19 @@ fi
 if should_run "dirty-heads-passed-to-fleet"; then
 begin_case
 _dh_sha="$(printf 'c%.0s' {1..40})"
-ro_setup 101 first-slug DIRTY
+held_setup 101 first-slug DIRTY
 printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
     "$_dh_sha" > "$SCRATCH/armed-state.json"
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
-RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+run --worker
 [[ $RC -eq 0 ]] || fail "dirty-heads-passed-to-fleet: exit $RC, want 0"
 [[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dh_sha" ]] \
     || fail "dirty-heads-passed-to-fleet: fleet env was '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)', want 101:$_dh_sha"
-ro_setup 101 first-slug BLOCKED-CHECK
+held_setup 101 first-slug BLOCKED-CHECK
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
-RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+run --worker
 [[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "" ]] \
     || fail "dirty-heads-passed-to-fleet: BLOCKED-CHECK PR got a dirty-heads entry: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
 rm -f "$SCRATCH/ready-hook"
@@ -3300,26 +2904,26 @@ if should_run "dirty-heads-from-tick"; then
 begin_case
 _dt_tick="$(printf 'e%.0s' {1..40})"
 _dt_own="$(printf 'c%.0s' {1..40})"
-ro_setup 101 first-slug BLOCKED-CHECK
+held_setup 101 first-slug BLOCKED-CHECK
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
-PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" run --worker
 [[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_tick" ]] \
     || fail "dirty-heads-from-tick: BLOCKED-CHECK fleet env was '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)', want 101:$_dt_tick"
-ro_setup 101 first-slug DIRTY
+held_setup 101 first-slug DIRTY
 printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
     "$_dt_own" > "$SCRATCH/armed-state.json"
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
-PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" run --worker
 [[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_tick" ]] \
     || fail "dirty-heads-from-tick: tick head did not win: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
-ro_setup 101 first-slug DIRTY
+held_setup 101 first-slug DIRTY
 printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
     "$_dt_own" > "$SCRATCH/armed-state.json"
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
-PR_CYCLE_DIRTY_HEADS="101:nothex" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+PR_CYCLE_DIRTY_HEADS="101:nothex" run --worker
 [[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_own" ]] \
     || fail "dirty-heads-from-tick: malformed list not dropped: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
 grep -qF 'ignoring malformed PR_CYCLE_DIRTY_HEADS' "$ERR" \
@@ -3328,94 +2932,21 @@ rm -f "$SCRATCH/ready-hook"
 end_case "dirty-heads-from-tick"
 fi
 
-# A DIRTY PR held on {1,7} is outside the rebase-only set {3,7,8}: the widened skip must not
-# swallow it. It is routed state-changed so the harness can review the rebased tree.
+# A DIRTY PR held on {1,7} fires. It is routed state-changed so the harness can review the
+# rebased tree.
 if should_run "case dirty-1-7-not-skipped-not-rebase-only"; then
 begin_case
-ro_setup 101 first-slug DIRTY
+held_setup 101 first-slug DIRTY
 install_harness_result 101 first-slug shipped-held "1,7" DIRTY
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+run --worker
 [[ $RC -eq 0 ]] || fail "dirty-1-7-not-skipped-not-rebase-only: exit $RC, want 0"
 [[ "$(calls ready)" == "1" ]] || fail "dirty-1-7-not-skipped-not-rebase-only: fleet ran $(calls ready) time(s), want 1"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" \
-    || fail "dirty-1-7-not-skipped-not-rebase-only: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" \
-    && fail "dirty-1-7-not-skipped-not-rebase-only: argv carries --rebase-only-prs: $(ro_argv)"
-grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
-    && fail "dirty-1-7-not-skipped-not-rebase-only: skip line written for a DIRTY PR"
+grep -qF -- '--state-changed-prs=101' <<< "$(fleet_argv)" \
+    || fail "dirty-1-7-not-skipped-not-rebase-only: argv lacks --state-changed-prs=101: $(fleet_argv)"
 end_case "case dirty-1-7-not-skipped-not-rebase-only"
 fi
 
-if should_run "rebase-only-patch-id-moved"; then
-begin_case
-ro_setup 101 first-slug DIRTY "$DIFF_B"
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "rebase-only-patch-id-moved: ready calls $(calls ready), want 1"
-grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "rebase-only-patch-id-moved: argv carries --rebase-only-prs: $(ro_argv)"
-end_case "rebase-only-patch-id-moved"
-fi
-
-if should_run "rebase-only-blocked-check-stays"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "rebase-only-blocked-check-stays: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "rebase-only-blocked-check-stays: argv carries --rebase-only-prs: $(ro_argv)"
-end_case "rebase-only-blocked-check-stays"
-fi
-
-# The PR reaches Stage 1 only through the excluded-DIRTY rescue loop.
-if should_run "rebase-only-rescue-path"; then
-begin_case
-ro_setup 201 dirty-slug DIRTY
-printf '%s' "$ATTACK_EXCLUDED_ONLY" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-grep -qF '201' <<< "$(ro_argv)" || fail "rebase-only-rescue-path: 201 was not rescued: $(ro_argv)"
-grep -qF -- '--rebase-only-prs=201' <<< "$(ro_argv)" || fail "rebase-only-rescue-path: argv lacks --rebase-only-prs=201: $(ro_argv)"
-end_case "rebase-only-rescue-path"
-fi
-
-# Unset and empty both mean enabled; only 0 disables. The seam default is `${VAR:-1}`. Under
-# `${VAR-1}` an empty value stays empty, so the empty run pins that the `!= "0"` check still
-# selects it; a `= "1"` check fails that run.
-if should_run "rebase-only-env-seam"; then
-begin_case
-for _ro_mode in unset empty zero; do
-    ro_setup 101 first-slug DIRTY
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    case "$_ro_mode" in
-        unset) RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-        empty) PR_CYCLE_REBASE_ONLY_HELD="" RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-        zero)  PR_CYCLE_REBASE_ONLY_HELD=0 RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-    esac
-    if [[ "$_ro_mode" == zero ]]; then
-        grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "rebase-only-env-seam: 0 still selected: $(ro_argv)"
-        grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "rebase-only-env-seam: 0 dropped --state-changed-prs: $(ro_argv)"
-    else
-        grep -qF -- '--rebase-only-prs=101' <<< "$(ro_argv)" || fail "rebase-only-env-seam: $_ro_mode did not select: $(ro_argv)"
-    fi
-done
-end_case "rebase-only-env-seam"
-fi
-
-if should_run "rebase-only-dry-run-echo"; then
-begin_case
-ro_setup 101 first-slug DIRTY
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
-[[ "$(calls ready)" == "0" ]] || fail "rebase-only-dry-run-echo: dry run fired $(calls ready) ready calls"
-grep -qF -- '--rebase-only-prs=101' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
-    || fail "rebase-only-dry-run-echo: would-run line lacks --rebase-only-prs=101 (out: $OUT)"
-end_case "rebase-only-dry-run-echo"
-fi
-
-# ==========================================================================================
-# Red-CI rescue: a BLOCKED-CHECK PR whose last hold was owner-only or human-only and whose
-# diff is unchanged. The stub answers `human-only-eligible` with $HO_STUB_RC (10 = eligible).
-# ==========================================================================================
 # thread rescue: an armed PR with green checks in the OPEN-THREAD bucket.
 tr_checks() {  # $1 = check-run conclusion
     printf '{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"%s","completed_at":"2026-10-03T00:00:00Z"}]}' "$1" \
@@ -3435,9 +2966,9 @@ begin_case
 tr_setup OPEN-THREAD success
 run --worker
 [[ $RC -eq 0 ]] || fail "armed_open_thread_routes_thread_rescue: exit $RC, want 0 (out: $OUT)"
-grep -qF -- '--pr-list 101 ' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --pr-list 101: $(ro_argv)"
-grep -qF -- '--thread-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --thread-rescue-prs=101: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF -- '--pr-list 101 ' <<< "$(fleet_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --pr-list 101: $(fleet_argv)"
+grep -qF -- '--thread-rescue-prs=101' <<< "$(fleet_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --thread-rescue-prs=101: $(fleet_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(fleet_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --state-changed-prs=101: $(fleet_argv)"
 grep -qF '#101 — armed with open review threads: thread rescue' <<< "$OUT" \
     || fail "armed_open_thread_routes_thread_rescue: stdout lacks the thread rescue line (out: $OUT)"
 end_case "armed_open_thread_routes_thread_rescue"
@@ -3447,58 +2978,35 @@ if should_run "armed_open_thread_knob_off_and_ready_skip"; then
 begin_case
 tr_setup OPEN-THREAD success
 PR_CYCLE_THREAD_RESCUE=0 run --worker
-[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: knob 0 still fired: $(ro_argv)"
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: knob 0 still fired: $(fleet_argv)"
 tr_setup ARMABLE success
 run --worker
-[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: armed ARMABLE PR fired: $(ro_argv)"
-ro_setup 101 first-slug BLOCKED-CHECK
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: armed ARMABLE PR fired: $(fleet_argv)"
+held_setup 101 first-slug BLOCKED-CHECK
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 jq 'map(. + {autoMergeRequest: {mergeMethod: "SQUASH"}})' "$SCRATCH/armed-state.json" \
     > "$SCRATCH/armed-state.tmp" && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK lost --red-ci-rescue-prs=101: $(ro_argv)"
-grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK carries --thread-rescue-prs: $(ro_argv)"
+run --worker
+grep -qF -- '--state-changed-prs=101' <<< "$(fleet_argv)" || fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK did not fire state-changed: $(fleet_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(fleet_argv)" && fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK carries --thread-rescue-prs: $(fleet_argv)"
 end_case "armed_open_thread_knob_off_and_ready_skip"
 fi
 
 # Armed, OPEN-THREAD, red checks: pr-triage ranks OPEN-THREAD above BLOCKED-CHECK, so the
 # bucket hides the red check. The PR takes the BLOCKED-CHECK route (backlog#2439).
-rt_setup() {  # armed OPEN-THREAD PR with red checks, plus ro_setup's hold record and sticky
-    ro_setup 101 first-slug OPEN-THREAD
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    jq 'map(. + {autoMergeRequest: {mergeMethod: "SQUASH"}, mergeStateStatus: "BLOCKED"})' \
-        "$SCRATCH/armed-state.json" > "$SCRATCH/armed-state.tmp" \
-        && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-    tr_checks failure
-}
-
 if should_run "armed_red_open_thread_not_thread_rescued"; then
 begin_case
 tr_setup OPEN-THREAD failure
 run --worker --only 101
 [[ $RC -eq 0 ]] || fail "armed_red_open_thread_not_thread_rescued: exit $RC, want 0 (out: $OUT)"
 [[ "$(calls ready)" == "1" ]] || fail "armed_red_open_thread_not_thread_rescued: ready calls $(calls ready), want 1 (out: $OUT)"
-grep -qF -- '--pr-list 101 ' <<< "$(ro_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --pr-list 101: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_not_thread_rescued: argv carries --thread-rescue-prs: $(ro_argv)"
+grep -qF -- '--pr-list 101 ' <<< "$(fleet_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --pr-list 101: $(fleet_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(fleet_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --state-changed-prs=101: $(fleet_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(fleet_argv)" && fail "armed_red_open_thread_not_thread_rescued: argv carries --thread-rescue-prs: $(fleet_argv)"
 grep -qF 'thread rescue' <<< "$OUT" && fail "armed_red_open_thread_not_thread_rescued: stdout claims a thread rescue (out: $OUT)"
 grep -qF '#101 — armed with red checks and open review threads: BLOCKED-CHECK route' <<< "$OUT" \
     || fail "armed_red_open_thread_not_thread_rescued: stdout lacks the route line (out: $OUT)"
 end_case "armed_red_open_thread_not_thread_rescued"
-fi
-
-if should_run "armed_red_open_thread_red_ci_rescue"; then
-begin_case
-rt_setup
-HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: argv lacks --red-ci-rescue-prs=101: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_red_ci_rescue: argv carries --thread-rescue-prs: $(ro_argv)"
-rt_setup
-HO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_red_ci_rescue: ineligible hold carries --red-ci-rescue-prs: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: ineligible hold lost --state-changed-prs=101: $(ro_argv)"
-end_case "armed_red_open_thread_red_ci_rescue"
 fi
 
 # PR_CYCLE_THREAD_RESCUE=0 turns off the thread rescue only. Empty means enabled.
@@ -3508,7 +3016,7 @@ for _rt_knob in 0 ""; do
     tr_setup OPEN-THREAD failure
     PR_CYCLE_THREAD_RESCUE="$_rt_knob" run --worker --only 101
     [[ "$(calls ready)" == "1" ]] || fail "armed_red_open_thread_ignores_thread_knob: knob '$_rt_knob' ready calls $(calls ready), want 1 (out: $OUT)"
-    grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_ignores_thread_knob: knob '$_rt_knob' argv lacks --state-changed-prs=101: $(ro_argv)"
+    grep -qF -- '--state-changed-prs=101' <<< "$(fleet_argv)" || fail "armed_red_open_thread_ignores_thread_knob: knob '$_rt_knob' argv lacks --state-changed-prs=101: $(fleet_argv)"
 done
 end_case "armed_red_open_thread_ignores_thread_knob"
 fi
@@ -3523,7 +3031,7 @@ for _uc_json in \
     tr_setup OPEN-THREAD success
     printf '%s' "$_uc_json" > "$SCRATCH/check-runs.json"
     run --worker --only 101
-    [[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_unsettled_checks_still_skip: fired on $_uc_json: $(ro_argv)"
+    [[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_unsettled_checks_still_skip: fired on $_uc_json: $(fleet_argv)"
     grep -qF '#101 — auto-merge already armed' <<< "$OUT" \
         || fail "armed_open_thread_unsettled_checks_still_skip: no armed skip line on $_uc_json (out: $OUT)"
 done
@@ -3537,7 +3045,7 @@ tr_setup OPEN-THREAD success
 printf '%s' '{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","completed_at":"2026-10-03T00:00:00Z"},{"name":"human-signoff","status":"completed","conclusion":"failure","completed_at":"2026-10-03T00:00:00Z"}]}' \
     > "$SCRATCH/check-runs.json"
 run --worker --only 101
-grep -qF -- '--thread-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_signoff_red_is_thread_rescue: argv lacks --thread-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs=101' <<< "$(fleet_argv)" || fail "armed_open_thread_signoff_red_is_thread_rescue: argv lacks --thread-rescue-prs=101: $(fleet_argv)"
 grep -qF 'BLOCKED-CHECK route' <<< "$OUT" && fail "armed_open_thread_signoff_red_is_thread_rescue: took the red route (out: $OUT)"
 end_case "armed_open_thread_signoff_red_is_thread_rescue"
 fi
@@ -3592,115 +3100,6 @@ _gr_diff="$(diff "$_gr_dir/want.txt" "$_gr_dir/fired.txt" || true)"
 end_case "armed_skip_decision_grid"
 fi
 
-if should_run "red-ci-rescue-selected"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-[[ $RC -eq 0 ]] || fail "red-ci-rescue-selected: exit $RC, want 0"
-grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-selected: argv lacks --red-ci-rescue-prs=101: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-selected: argv lacks --state-changed-prs=101: $(ro_argv)"
-grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-selected: argv carries --rebase-only-prs: $(ro_argv)"
-grep -qF '#101 — BLOCKED-CHECK, last hold was owner-only or human-only and the diff is unchanged: red-CI rescue' <<< "$OUT" \
-    || fail "red-ci-rescue-selected: stdout lacks the red-CI rescue line (out: $OUT)"
-end_case "red-ci-rescue-selected"
-fi
-
-if should_run "red-ci-rescue-no-record-full-path"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-HO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-no-record-full-path: argv carries --red-ci-rescue-prs: $(ro_argv)"
-grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-no-record-full-path: argv lacks --state-changed-prs=101: $(ro_argv)"
-end_case "red-ci-rescue-no-record-full-path"
-fi
-
-if should_run "red-ci-rescue-patch-id-moved"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK "$DIFF_B"
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-[[ "$(calls ready)" == "1" ]] || fail "red-ci-rescue-patch-id-moved: ready calls $(calls ready), want 1"
-grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-patch-id-moved: argv carries --red-ci-rescue-prs: $(ro_argv)"
-end_case "red-ci-rescue-patch-id-moved"
-fi
-
-if should_run "red-ci-rescue-dirty-keeps-rebase-only"; then
-begin_case
-ro_setup 101 first-slug DIRTY
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
-grep -qF -- '--rebase-only-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-dirty-keeps-rebase-only: argv lacks --rebase-only-prs=101: $(ro_argv)"
-grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-dirty-keeps-rebase-only: argv carries --red-ci-rescue-prs: $(ro_argv)"
-end_case "red-ci-rescue-dirty-keeps-rebase-only"
-fi
-
-# Unset and empty both mean enabled; only 0 disables (same `${VAR:-1}` seam as rebase-only).
-# The runner must export the variable so the worker sees it.
-if should_run "red-ci-rescue-env-seam"; then
-begin_case
-grep -qE '^[[:space:]]+PR_CYCLE_SKIP_HELD_UNCHANGED .*[[:space:]]PR_CYCLE_RED_CI_RESCUE_HELD[[:space:]]' "$DRIVER" \
-    || fail "red-ci-rescue-env-seam: the runner env passthrough lacks PR_CYCLE_RED_CI_RESCUE_HELD"
-for _rc_mode in unset empty zero; do
-    ro_setup 101 first-slug BLOCKED-CHECK
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    case "$_rc_mode" in
-        unset) HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-        empty) PR_CYCLE_RED_CI_RESCUE_HELD="" HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-        zero)  PR_CYCLE_RED_CI_RESCUE_HELD=0 HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
-    esac
-    if [[ "$_rc_mode" == zero ]]; then
-        grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-env-seam: 0 still selected: $(ro_argv)"
-        grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-env-seam: 0 dropped --state-changed-prs: $(ro_argv)"
-    else
-        grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-env-seam: $_rc_mode did not select: $(ro_argv)"
-    fi
-done
-end_case "red-ci-rescue-env-seam"
-fi
-
-if should_run "red-ci-rescue-dry-run-echo"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
-[[ "$(calls ready)" == "0" ]] || fail "red-ci-rescue-dry-run-echo: dry run fired $(calls ready) ready calls"
-grep -qF -- '--red-ci-rescue-prs=101' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
-    || fail "red-ci-rescue-dry-run-echo: would-run line lacks --red-ci-rescue-prs=101 (out: $OUT)"
-end_case "red-ci-rescue-dry-run-echo"
-fi
-
-if should_run "red-ci-rescue-check-error-loud"; then
-begin_case
-ro_setup 101 first-slug BLOCKED-CHECK
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-HO_STUB_RC=0 HO_STUB_ERR=boom HRHARNESS="$RO_STUB" run --worker
-grep -qF 'red-CI rescue check wrote an error' <<< "$OUT" \
-    || fail "red-ci-rescue-check-error-loud: stdout lacks the loud error line (out: $OUT)"
-grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-check-error-loud: argv carries --red-ci-rescue-prs: $(ro_argv)"
-end_case "red-ci-rescue-check-error-loud"
-fi
-
-# A newer rebased-held run keeps the earlier hold, so the held-unchanged skip still applies.
-if should_run "held-unchanged-survives-rebased-held"; then
-begin_case
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-hr_fixture 101 first-slug "3,7"
-mkdir -p "$SCRATCH/harness-out/live-first-slug-20260902-120000-99999"
-printf '{"terminal":"rebased-held","pr_number":101}\n' \
-    > "$SCRATCH/harness-out/live-first-slug-20260902-120000-99999/result.json"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "held-unchanged-survives-rebased-held: fleet ran $(calls ready) time(s), want 0"
-grep -qF 'held it for' <<< "$OUT" || fail "held-unchanged-survives-rebased-held: held-skip line missing (out: $OUT)"
-rm -rf "$SCRATCH/harness-out/live-first-slug-20260902-120000-99999"
-hr_cleanup
-end_case "held-unchanged-survives-rebased-held"
-fi
-
 if should_run "rebased-outcome-accounting"; then
 begin_case
 reset_state
@@ -3708,13 +3107,13 @@ rm -rf "$SCRATCH/res"
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
 rm -rf "$SCRATCH/fleetlogs"; mkdir -p "$SCRATCH/fleetlogs"
-printf 'post-plan-fleet: %s\n' outcome=rebased reason=rebase-only > "$SCRATCH/fleetlogs/post-plan-fleet-101.log"
+printf 'post-plan-fleet: %s\n' outcome=rebased reason=thread-rescue > "$SCRATCH/fleetlogs/post-plan-fleet-101.log"
 PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker --only 101
 [[ $RC -eq 0 ]] || fail "rebased-outcome-accounting: exit $RC, want 0"
 grep -qF 'fired 1 (shipped 0, held 0, rebased 1, declined 0,' <<< "$OUT" \
     || fail "rebased-outcome-accounting: summary lacks rebased 1 (out: $OUT)"
-grep -qxF '#101 rebased rebase-only' <<< "$OUT" || fail "rebased-outcome-accounting: result line missing (out: $OUT)"
-[[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tfired\trebased\trebase-only')" ]] \
+grep -qxF '#101 rebased thread-rescue' <<< "$OUT" || fail "rebased-outcome-accounting: result line missing (out: $OUT)"
+[[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tfired\trebased\tthread-rescue')" ]] \
     || fail "rebased-outcome-accounting: TSV row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"
 rm -rf "$SCRATCH/res" "$SCRATCH/fleetlogs"
 end_case "rebased-outcome-accounting"
@@ -3741,380 +3140,6 @@ end_case "stale-outcome-accounting"
 fi
 
 # ==========================================================================================
-# Pre-fire held-unfixable marker skip
-# ==========================================================================================
-# The marker is keyed by slug and needs no worktree. HRH is a real copy of this tree's harness
-# (it carries heldmarker.py). The holdrepeat record is seeded with holdrepeat.observe and no
-# dm_sent_key, so the older holdrepeat skip fails open and only the marker skip is under test.
-HMSTATE="$SCRATCH/hmstate"
-HMPLANS="$SCRATCH/hmplans"
-HM_MISSING_A="MISSING: ibl5/tests/Cli/CheckE2eHygieneCliTest.php"
-HM_MISSING_B="MISSING: ibl5/tests/Cli/OtherTest.php"
-
-# hm_observe <branch> <missing-reason> — (re)write the live hold record.
-hm_observe() {
-    env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$HMSTATE" "$1" "$2" <<'PY'
-import sys
-from harness import holdrepeat
-sd, slug, reason = sys.argv[1:4]
-holdrepeat.observe(sd, slug, armed=False, fingerprint="fp", pr=1, now="t",
-                   conditions=[{"number": 3, "name": "tests", "blocked": True, "reason": reason}])
-PY
-}
-
-# hm_fixture <pr> <branch> — armed-state entry, plan file, hold record, and an active marker.
-hm_fixture() {
-    local n="$1" branch="$2"
-    install_harness_result "$n" "$branch" hold-repeat-declined "3" CLEAN
-    mkdir -p "$HMPLANS" "$HMSTATE"
-    echo "# plan $branch" > "$HMPLANS/$branch.md"
-    hm_observe "$branch" "$HM_MISSING_A"
-    env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$HMSTATE" "$branch" "$HMPLANS/$branch.md" <<'PY'
-import sys
-from harness import heldmarker
-sd, slug, plan = sys.argv[1:4]
-assert heldmarker.write(sd, slug, plan_path=plan, now="t0") is not None, "marker seed refused"
-PY
-}
-
-hm_cleanup() { rm -rf "$HMSTATE" "$HMPLANS" "$HRH/out"; }
-
-hm_fires() {  # <label>: the PR fired once and is in stage1.txt
-    [[ "$(calls ready)" == "1" ]] || fail "marker $1: fleet ran $(calls ready) time(s), want 1"
-    grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null || fail "marker $1: 101 missing from stage1.txt"
-    return 0
-}
-
-if should_run "case held-unfixable marker pre-fire skip"; then
-begin_case
-
-# M-A: an active marker suppresses the PR with no worktree.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-# The seeded hold is a fix-eligible MISSING hold, so the auto-fix route would take the PR;
-# 0 keeps this case on the plain skip it tests.
-PR_CYCLE_HOLDREPEAT_AUTOFIX=0 PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-[[ $RC -eq 0 ]] || fail "marker M-A: exit $RC, want 0"
-[[ "$(calls ready)" == "0" ]] || fail "marker M-A: fleet ran $(calls ready) time(s), want 0"
-grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null && fail "marker M-A: 101 is in stage1.txt"
-grep -qF '#101 — held-unfixable marker active' <<< "$OUT" || fail "marker M-A: skip line missing (out: $OUT)"
-grep -qF '#101 skipped holdrepeat' <<< "$OUT" || fail "marker M-A: per-PR skipped line missing"
-grep -qF 'held it for' <<< "$OUT" && fail "marker M-A: Fix 4 skipped it; the case proves nothing"
-grep -qF 'holdrepeat would decline' <<< "$OUT" && fail "marker M-A: the older holdrepeat skip fired; the case proves nothing"
-hm_cleanup
-
-# M-B: a touched plan fires.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-touch -t 203001010000 "$HMPLANS/first-slug.md"
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-hm_fires "M-B touched plan"
-grep -qF 'held-unfixable marker active' <<< "$OUT" && fail "marker M-B: skip line printed for a touched plan"
-hm_cleanup
-
-# M-C: a changed hold fires.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-hm_observe first-slug "$HM_MISSING_B"
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-hm_fires "M-C changed hold"
-hm_cleanup
-
-# M-D: a corrupt marker fires.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-for _hm_f in "$HMSTATE"/*.held-unfixable.json; do printf '{bad' > "$_hm_f"; done
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-hm_fires "M-D corrupt marker"
-hm_cleanup
-
-# M-E: a DIRTY PR with an active marker still fires, carrying --state-changed.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 DIRTY rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-[[ $RC -eq 0 ]] || fail "marker M-E: exit $RC, want 0"
-hm_fires "M-E DIRTY exemption"
-grep -qF -- '--state-changed-prs=101' <<< "$(cat "$SCRATCH/ready.argv")" \
-    || fail "marker M-E: ready argv lacks --state-changed-prs=101"
-grep -qF 'held-unfixable marker active' <<< "$OUT" && fail "marker M-E: the marker skip fired on a DIRTY PR"
-hm_cleanup
-
-# M-F: an absent harness fails open.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-PLANS_DIR="$HMPLANS" HRHARNESS="$SCRATCH/hr-none" HRSTATE="$HMSTATE" run --worker
-hm_fires "M-F absent harness"
-hm_cleanup
-
-# M-G: an empty PLANS_DIR falls back to ~/claude-plans (HOME is $SCRATCH), which has no plan
-# for the test branch, so the check fails open.
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-rm -rf "$SCRATCH/claude-plans"
-PLANS_DIR="" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-hm_fires "M-G empty PLANS_DIR"
-hm_cleanup
-
-# M-H: the suppressed PR frees its --max-ready slot for the next ordered PR. The autofix
-# stays on: a seeded "started" attempt makes 101 fix-ineligible, so it takes the plain skip.
-reset_state
-printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-jq '. + [{"number":102,"headRefName":"second-slug","autoMergeRequest":null,"mergeStateStatus":"CLEAN"}]' \
-    "$SCRATCH/armed-state.json" > "$SCRATCH/armed-state.tmp" \
-    && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-_mh_fp="$(env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 -c \
-    'import sys; from harness.holdrepeat import hold_fingerprint; print(hold_fingerprint(sys.argv[1]))' "$HM_MISSING_A")"
-[[ -n "$_mh_fp" ]] || fail "marker M-H: fingerprint helper printed nothing"
-env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 -m harness.holdrepeat fix-record \
-    --state-dir "$HMSTATE" --slug first-slug --fingerprint "$_mh_fp" --pr 101 --outcome started \
-    > /dev/null 2>&1
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker --max-ready 1
-[[ "$(cat "$(rundir)/stage1.txt")" == "102" ]] || fail "marker M-H: stage1.txt is '$(cat "$(rundir)/stage1.txt")', want just 102"
-grep -qF '#101 — held-unfixable marker active' <<< "$OUT" || fail "marker M-H: 101 skip line missing"
-grep -qF '#102 — over --max-ready cap' <<< "$OUT" && fail "marker M-H: 102 was capped out"
-grep -qF -- '--holdrepeat-fix-prs' <<< "$(sed -n 1p "$SCRATCH/ready.argv")" \
-    && fail "marker M-H: the fix-ineligible PR was routed: $(sed -n 1p "$SCRATCH/ready.argv")"
-hm_cleanup
-
-# M-H1: with the autofix on, the marked PR is routed to the fix, and a routed PR counts against
-# --max-ready like any other: it keeps its ordered slot and the next PR is capped out.
-reset_state
-printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-jq '. + [{"number":102,"headRefName":"second-slug","autoMergeRequest":null,"mergeStateStatus":"CLEAN"}]' \
-    "$SCRATCH/armed-state.json" > "$SCRATCH/armed-state.tmp" \
-    && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker --max-ready 1
-[[ "$(cat "$(rundir)/stage1.txt")" == "101" ]] || fail "marker M-H1: stage1.txt is '$(cat "$(rundir)/stage1.txt")', want just 101"
-grep -qF '#102 — over --max-ready cap' <<< "$OUT" || fail "marker M-H1: 102 was not capped out (out: $OUT)"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(sed -n 1p "$SCRATCH/ready.argv")" \
-    || fail "marker M-H1: argv lacks --holdrepeat-fix-prs=101: $(sed -n 1p "$SCRATCH/ready.argv")"
-grep -qF -- '--pr-list 101 ' <<< "$(sed -n 1p "$SCRATCH/ready.argv") " \
-    || fail "marker M-H1: --pr-list is not just 101: $(sed -n 1p "$SCRATCH/ready.argv")"
-hm_cleanup
-
-# M-H2: two routed PRs and --max-ready 1. Only the first ordered PR reaches the fleet, and
-# the capped one is never handed to --holdrepeat-fix-prs, so no second paid session starts.
-reset_state
-printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 102 second-slug
-cp "$SCRATCH/armed-state.json" "$SCRATCH/armed-state.102"
-hm_fixture 101 first-slug
-jq -s '.[0] + .[1]' "$SCRATCH/armed-state.json" "$SCRATCH/armed-state.102" > "$SCRATCH/armed-state.tmp" \
-    && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-rm -f "$SCRATCH/armed-state.102"
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker --max-ready 1
-grep -qxF 102 "$(rundir)/stage1-holdrepeat-fix.txt" 2>/dev/null \
-    || fail "marker M-H2: precondition: 102 was not routed, the case proves nothing"
-[[ "$(cat "$(rundir)/stage1.txt")" == "101" ]] || fail "marker M-H2: stage1.txt is '$(cat "$(rundir)/stage1.txt")', want just 101"
-grep -qF '#102 — over --max-ready cap' <<< "$OUT" || fail "marker M-H2: 102 was not capped out (out: $OUT)"
-_mh2_argv="$(sed -n 1p "$SCRATCH/ready.argv")"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$_mh2_argv" || fail "marker M-H2: argv lacks --holdrepeat-fix-prs=101: $_mh2_argv"
-grep -qE -- '--holdrepeat-fix-prs=[0-9,]*102' <<< "$_mh2_argv" && fail "marker M-H2: capped 102 reached --holdrepeat-fix-prs: $_mh2_argv"
-hm_cleanup
-# M-I: an UNREALISED-ASSERTION marker written at another head never suppresses the PR, and an
-# empty headRefOid means the head is unknown, so the PR fires too.
-HM_UNREALISED="UNREALISED-ASSERTION: row V2 -- tests/test_x.py::test_y"
-for _hm_oid in bbbb2222 ""; do
-    reset_state
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-    install_harness_result 101 first-slug hold-repeat-declined "3" CLEAN
-    mkdir -p "$HMPLANS" "$HMSTATE"
-    echo "# plan first-slug" > "$HMPLANS/first-slug.md"
-    hm_observe first-slug "$HM_UNREALISED"
-    env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$HMSTATE" first-slug "$HMPLANS/first-slug.md" <<'PY'
-import sys
-from harness import heldmarker
-sd, slug, plan = sys.argv[1:4]
-assert heldmarker.write(sd, slug, plan_path=plan, now="t0", head_sha="aaaa1111",
-                        missing_tokens=["test_y"]) is not None, "marker seed refused"
-PY
-    jq --arg oid "$_hm_oid" '.[0].headRefOid = $oid' "$SCRATCH/armed-state.json" \
-        > "$SCRATCH/armed-state.tmp" && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
-    PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-    hm_fires "M-I headRefOid='$_hm_oid'"
-    grep -qF 'held-unfixable marker active' <<< "$OUT" && fail "marker M-I: skip line printed for headRefOid='$_hm_oid'"
-    hm_cleanup
-done
-echo "PASS: heldmarker unrealised head mismatch proceeds"
-end_case "case held-unfixable marker pre-fire skip"
-fi
-
-# ==========================================================================================
-# Holdrepeat auto-fix route: a skip that is fix-eligible joins the fleet call instead
-# ==========================================================================================
-# hf_seed <branch> <conds> <pr> — replace hr_fixture's hand-built hold record with one written
-# through harness.holdrepeat.observe, so `fix-eligible` reads a real hold_set and structural
-# list. The fingerprint is carried over from hr_fixture and the DM is marked sent, so
-# `check` still declines. <conds> is a csv: 3 -> {3 MISSING-FILE}, 3,14 adds condition 14.
-hf_seed() {
-    env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 - "$SCRATCH/hrstate" "$1" "$2" "$3" <<'PY'
-import sys
-from types import SimpleNamespace
-from harness import holdrepeat as hr
-sd, slug, conds, pr = sys.argv[1:5]
-fp = hr.load_record(sd, slug)["fingerprint"]
-hr.clear_record(sd, slug)
-conditions = [SimpleNamespace(number=int(c), name="c" + c, blocked=True,
-                              reason="MISSING-FILE: bin/foo" if c == "3" else "other")
-              for c in conds.split(",")]
-obs = hr.observe(sd, slug, armed=False, conditions=conditions, fingerprint=fp, pr=int(pr),
-                 now="2026-10-23T12:00:00Z")
-hr.mark_dm_sent(sd, slug, obs.key)
-PY
-}
-
-# hf_setup <conds> — one NEEDS-WORK PR 101 on first-slug, held and DM'd on <conds>.
-hf_setup() {
-    hr_cleanup
-    reset_state
-    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-    triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-    hr_fixture 101 first-slug "3"
-    hf_seed first-slug "$1" 101
-}
-hf_argv() { sed -n 1p "$SCRATCH/ready.argv"; }
-
-if should_run "holdrepeat-skip-routes-fix"; then
-begin_case
-hf_setup "3"
-HRHARNESS="$HRH" run --worker
-[[ $RC -eq 0 ]] || fail "holdrepeat-skip-routes-fix: exit $RC, want 0"
-[[ "$(calls ready)" == "1" ]] || fail "holdrepeat-skip-routes-fix: ready calls $(calls ready), want 1"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(hf_argv)" || fail "holdrepeat-skip-routes-fix: argv lacks --holdrepeat-fix-prs=101: $(hf_argv)"
-grep -qF -- '--pr-list 101' <<< "$(hf_argv)" || fail "holdrepeat-skip-routes-fix: --pr-list lacks 101: $(hf_argv)"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat.txt" 2>/dev/null && fail "holdrepeat-skip-routes-fix: 101 is in stage1-holdrepeat.txt"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat-fix.txt" 2>/dev/null || fail "holdrepeat-skip-routes-fix: 101 missing from stage1-holdrepeat-fix.txt"
-grep -qF '#101 — holdrepeat would decline' <<< "$OUT" && fail "holdrepeat-skip-routes-fix: the plain skip line still printed"
-hr_cleanup
-end_case "holdrepeat-skip-routes-fix"
-fi
-
-if should_run "holdrepeat-skip-other-condition-stays"; then
-begin_case
-hf_setup "3,14"
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "holdrepeat-skip-other-condition-stays: fleet ran $(calls ready) time(s), want 0"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat.txt" 2>/dev/null || fail "holdrepeat-skip-other-condition-stays: 101 missing from stage1-holdrepeat.txt"
-grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null && fail "holdrepeat-skip-other-condition-stays: 101 is in stage1.txt"
-grep -qF -- '--holdrepeat-fix-prs' <<< "$(hf_argv)" && fail "holdrepeat-skip-other-condition-stays: argv carries --holdrepeat-fix-prs"
-grep -qF '#101 — holdrepeat would decline' <<< "$OUT" || fail "holdrepeat-skip-other-condition-stays: skip line missing (out: $OUT)"
-hr_cleanup
-end_case "holdrepeat-skip-other-condition-stays"
-fi
-
-# The ledger already holds this fingerprint, so fix-eligible answers give-up (rc 11) and the
-# PR stays skipped. --no-mark must leave giveup_dm empty: the DM belongs to bin/postplan-fix.
-if should_run "holdrepeat-skip-attempted-stays"; then
-begin_case
-hf_setup "3"
-_hf_fp="$(env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 -c \
-    'from harness.holdrepeat import hold_fingerprint; print(hold_fingerprint("MISSING-FILE: bin/foo"))')"
-[[ -n "$_hf_fp" ]] || fail "holdrepeat-skip-attempted-stays: fingerprint helper printed nothing"
-env -u PLANS_DIR HOME="$SCRATCH" PYTHONPATH="$HRH" python3 -m harness.holdrepeat fix-record \
-    --state-dir "$SCRATCH/hrstate" --slug first-slug --fingerprint "$_hf_fp" --pr 101 --outcome started \
-    > /dev/null 2>&1
-HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "holdrepeat-skip-attempted-stays: fleet ran $(calls ready) time(s), want 0"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat.txt" 2>/dev/null || fail "holdrepeat-skip-attempted-stays: 101 missing from stage1-holdrepeat.txt"
-grep -qF '#101 — holdrepeat would decline' <<< "$OUT" || fail "holdrepeat-skip-attempted-stays: skip line missing (out: $OUT)"
-jq -e '(.attempts | length) == 1' "$SCRATCH/hrstate/first-slug.holdrepeat-fix.json" > /dev/null 2>&1 \
-    || fail "holdrepeat-skip-attempted-stays: ledger lacks the seeded attempt"
-jq -e '.giveup_dm == []' "$SCRATCH/hrstate/first-slug.holdrepeat-fix.json" > /dev/null 2>&1 \
-    || fail "holdrepeat-skip-attempted-stays: giveup_dm is not empty (--no-mark not honoured)"
-hr_cleanup
-end_case "holdrepeat-skip-attempted-stays"
-fi
-
-# The same route through the held-unfixable marker branch. The record has no dm_sent_key, so
-# the older holdrepeat skip fails open and only the marker skip is under test.
-if should_run "heldmarker-skip-routes-fix"; then
-begin_case
-reset_state
-printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-hm_fixture 101 first-slug
-PLANS_DIR="$HMPLANS" HRHARNESS="$HRH" HRSTATE="$HMSTATE" run --worker
-[[ $RC -eq 0 ]] || fail "heldmarker-skip-routes-fix: exit $RC, want 0"
-[[ "$(calls ready)" == "1" ]] || fail "heldmarker-skip-routes-fix: ready calls $(calls ready), want 1"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(hf_argv)" || fail "heldmarker-skip-routes-fix: argv lacks --holdrepeat-fix-prs=101: $(hf_argv)"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat.txt" 2>/dev/null && fail "heldmarker-skip-routes-fix: 101 is in stage1-holdrepeat.txt"
-grep -qF 'held-unfixable marker active' <<< "$OUT" && fail "heldmarker-skip-routes-fix: the plain marker skip line still printed"
-grep -qF 'holdrepeat would decline' <<< "$OUT" && fail "heldmarker-skip-routes-fix: the older holdrepeat skip fired; the case proves nothing"
-hm_cleanup
-end_case "heldmarker-skip-routes-fix"
-fi
-
-# Kill switch: 0 keeps the plain skip; empty means the default (1) and routes.
-if should_run "holdrepeat-autofix-kill-switch"; then
-begin_case
-hf_setup "3"
-PR_CYCLE_HOLDREPEAT_AUTOFIX=0 HRHARNESS="$HRH" run --worker
-[[ "$(calls ready)" == "0" ]] || fail "holdrepeat-autofix-kill-switch: 0 still fired the fleet ($(calls ready) calls)"
-grep -qxF 101 "$(rundir)/stage1-holdrepeat.txt" 2>/dev/null || fail "holdrepeat-autofix-kill-switch: 0 did not keep the plain skip"
-grep -qF '#101 — holdrepeat would decline' <<< "$OUT" || fail "holdrepeat-autofix-kill-switch: 0 run lacks the skip line (out: $OUT)"
-hf_setup "3"
-PR_CYCLE_HOLDREPEAT_AUTOFIX="" HRHARNESS="$HRH" run --worker
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(hf_argv)" || fail "holdrepeat-autofix-kill-switch: empty did not route: $(hf_argv)"
-hr_cleanup
-end_case "holdrepeat-autofix-kill-switch"
-fi
-
-# A stub harness: `check` answers DECLINE and, as the PR was already in the state-changed and
-# rebase-only lists, seeds both lists with 101; `fix-eligible` and `rebase-eligible` answer 10.
-# A DIRTY PR never reaches the skip branches in the live flow, so this seeds the overlap
-# directly and runs the real routing helper over it.
-HF_STUB="$SCRATCH/hf-stub"
-mkdir -p "$HF_STUB/harness"
-: > "$HF_STUB/harness/__init__.py"
-cat > "$HF_STUB/harness/holdrepeat.py" <<'PY'
-import os
-import sys
-cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-if cmd == "check":
-    for name in ("stage1-state-changed.txt", "stage1-rebase-only.txt"):
-        with open(os.path.join(os.environ["HF_STUB_RUNDIR"], name), "a") as fh:
-            fh.write("101\n")
-    sys.exit(10)
-if cmd in ("fix-eligible", "rebase-eligible"):
-    sys.exit(10)
-sys.exit(0)
-PY
-
-if should_run "holdrepeat-route-no-overlap"; then
-begin_case
-hf_setup "3"
-HF_STUB_RUNDIR="$(rundir)" HRHARNESS="$HF_STUB" run --worker
-[[ $RC -eq 0 ]] || fail "holdrepeat-route-no-overlap: exit $RC, want 0"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(hf_argv)" || fail "holdrepeat-route-no-overlap: argv lacks --holdrepeat-fix-prs=101: $(hf_argv)"
-grep -qF -- '--rebase-only-prs' <<< "$(hf_argv)" && fail "holdrepeat-route-no-overlap: argv still carries --rebase-only-prs: $(hf_argv)"
-grep -qF -- '--state-changed-prs' <<< "$(hf_argv)" && fail "holdrepeat-route-no-overlap: argv still carries --state-changed-prs: $(hf_argv)"
-grep -qxF 101 "$(rundir)/stage1-state-changed.txt" 2>/dev/null && fail "holdrepeat-route-no-overlap: 101 left in stage1-state-changed.txt"
-grep -qxF 101 "$(rundir)/stage1-rebase-only.txt" 2>/dev/null && fail "holdrepeat-route-no-overlap: 101 left in stage1-rebase-only.txt"
-hr_cleanup
-end_case "holdrepeat-route-no-overlap"
-fi
-
-# ==========================================================================================
 # State-change exemption (DIRTY / BLOCKED-CHECK) and stacked-PR skip
 # ==========================================================================================
 ATTACK_DIRTY_RESCUE='# Plan of attack
@@ -4136,34 +3161,31 @@ write_stacked_armed_state() {
 JSON_EOF
 }
 
-# 1: a DIRTY feat PR whose holdrepeat record would decline it still fires, with --state-changed.
+# 1: a held DIRTY feat PR fires, with --state-changed.
 if should_run "case dirty-feat-pr-rescued-unarmed"; then
 begin_case
 reset_state
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 triage_report "101 DIRTY rebase" > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
-HRHARNESS="$HRH" run --worker
+install_harness_result 101 first-slug shipped-held "7,8" CLEAN
+run --worker
 [[ $RC -eq 0 ]] || fail "dirty-feat-pr-rescued-unarmed: exit $RC, want 0"
 grep -qxF 101 "$(rundir)/stage1.txt" || fail "dirty-feat-pr-rescued-unarmed: 101 missing from stage1.txt"
 grep -qF -- '--state-changed-prs=101' <<< "$(cat "$SCRATCH/ready.argv")" \
     || fail "dirty-feat-pr-rescued-unarmed: ready argv lacks --state-changed-prs=101"
 grep -qxF 101 "$(rundir)/armed.txt" 2>/dev/null && fail "dirty-feat-pr-rescued-unarmed: 101 was armed"
-grep -qF 'holdrepeat would decline' <<< "$OUT" && fail "dirty-feat-pr-rescued-unarmed: holdrepeat skip still fired"
-hr_cleanup
 
 # Same rule through the DIRTY rescue loop: 2201 is an Excluded bullet, not an ordered row.
 reset_state
 printf '%s' "$ATTACK_2PR_EXCLUDED" > "$SCRATCH/attack-out"
 triage_report "2101 NEEDS-WORK rebase" "2102 NEEDS-WORK rebase" "2201 DIRTY rebase" > "$SCRATCH/triage-out"
-hr_fixture 2201 dirty-slug "7,8"
-HRHARNESS="$HRH" run --worker
+install_harness_result 2201 dirty-slug shipped-held "7,8" CLEAN
+run --worker
 [[ $RC -eq 0 ]] || fail "dirty-feat-pr-rescued-unarmed rescue loop: exit $RC, want 0"
 grep -qxF 2201 "$(rundir)/stage1.txt" || fail "dirty-feat-pr-rescued-unarmed rescue loop: 2201 missing from stage1.txt"
 grep -qF -- '--state-changed-prs=2201' <<< "$(cat "$SCRATCH/ready.argv")" \
     || fail "dirty-feat-pr-rescued-unarmed rescue loop: ready argv lacks --state-changed-prs=2201"
 grep -qxF 2201 "$(rundir)/armed.txt" 2>/dev/null && fail "dirty-feat-pr-rescued-unarmed rescue loop: 2201 was armed"
-hr_cleanup
 end_case "case dirty-feat-pr-rescued-unarmed"
 fi
 
@@ -4178,31 +3200,41 @@ install_harness_result 101 "first-slug" "shipped-held" "3,7" "CLEAN"
 run --worker
 [[ $RC -eq 0 ]] || fail "red-held-37-unchanged-still-fires: exit $RC, want 0"
 grep -qxF 101 "$(rundir)/stage1.txt" || fail "red-held-37-unchanged-still-fires: 101 missing from stage1.txt"
-grep -qF 'diff is unchanged' "$(rundir)/stage1-skipped.txt" \
-    && fail "red-held-37-unchanged-still-fires: held-unchanged skip line written"
-[[ -s "$(rundir)/stage1-holdrepeat.txt" ]] && fail "red-held-37-unchanged-still-fires: stage1-holdrepeat.txt not empty"
 grep -qF -- '--state-changed-prs=101' <<< "$(cat "$SCRATCH/ready.argv")" \
     || fail "red-held-37-unchanged-still-fires: ready argv lacks --state-changed-prs=101"
 end_case "case red-held-37-unchanged-still-fires"
 fi
 
-# 3: a green PR waiting on human sign-off keeps both pre-fire skips and gets no flag.
+# 3: a green held PR waiting on human sign-off fires and gets no flag.
 if should_run "case ui-awaiting-signoff-no-bypass"; then
 begin_case
 reset_state
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 triage_report "101 FEAT-AWAITING-SIGNOFF sign-off" > "$SCRATCH/triage-out"
-install_harness_verdict 101 "$DIFF_A"
-hr_fixture 101 first-slug "3,7"
-HRHARNESS="$HRH" run --worker
+install_harness_result 101 first-slug shipped-held "3,7" CLEAN
+run --worker
 [[ $RC -eq 0 ]] || fail "ui-awaiting-signoff-no-bypass: exit $RC, want 0"
-grep -qF 'last post-plan run held it for (3,7) and the diff is unchanged' "$(rundir)/stage1-skipped.txt" \
-    || fail "ui-awaiting-signoff-no-bypass: held-unchanged skip line missing"
-grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null && fail "ui-awaiting-signoff-no-bypass: 101 is in stage1.txt"
+[[ "$(calls ready)" == "1" ]] || fail "ui-awaiting-signoff-no-bypass: ready calls $(calls ready), want 1"
 grep -qF -- '--state-changed-prs' <<< "$(cat "$SCRATCH/ready.argv")" \
     && fail "ui-awaiting-signoff-no-bypass: --state-changed-prs passed"
-hr_cleanup
 end_case "case ui-awaiting-signoff-no-bypass"
+fi
+
+# A held PR that is neither DIRTY nor BLOCKED-CHECK keeps its place in the order: the last
+# run's hold does not skip it.
+if should_run "stage1-held-pr-stays-in-order"; then
+begin_case
+reset_state
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
+install_harness_verdict 101 "$DIFF_A"
+install_harness_result 101 first-slug shipped-held "3" CLEAN
+run --worker
+[[ $RC -eq 0 ]] || fail "stage1-held-pr-stays-in-order: exit $RC, want 0"
+grep -qxF 101 "$(rundir)/stage1.txt" 2>/dev/null || fail "stage1-held-pr-stays-in-order: 101 missing from stage1.txt"
+grep -qF '#101' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
+    && fail "stage1-held-pr-stays-in-order: stage1-skipped.txt names 101"
+end_case "stage1-held-pr-stays-in-order"
 fi
 
 # 4: a stacked PR is skipped on both paths, even when red and held; the flag never names it.
@@ -4349,20 +3381,19 @@ for _mode in skip-notes-env-unset skip-notes-env-empty skip-notes-env-missing; d
     reset_state
     printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
     triage_report > "$SCRATCH/triage-out"   # no row for 101, so its reason shows under Skipped
-    install_harness_verdict 101 "$DIFF_A"
-    hr_fixture 101 first-slug "3,7"
+    printf '%s\n' '[{"number":2950,"headRefName":"feat-a","autoMergeRequest":null,"mergeStateStatus":"CLEAN","baseRefName":"master"},{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"CLEAN","baseRefName":"feat-a"}]' \
+        > "$SCRATCH/armed-state.json"
     case "$_mode" in
         *-unset)   unset PR_CYCLE_SKIP_NOTES ;;
         *-empty)   export PR_CYCLE_SKIP_NOTES= ;;
         *-missing) export PR_CYCLE_SKIP_NOTES="$SCRATCH/missing.tsv" ;;
     esac
-    HRHARNESS="$HRH" run --worker
+    run --worker
     unset PR_CYCLE_SKIP_NOTES
-    hr_cleanup
     [[ $RC -eq 0 ]] || fail "$_mode: exit $RC, want 0"
     _dm="$(cat "$SCRATCH/dm.argv")"
     grep -qF '**Skipped (1)**' <<< "$_dm" || fail "$_mode: Skipped (1) missing: $_dm"
-    grep -qF 'last post-plan run held it for (3,7)' <<< "$_dm" \
+    grep -qF 'stacked on #2950' <<< "$_dm" \
         || fail "$_mode: stage1 reason missing from the DM: $_dm"
     grep -qF 'No such file' "$ERR" && fail "$_mode: 'No such file' on stderr"
 done
@@ -4501,24 +3532,24 @@ end_case "case fired-pr-rescue-outcome-suffix"
 fi
 
 # --- result file: PR_CYCLE_RESULT_FILE holds one TSV row per PR in scope ---------------------
-# 101 is skipped by holdrepeat, 102 fires, 103 is over the --max-ready cap.
+# 101 is skipped as stacked, 102 fires, 103 is over the --max-ready cap.
 RES="$SCRATCH/res/result.tsv"
 if should_run "result-file-rows"; then
 begin_case
-hr_cleanup
 reset_state
 rm -rf "$SCRATCH/res"
 printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" "103 NEEDS-WORK rebase" \
     > "$SCRATCH/triage-out"
-hr_fixture 101 first-slug "7,8"
+printf '%s\n' '[{"number":2950,"headRefName":"feat-a","autoMergeRequest":null,"mergeStateStatus":"CLEAN","baseRefName":"master"},{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"CLEAN","baseRefName":"feat-a"}]' \
+    > "$SCRATCH/armed-state.json"
 rm -rf "$SCRATCH/fleetlogs"; mkdir -p "$SCRATCH/fleetlogs"
 printf 'post-plan-fleet: %s\n' outcome=shipped 'reason=PR #102' > "$SCRATCH/fleetlogs/post-plan-fleet-102.log"
-PR_CYCLE_RESULT_FILE="$RES" HRHARNESS="$HRH" run --worker --only 101,102,103 --max-ready 1
+PR_CYCLE_RESULT_FILE="$RES" run --worker --only 101,102,103 --max-ready 1
 [[ $RC -eq 0 ]] || fail "result-file-rows: exit $RC, want 0"
 [[ "$(sed -n 1p "$RES" 2>/dev/null)" == "# pr-cycle-result v1" ]] \
     || fail "result-file-rows: header is '$(sed -n 1p "$RES" 2>/dev/null)'"
-[[ "$(sed -n 2p "$RES" 2>/dev/null)" == "$(printf '101\tholdrepeat\t-\t-')" ]] \
+[[ "$(sed -n 2p "$RES" 2>/dev/null)" == "$(printf '101\tnot-fired\t-\tnot-selected')" ]] \
     || fail "result-file-rows: row 101 is '$(sed -n 2p "$RES" 2>/dev/null)'"
 [[ "$(sed -n 3p "$RES" 2>/dev/null)" == "$(printf '102\tfired\tshipped\tPR #102')" ]] \
     || fail "result-file-rows: row 102 is '$(sed -n 3p "$RES" 2>/dev/null)'"
@@ -4526,7 +3557,6 @@ PR_CYCLE_RESULT_FILE="$RES" HRHARNESS="$HRH" run --worker --only 101,102,103 --m
     || fail "result-file-rows: row 103 is '$(sed -n 4p "$RES" 2>/dev/null)'"
 [[ "$(wc -l < "$RES" | tr -d ' ')" == "4" ]] || fail "result-file-rows: want exactly 4 lines"
 ls "$SCRATCH/res"/*.tmp.* >/dev/null 2>&1 && fail "result-file-rows: temp file left behind"
-hr_cleanup
 end_case "result-file-rows"
 fi
 
@@ -4775,14 +3805,9 @@ reset_state
 gen_attack 34 4 > "$SCRATCH/attack-out"
 triage_report "7901 DIRTY rebase" "7904 DIRTY rebase" > "$SCRATCH/triage-out"
 run --worker --max-ready 10
-grep -qE -- '--state-changed-prs=7901( |$)' <<< "$(ro_argv)" \
-    || fail "case 42 state-changed: argv lacks --state-changed-prs=7901: $(ro_argv)"
-grep -qF '7904' <<< "$(ro_argv)" && fail "case 42 state-changed: over-cap 7904 reached the fleet argv: $(ro_argv)"
-ro_setup 7901 dirty-1 DIRTY
-gen_attack 34 1 > "$SCRATCH/attack-out"
-RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker --max-ready 10
-grep -qF -- '--rebase-only-prs=7901' <<< "$(ro_argv)" \
-    || fail "case 42 rebase-only: argv lacks --rebase-only-prs=7901: $(ro_argv)"
+grep -qE -- '--state-changed-prs=7901( |$)' <<< "$(fleet_argv)" \
+    || fail "case 42 state-changed: argv lacks --state-changed-prs=7901: $(fleet_argv)"
+grep -qF '7904' <<< "$(fleet_argv)" && fail "case 42 state-changed: over-cap 7904 reached the fleet argv: $(fleet_argv)"
 unset -f res_case
 end_case "case 42 dirty reserve"
 fi
@@ -4857,24 +3882,6 @@ PR_CYCLE_CONFLICT_AUTOFIX=0 run --worker
 [[ "$(calls ready)" == "1" ]] || fail "conflict-autofix-off: ready calls $(calls ready), want 1"
 grep -qF -- '--conflict-fix-prs' <<< "$(cf_argv)" && fail "conflict-autofix-off: fleet argv carries --conflict-fix-prs: $(cf_argv)"
 end_case "conflict-autofix-off"
-fi
-
-# 101 is routed to the holdrepeat fix, so it must not also join the conflict-fix list.
-if should_run "conflict-autofix-excludes-holdrepeat"; then
-begin_case
-hf_setup "3"
-printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
-triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
-HRHARNESS="$HRH" run --worker
-[[ $RC -eq 0 ]] || fail "conflict-autofix-excludes-holdrepeat: exit $RC, want 0"
-grep -qF -- '--holdrepeat-fix-prs=101' <<< "$(cf_argv)" \
-    || fail "conflict-autofix-excludes-holdrepeat: argv lacks --holdrepeat-fix-prs=101: $(cf_argv)"
-grep -qF -- '--conflict-fix-prs=102' <<< "$(cf_argv)" \
-    || fail "conflict-autofix-excludes-holdrepeat: argv lacks --conflict-fix-prs=102: $(cf_argv)"
-grep -qE -- '--conflict-fix-prs=[0-9,]*101' <<< "$(cf_argv)" \
-    && fail "conflict-autofix-excludes-holdrepeat: 101 reached --conflict-fix-prs: $(cf_argv)"
-hr_cleanup
-end_case "conflict-autofix-excludes-holdrepeat"
 fi
 
 if should_run "outcome-summary-conflict-fix-words"; then

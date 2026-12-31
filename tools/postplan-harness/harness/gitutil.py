@@ -598,13 +598,6 @@ def _prior_key(worktree) -> str:
     return os.path.realpath(worktree or ".")
 
 
-def prior_heads(worktree) -> PriorHeads | None:
-    """The heads from before an unproven move of this folder, or None when HEAD and the
-    tracking ref can be trusted."""
-    p = _prior_heads.get(_prior_key(worktree))
-    return p if p is not None and p.open else None
-
-
 def forget_prior_heads(worktree) -> None:
     _prior_heads.pop(_prior_key(worktree), None)
 

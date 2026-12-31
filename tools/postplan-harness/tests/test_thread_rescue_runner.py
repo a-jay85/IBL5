@@ -338,23 +338,12 @@ def test_thread_rescue_second_query_failure_is_a_retry(tmp_path, stubs):
     assert gh.order == [] and stubs.fires == []
 
 
-def test_thread_rescue_flag_conflicts_rejected(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["runner.py", "--mode", "isolated", "--worktree",
-                                      str(tmp_path), "--live", "--thread-rescue",
-                                      "--red-ci-rescue"])
-    with pytest.raises(SystemExit) as exc:
-        runner.main()
-    assert exc.value.code == 2
-    assert "cannot be combined" in capsys.readouterr().err
-
-
 def test_thread_rescue_result_line():
     res = RunResult(terminal=TerminalState.REBASED_HELD, pr_number=PR,
                     thread_rescue={"outcome": "held-for-owner"})
     line = runner.verdict_line(res, 0)
-    assert "terminal=rebased-held" in line
-    assert "thread rescue: held-for-owner" in line
-    assert "rebased onto" not in line
+    assert line == (f"RESULT: post-plan REBASED — terminal=rebased-held PR #{PR}; thread rescue: held-for-owner; "
+                    "rebased only if a push needed it, auto-merge not armed by this run.")
     assert json.loads(res.to_json())["thread_rescue"] == {"outcome": "held-for-owner"}
     assert "thread_rescue" not in json.loads(
         RunResult(terminal=TerminalState.REBASED_HELD).to_json())

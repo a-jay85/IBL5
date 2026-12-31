@@ -127,7 +127,7 @@ branch_base_resolve() {
 }
 
 # branch_base_merge_target <repo_root> <branch>
-# The ref post-plan merges into a branch (tools/postplan-harness Phase 2, rebase-only,
+# The ref post-plan merges into a branch (tools/postplan-harness Phase 2,
 # the retry refresh, and bin/postplan-fix --headless). It is the PR's declared base with
 # NO ancestry check: the branch is merged precisely because it is behind that base.
 # Layer order matches branch_base_resolve: iblBase config first, then gh baseRefName.

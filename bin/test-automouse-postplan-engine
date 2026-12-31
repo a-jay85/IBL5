@@ -78,8 +78,6 @@ PP_TERMINAL_SPAN=$(awk '/# postplan-rc3-terminal: begin/,/# postplan-env-breaker
 PP_BREAKER_ONLY=$(awk '/# postplan-env-breaker: begin/,/# postplan-env-breaker: end/' "$RUN_FILE")
 # rc=7 (no worktree) arm from Phase 2. Unique comment anchors delimit it, the same scheme as rc3.
 PP_NOWT_SPAN=$(awk '/# postplan-no-worktree-merged: begin/,/# postplan-no-worktree-merged: end/' "$RUN_FILE")
-# rc=8 (repeat-hold decline) arm. Unique comment anchors delimit it, the same scheme as rc3.
-PP_RC8_SPAN=$(awk '/# postplan-rc8-declined: begin/,/# postplan-rc8-declined: end/' "$RUN_FILE")
 # rc=9 (pre-fire refusal) arm, same anchor scheme.
 PP_RC9_SPAN=$(awk '/# postplan-rc9-refused: begin/,/# postplan-rc9-refused: end/' "$RUN_FILE")
 # Terminal-disposition block that follows the env breaker: it finds the OPEN PR and calls
@@ -115,8 +113,6 @@ for anchor in '# postplan-rc3-terminal: begin' \
               '# postplan-env-breaker: end' \
               '# postplan-no-worktree-merged: begin' \
               '# postplan-no-worktree-merged: end' \
-              '# postplan-rc8-declined: begin' \
-              '# postplan-rc8-declined: end' \
               '# postplan-rc9-refused: begin' \
               '# postplan-rc9-refused: end' \
               '# If the plan moved out of queue/ (to done/ or skipped/)' \
@@ -134,8 +130,6 @@ assert_contains "$PP_NOWT_SPAN" '"$PP_STATUS" -eq 7' "rc7 span tests PP_STATUS a
 assert_contains "$PP_NOWT_SPAN" 'postplan_no_worktree_dispose_if_merged' "rc7 span calls the merged-PR disposer"
 assert_contains "$PP_NOWT_SPAN" 'PP_NOWT_DISPOSED' "rc7 span honors the pre-call disposal flag"
 assert_contains "$PP_LOOP_BOTTOM_SPAN" '[ -n "${SINGLE_PLAN:-}" ]' "loop-bottom span holds the single-plan check"
-assert_contains "$PP_RC8_SPAN" '"$PP_STATUS" -eq 8' "rc8 span tests PP_STATUS against 8"
-assert_contains "$PP_RC8_SPAN" 'PP_TERMINAL=1' "rc8 span marks the exit terminal"
 assert_contains "$PP_RC9_SPAN" '"$PP_STATUS" -eq 9' "rc9 span tests PP_STATUS against 9"
 assert_contains "$PP_RC9_SPAN" 'PP_TERMINAL=1' "rc9 span marks the exit terminal"
 assert_contains "$PP_DISPOSE_SPAN" 'dispose_plan_done' "terminal-disposition span extracted"
@@ -147,15 +141,6 @@ if [ -n "$NOWT_LN" ] && [ -n "$BRK_LN" ] && [ "$NOWT_LN" -lt "$BRK_LN" ]; then
     h_pass "rc7 span precedes the env breaker"
 else
     h_fail "rc7 span must precede # postplan-env-breaker: begin" "got ${NOWT_LN:-none} vs ${BRK_LN:-none}"
-fi
-
-# Ordering: the rc8 arm must sit BEFORE the env breaker, or the breaker's fast-exit
-# `break` fires first and a declined hold stops the whole night.
-RC8_LN=$(grep -nF -e '# postplan-rc8-declined: begin' "$RUN_FILE" | head -1 | cut -d: -f1)
-if [ -n "$RC8_LN" ] && [ -n "$BRK_LN" ] && [ "$RC8_LN" -lt "$BRK_LN" ]; then
-    h_pass "rc8 span precedes the env breaker"
-else
-    h_fail "rc8 span must precede # postplan-env-breaker: begin" "got ${RC8_LN:-none} vs ${BRK_LN:-none}"
 fi
 
 # Ordering: the rc9 arm must sit BEFORE the env breaker, or a cached refusal refunds
@@ -739,17 +724,17 @@ assert_eq "$(fell_through)" "yes" "row 13d: loop not broken on rc=0"
 rm -rf "$SB"
 
 echo
-echo "-- row 14: post-plan-now rc=8 (repeat-hold decline) → terminal; breaker skipped, OPEN PR disposed --"
+echo "-- row 14: an unrecognised fast exit with the handoff present trips the breaker --"
 
-# Runs the rc3/rc8 arms, the env breaker and the terminal-disposition block against a stub
+# Runs the rc3 arms, the env breaker and the terminal-disposition block against a stub
 # post-plan-now that exits $1 in ~2s with the handoff still present. Recorder stubs replace
 # the refund, the env-stop report and the disposer; the PR lookup reports an OPEN PR.
 # shellcheck disable=SC2034
-run_rc8_case() {
+run_exit_case() {
     rc3_sandbox "$1" no
-    PP_DUR=${RC8_DUR:-$PP_DUR}   # RC8_DUR: a slow exit, past the breaker's fast-exit clause
+    PP_DUR=${EXIT_DUR:-$PP_DUR}   # EXIT_DUR: a slow exit, past the breaker's fast-exit clause
     set_runner_state
-    CALLS="$SB/rc8-calls"; : > "$CALLS"
+    CALLS="$SB/exit-calls"; : > "$CALLS"
     local prelude
     prelude=$(cat <<'PRELUDE'
 refund_attempt() { printf 'REFUND\n' >> "$CALLS"; }
@@ -766,46 +751,17 @@ PRELUDE
 )
     run_span "$prelude"$'\n'"$PP_TERMINAL_SPAN"$'\n'"$PP_DISPOSE_SPAN"
 }
-rc8_calls() { grep -c "^$1\$" "$CALLS" || true; }
+exit_calls() { grep -c "^$1\$" "$CALLS" || true; }
 
-# --- Row 14a: rc=8 → terminal, no refund, no env-stop, no break, plan disposed once ---
-run_rc8_case 8
-assert_eq "$PP_STATUS" "8" "row 14a: PP_STATUS captures post-plan-now exit 8"
-assert_eq "$(yn test -f "$HANDOFF_FILE")" "yes" "row 14a: handoff still present (the breaker's fast-exit clause is live)"
-assert_eq "$SPAN_RC" "0" "row 14a: span completes under set -euo pipefail"
-assert_eq "$(rc8_calls REFUND)" "0" "row 14a: attempt not refunded"
-assert_eq "$(rc8_calls ENVSTOP)" "0" "row 14a: no env-stop report"
-assert_eq "$(rc8_calls DISPOSE)" "1" "row 14a: dispose_plan_done called exactly once"
-assert_contains "$(cat "$SB/span.out")" "SPAN-FELL-THROUGH" "row 14a: loop not broken"
-assert_contains "$(cat "$LOG")" "declined a repeat hold (rc=8)" "row 14a: arm logs the decline"
-rm -rf "$SB"
-
-# --- Row 14b: rc=1 fast exit with the handoff present still trips the breaker ---
-run_rc8_case 1
-assert_eq "$PP_STATUS" "1" "row 14b: PP_STATUS captures post-plan-now exit 1"
-assert_eq "$(rc8_calls REFUND)" "1" "row 14b: breaker refunds the attempt (guard is scoped to rc=8)"
-assert_eq "$(rc8_calls DISPOSE)" "0" "row 14b: plan not disposed"
+# --- Row 14: rc=1 fast exit with the handoff present trips the breaker ---
+run_exit_case 1
+assert_eq "$PP_STATUS" "1" "row 14: PP_STATUS captures post-plan-now exit 1"
+assert_eq "$(exit_calls REFUND)" "1" "row 14: breaker refunds the attempt (no terminal arm matches rc=1)"
+assert_eq "$(exit_calls DISPOSE)" "0" "row 14: plan not disposed"
 if grep -qF -e "SPAN-FELL-THROUGH" "$SB/span.out"; then
-    h_fail "row 14b: loop must break on rc=1" "SPAN-FELL-THROUGH present"
+    h_fail "row 14: loop must break on rc=1" "SPAN-FELL-THROUGH present"
 else
-    h_pass "row 14b: loop broken on rc=1"
-fi
-rm -rf "$SB"
-
-# --- Row 14c: a copy of the live span with -eq 8 rewritten to -eq 9 loses the guard ---
-# Proves the awk anchors target the live arm: with the arm neutered, rc=8 takes the
-# breaker (refund + break), so the 14a assertions would fail against it.
-RC8_MUTANT_SPAN=${PP_TERMINAL_SPAN//'"$PP_STATUS" -eq 8'/'"$PP_STATUS" -eq 9'}
-assert_eq "$(yn test "$RC8_MUTANT_SPAN" != "$PP_TERMINAL_SPAN")" "yes" "row 14c: the rewrite changed the span (arm text found)"
-PP_TERMINAL_SPAN_LIVE=$PP_TERMINAL_SPAN
-PP_TERMINAL_SPAN=$RC8_MUTANT_SPAN
-run_rc8_case 8
-PP_TERMINAL_SPAN=$PP_TERMINAL_SPAN_LIVE
-assert_eq "$(rc8_calls REFUND)" "1" "row 14c: neutered arm lets the breaker refund an rc=8 exit"
-if grep -qF -e "SPAN-FELL-THROUGH" "$SB/span.out"; then
-    h_fail "row 14c: neutered arm must break the loop" "SPAN-FELL-THROUGH present"
-else
-    h_pass "row 14c: neutered arm breaks the loop"
+    h_pass "row 14: loop broken on rc=1"
 fi
 rm -rf "$SB"
 
@@ -814,14 +770,14 @@ echo "-- row 15: post-plan-now rc=9 (pre-fire refusal) → counted; breaker skip
 
 # --- Row 15a: fast rc=9, no PR: no refund, no env-stop, no break, plan stays queued ---
 PR_STUB=none
-run_rc8_case 9
+run_exit_case 9
 assert_eq "$PP_STATUS" "9" "row 15a: PP_STATUS captures post-plan-now exit 9"
 assert_eq "$(yn test -f "$HANDOFF_FILE")" "yes" "row 15a: handoff still present (the breaker's fast-exit clause is live)"
 assert_eq "$SPAN_RC" "0" "row 15a: span completes under set -euo pipefail"
-assert_eq "$(rc8_calls REFUND)" "0" "row 15a: attempt not refunded"
-assert_eq "$(rc8_calls ENVSTOP)" "0" "row 15a: no env-stop report"
-assert_eq "$(rc8_calls DISPOSE)" "0" "row 15a: no PR, so the plan is not disposed"
-assert_eq "$(rc8_calls NOTE)" "1" "row 15a: the refusal reaches the failure notes"
+assert_eq "$(exit_calls REFUND)" "0" "row 15a: attempt not refunded"
+assert_eq "$(exit_calls ENVSTOP)" "0" "row 15a: no env-stop report"
+assert_eq "$(exit_calls DISPOSE)" "0" "row 15a: no PR, so the plan is not disposed"
+assert_eq "$(exit_calls NOTE)" "1" "row 15a: the refusal reaches the failure notes"
 assert_contains "$(cat "$SB/span.out")" "SPAN-FELL-THROUGH" "row 15a: loop not broken"
 assert_contains "$(cat "$LOG")" "pre-fire verification (rc=9)" "row 15a: arm logs the refusal"
 rm -rf "$SB"
@@ -831,9 +787,9 @@ RC9_MUTANT_SPAN=${PP_TERMINAL_SPAN//'"$PP_STATUS" -eq 9'/'"$PP_STATUS" -eq 99'}
 assert_eq "$(yn test "$RC9_MUTANT_SPAN" != "$PP_TERMINAL_SPAN")" "yes" "row 15b: the rewrite changed the span (arm text found)"
 PP_TERMINAL_SPAN_LIVE=$PP_TERMINAL_SPAN
 PP_TERMINAL_SPAN=$RC9_MUTANT_SPAN
-run_rc8_case 9
+run_exit_case 9
 PP_TERMINAL_SPAN=$PP_TERMINAL_SPAN_LIVE
-assert_eq "$(rc8_calls REFUND)" "1" "row 15b: neutered arm lets the breaker refund an rc=9 exit"
+assert_eq "$(exit_calls REFUND)" "1" "row 15b: neutered arm lets the breaker refund an rc=9 exit"
 if grep -qF -e "SPAN-FELL-THROUGH" "$SB/span.out"; then
     h_fail "row 15b: neutered arm must break the loop" "SPAN-FELL-THROUGH present"
 else
@@ -845,11 +801,11 @@ echo
 echo "-- row 16: post-plan-now rc=10 (pre-fire gate could not run) → refund + stop at any duration --"
 
 # --- Row 16a: fast rc=10 refunds and stops, and names the gate as the reason ---
-run_rc8_case 10
+run_exit_case 10
 assert_eq "$PP_STATUS" "10" "row 16a: PP_STATUS captures post-plan-now exit 10"
-assert_eq "$(rc8_calls REFUND)" "1" "row 16a: attempt refunded"
-assert_eq "$(rc8_calls ENVSTOP)" "1" "row 16a: env-stop report written"
-assert_eq "$(rc8_calls NOTE)" "0" "row 16a: no counted-failure note"
+assert_eq "$(exit_calls REFUND)" "1" "row 16a: attempt refunded"
+assert_eq "$(exit_calls ENVSTOP)" "1" "row 16a: env-stop report written"
+assert_eq "$(exit_calls NOTE)" "0" "row 16a: no counted-failure note"
 assert_contains "$(cat "$LOG")" "pre-fire gate could not run (post-plan-now rc=10, 2s)" "row 16a: log names the gate"
 if grep -qF -e "SPAN-FELL-THROUGH" "$SB/span.out"; then
     h_fail "row 16a: rc=10 must break the loop" "SPAN-FELL-THROUGH present"
@@ -859,11 +815,11 @@ fi
 rm -rf "$SB"
 
 # --- Row 16b: rc=10 past MIN_VIABLE_SECS: the status clause alone trips the breaker ---
-RC8_DUR=600
-run_rc8_case 10
+EXIT_DUR=600
+run_exit_case 10
 assert_eq "$PP_DUR" "600" "row 16b: the exit is past MIN_VIABLE_SECS"
-assert_eq "$(rc8_calls REFUND)" "1" "row 16b: slow rc=10 still refunds"
-assert_eq "$(rc8_calls ENVSTOP)" "1" "row 16b: slow rc=10 still writes the env-stop report"
+assert_eq "$(exit_calls REFUND)" "1" "row 16b: slow rc=10 still refunds"
+assert_eq "$(exit_calls ENVSTOP)" "1" "row 16b: slow rc=10 still writes the env-stop report"
 assert_contains "$(cat "$LOG")" "pre-fire gate could not run (post-plan-now rc=10, 600s)" "row 16b: log names the gate"
 if grep -qF -e "SPAN-FELL-THROUGH" "$SB/span.out"; then
     h_fail "row 16b: slow rc=10 must break the loop" "SPAN-FELL-THROUGH present"
@@ -877,18 +833,18 @@ RC10_MUTANT_SPAN=${PP_TERMINAL_SPAN//'"$PP_STATUS" -eq 10'/'"$PP_STATUS" -eq 99'
 assert_eq "$(yn test "$RC10_MUTANT_SPAN" != "$PP_TERMINAL_SPAN")" "yes" "row 16c: the rewrite changed the span (clause text found)"
 PP_TERMINAL_SPAN_LIVE=$PP_TERMINAL_SPAN
 PP_TERMINAL_SPAN=$RC10_MUTANT_SPAN
-run_rc8_case 10
+run_exit_case 10
 PP_TERMINAL_SPAN=$PP_TERMINAL_SPAN_LIVE
-assert_eq "$(rc8_calls REFUND)" "0" "row 16c: neutered clause does not refund a slow rc=10"
+assert_eq "$(exit_calls REFUND)" "0" "row 16c: neutered clause does not refund a slow rc=10"
 assert_contains "$(cat "$SB/span.out")" "SPAN-FELL-THROUGH" "row 16c: neutered clause does not break the loop"
 rm -rf "$SB"
 
 # --- Row 16d: a slow rc=1 stays a counted failure, so the clause is scoped to rc=10 ---
-run_rc8_case 1
-assert_eq "$(rc8_calls REFUND)" "0" "row 16d: slow rc=1 is not refunded"
+run_exit_case 1
+assert_eq "$(exit_calls REFUND)" "0" "row 16d: slow rc=1 is not refunded"
 assert_contains "$(cat "$SB/span.out")" "SPAN-FELL-THROUGH" "row 16d: slow rc=1 does not break the loop"
 rm -rf "$SB"
-unset RC8_DUR
+unset EXIT_DUR
 unset PR_STUB
 
 # --- Row 20: the real reap_empty_worktree stops the stack, then reaps ---

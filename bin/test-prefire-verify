@@ -2356,14 +2356,6 @@ test_bypass_short_reason_rejected() {
     want_out "at least 15 characters"
 }
 
-test_rebase_only_skips_gate() {
-    new_ppn_case
-    write_plan "$(row 1 'exit 7')"
-    run_ppn --plan "$PLAN" --rebase-only
-    refute_out "pre-fire verification refused"
-    want_cnt phpunit 0
-}
-
 test_missing_gate_script_refuses() {
     new_ppn_case
     green_plan
@@ -5624,7 +5616,6 @@ test_post_plan_now_adhoc_no_plan_skips_matrix_only
 test_bypass_logs_line_and_fires
 test_bypass_refused_under_headless
 test_bypass_short_reason_rejected
-test_rebase_only_skips_gate
 test_missing_gate_script_refuses
 test_gate_environment_failure_exits_10
 test_prompt_impl_step_6_9_precedes_step_7

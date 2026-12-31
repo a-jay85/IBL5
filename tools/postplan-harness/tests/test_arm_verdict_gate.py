@@ -1,9 +1,8 @@
 """Post-plan arms a PR only on a passing plan-fidelity verdict; `evaluate()`'s decision is advisory only.
 
-Each test pins one arm site (Phase 6.5, Phase 7 re-arm, final arm after a red fix loop,
-red-CI rescue) or one removed hold behaviour (hold-repeat short-circuit, disarm line,
-bin/post-plan-now exit-8 declines). The live-shaped runs reuse the replay fakes from
-test_runner_replay.py.
+Each test pins one arm site (Phase 6.5, Phase 7 re-arm, final arm after a red fix loop)
+or one removed hold behaviour (disarm line). The live-shaped runs reuse the replay fakes
+from test_runner_replay.py.
 """
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import types
 
 import pytest
@@ -23,13 +21,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 import sticky_shapes
-from harness import ciwatch, fidelity, heldmarker, holdrepeat, slim_review
-from harness.ciwatch import CiOutcome
-from harness.state import RunResult, TerminalState
+from harness import ciwatch, fidelity, slim_review
+from harness.state import TerminalState
 from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_fixture,
                                 _run_live_shaped_with)
 
-PPN = os.path.join(REPO_ROOT, "bin", "post-plan-now")
 HELD_HEADING = "Advisory review notes (these do not hold the merge):"
 
 
@@ -118,28 +114,16 @@ def test_main_path_ready_with_notes_ends_shipped_armed(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 2. A repeated hold fingerprint no longer short-circuits
+# 2. A held decision is advisory: the run still arms and sends no DM
 # ---------------------------------------------------------------------------
 
-def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
-    slug = "arm-uncond-repeat"
+def test_held_decision_still_arms_and_sends_no_dm(monkeypatch, tmp_path):
+    slug = "arm-uncond-held"
     log = tmp_path / "dm.log"
     script = tmp_path / "fake-dm"
     script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 0\n")
     script.chmod(0o755)
-    monkeypatch.setenv("HOLDREPEAT_DM_CMD", str(script))
-    monkeypatch.setattr(holdrepeat, "fingerprint", lambda *a, **k: "fp-const")
-    state = tmp_path / "state"
-    cond3 = [types.SimpleNamespace(number=3, name="unresolved-MISSING-items", blocked=True,
-                                   reason="MISSING: t.php")]
-    # The state a prior held run (two observations, DM already sent) leaves behind.
-    for n in (1, 2):
-        holdrepeat.observe(str(state), slug, armed=False, conditions=cond3,
-                           fingerprint="fp-const", pr=1, now=f"2026-10-02T00:00:0{n}Z")
-    holdrepeat.mark_dm_sent(str(state), slug, holdrepeat.structural_key(cond3))
-    before = holdrepeat.load_record(str(state), slug)
-    assert before is not None
-
+    monkeypatch.setenv("POSTPLAN_DM_CMD", str(script))
     fx = {
         "slug": slug,
         "diff": "diff --git a/ibl5/classes/Trade/TradeService.php "
@@ -157,14 +141,10 @@ def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
     from harness.state import UsageLedger
     llm = FixtureLlm(UsageLedger(), dict(CANNED))
     out = str(tmp_path / "out")
-    res = runner.run(fx, out, llm, mode="replay", live=False, state_dir=str(state))
+    res = runner.run(fx, out, llm, mode="replay", live=False, state_dir=str(tmp_path / "state"))
     names = _acts(out)
     assert res.arm.armed is False and any(c.number == 3 for c in res.arm.holds)
     assert names.count("pr_merge_auto") == 1
-    assert res.terminal != TerminalState.HOLD_REPEAT_DECLINED, res.terminal
-    assert getattr(res, "hold_repeat", None) in (None, {}), res.hold_repeat
-    assert holdrepeat.load_record(str(state), slug) == before, "a held run must not touch the record"
-    assert not os.path.exists(heldmarker.marker_path(str(state), slug))
     assert not log.exists() or log.read_text() == "", "no DM may be sent"
 
 
@@ -249,7 +229,7 @@ def test_no_arm_without_pr(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 5. Final arm after a red fix loop and after a red-CI rescue
+# 5. Final arm after a red fix loop
 # ---------------------------------------------------------------------------
 
 def test_final_arm_after_red_fix_loop(monkeypatch, tmp_path):
@@ -264,89 +244,6 @@ def test_final_arm_after_red_fix_loop(monkeypatch, tmp_path):
     last = len(names) - 1 - names[::-1].index("pr_merge_auto")
     assert last > names.index("pr_disable_auto_merge"), names
     assert names.count("pr_merge_auto") == 2, names
-    _rescue_ends_armed(monkeypatch, tmp_path)
-
-
-class _RescueGit:
-    def branch(self): return "arm-uncond-rescue"
-    def head(self): return "a" * 40
-    def is_dirty(self): return False
-    def diff_vs_base(self): return "diff --git a/x b/x\n"
-    def changed_files(self, ref=None): return ["ibl5/classes/X.php"]
-    def push(self): return ""
-    push_ff = push
-    def capture_lostwork_pre(self, key): return True
-    def fetch_base(self, base="origin/master"): pass
-    def rebase_onto(self, base="origin/master"): pass
-    def prove_lostwork(self, key): return True, "TREE-EQUIVALENT"
-
-
-class _RescueGh:
-    def __init__(self):
-        self.order: list[str] = []
-
-    def pr_has_label_fresh(self, pr, label): return False
-    def e2e_runs_for_sha(self, sha): return []
-    def pr_comments_json(self, pr): return []
-    def pr_label_remove(self, pr, label): return True
-    def pr_label_add_checked(self, pr, label): return True
-    def post_review_summary(self, pr, title, body): pass
-    def pr_edit_body(self, pr, body): pass
-    def pr_checks_json(self, pr):
-        return [{"name": "Lint", "state": "FAILURE"}, {"name": "PHPUnit", "state": "SUCCESS"}]
-    def run_log_failed(self, run_id, job_id, dest): pass
-    def run_rerun_failed(self, run_id): pass
-    def pr_body_fresh(self, *a, **kw): return ""
-    def merge_state_status(self, pr): return "CLEAN"
-    def pr_auto_merge_armed(self, pr): return False
-    def pr_sticky_body(self, pr): return None
-    def pr_arm_sticky_body(self, pr): return f"READY\n{fidelity.STICKY_MARKER}\n"
-    def pr_sticky_verdict(self, pr, body): return "1"
-    def pr_disable_auto_merge(self, pr): self.order.append("disarm")
-    def pr_merge_auto(self, pr): self.order.append("arm")
-
-
-class _RescueLlm:
-    def call_tooled(self, purpose, model, prompt, **kw):
-        return ""
-
-
-def _rescue_ends_armed(monkeypatch, base):
-    tmp_path = base / "rescue"
-    tmp_path.mkdir()
-    state = tmp_path / "state"
-    (tmp_path / "out").mkdir()
-    holdrepeat._save_record(str(state), "arm-uncond-rescue", {
-        "schema_version": holdrepeat.SCHEMA_VERSION, "hold_set": [[7, "cond-7", "r"]],
-        "hold_kinds": [], "fingerprint": "fp1", "repeat_count": 1, "dm_sent_key": ""})
-    outcomes = [CiOutcome(8, ["Lint"], "red"), CiOutcome(0, [], "green")]
-    ro = {"eligible": True, "hold": "7", "pre_patch_id": "pid", "post_patch_id": "pid",
-          "pushed": True, "noop": False, "record_refreshed": True,
-          "rebase_line": "REBASE=rebased onto origin/master"}
-    monkeypatch.setattr(runner.holdrepeat, "fingerprint", lambda *a, **k: "fp1")
-    monkeypatch.setattr(runner, "_rebase_only_push", lambda *a, **k: dict(ro))
-    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: object())
-    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse",
-                        lambda *a, **k: outcomes.pop(0) if outcomes
-                        else CiOutcome(-1, [], "exhausted"))
-    monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **k: None)
-    commits = ["b" * 40]
-    monkeypatch.setattr(runner, "_commit_with_gate_remediation",
-                        lambda *a, **k: commits.pop(0) if commits else "")
-    monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
-                        lambda *a, **kw: types.SimpleNamespace(action="noop", remote_sha="",
-                                                               evidence=""))
-    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
-    monkeypatch.setattr(runner.ciwatch, "watch_live",
-                        lambda *a, **kw: CiOutcome(-1, [], "probe not scripted"))
-    gh = _RescueGh()
-    res = RunResult(terminal=TerminalState.FAILED)
-    out = runner._red_ci_rescue(
-        res, _RescueGit(), gh, _RescueLlm(), 4242, "7", None, "diff", lambda m: None,
-        str(tmp_path / "out"), slug="arm-uncond-rescue", live=False, state_dir=str(state),
-        plan=None, mode="live", fixture={}, run_started=time.time())
-    assert out.red_ci_rescue["outcome"] == "ci-fixed"
-    assert gh.order == ["disarm", "arm"], gh.order
 
 
 # ---------------------------------------------------------------------------
@@ -367,36 +264,6 @@ def test_sticky_says_armed_with_advisory_notes(tmp_path):
     assert "disarm" not in low
     assert "Any auto-merge already set on this PR" not in body
     assert "auto-merge off" not in low
-
-
-# ---------------------------------------------------------------------------
-# 7. bin/post-plan-now no longer declines on an old hold record
-# ---------------------------------------------------------------------------
-
-def test_post_plan_now_ignores_old_hold_record(tmp_path):
-    from test_post_plan_now_fallback import _holdrepeat_harness, _run_ppn
-    slug = "arm-uncond-ppn-slug"
-    state = tmp_path / "state"
-    state.mkdir()
-    cond3 = [{"number": 3, "name": "tests", "blocked": True,
-              "reason": "MISSING: ibl5/tests/Cli/CheckE2eHygieneCliTest.php"}]
-    for n in (1, 2):
-        holdrepeat.observe(str(state), slug, armed=False, conditions=cond3, fingerprint="fp",
-                           pr=1, now=f"2026-10-02T00:00:0{n}Z")
-    holdrepeat.mark_dm_sent(str(state), slug, holdrepeat.structural_key(cond3))
-    plan = tmp_path / "plan.md"
-    plan.write_text("# plan\n")
-    assert heldmarker.write(str(state), slug, plan_path=str(plan), now="t0") is not None
-    # The stub harness answers every `holdrepeat check` with the old DECLINE (exit 10).
-    h = _holdrepeat_harness(tmp_path)
-    r = _run_ppn(tmp_path, extra_env={"HARNESS": str(h), "HOLDREPEAT_STATE_DIR": str(state)})
-    assert r.returncode != 8, f"stdout={r.stdout!r} stderr={r.stderr!r}"
-    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
-    assert "post-plan DECLINED" not in r.stdout
-    assert "SUPPRESSED" not in r.stdout
-    text = open(PPN, encoding="utf-8").read()
-    assert "postplan_holdrepeat_decline" not in text
-    assert "postplan_heldmarker_decline" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -470,17 +337,6 @@ def test_sticky_arming_verdict_held_marker_returns_none(tmp_path):
     lines = body.splitlines()
     lines.insert(1, fidelity.ARM_HELD_MARKER)
     assert fidelity.sticky_arming_verdict("\n".join(lines) + "\n") is None
-
-
-def test_sticky_arming_verdict_survives_red_ci_mark(tmp_path):
-    body = sticky_shapes.render_sticky(_armed_inputs(tmp_path, "READY"))
-    assert runner.RED_CI_STICKY_ANCHOR in body.splitlines()
-    written: list[str] = []
-    gh = types.SimpleNamespace(pr_sticky_body=lambda pr: body,
-                               pr_sticky_verdict=lambda pr, b: written.append(b) or "1")
-    runner._red_ci_mark_sticky(gh, lambda m: None, 7, "### Red CI\n\nci-fix pushed abc")
-    assert len(written) == 1 and "ci-fix pushed abc" in written[0]
-    assert fidelity.sticky_arming_verdict(written[0]) == "READY"
 
 
 # ---------------------------------------------------------------------------
@@ -650,9 +506,8 @@ def test_settle_arms_after_waiting_banner(monkeypatch, tmp_path):
     assert fidelity.ARM_PENDING_BANNER in body
     _gate(monkeypatch, "pass")
     gh = _ArmGh(sticky=body)
-    review = {"degraded": False, "important": 0, "findings": []}
-    ok = runner._arm_after_delta_review(gh, 7, lambda m: None, review, "delta review",
-                                        verdict=fidelity.sticky_arming_verdict(body))
+    ok = runner._arm_open_pr(gh, 7, lambda m: None, source="last sticky",
+                             verdict=fidelity.sticky_arming_verdict(body))
     assert ok is True and gh.merges == [7]
 
 

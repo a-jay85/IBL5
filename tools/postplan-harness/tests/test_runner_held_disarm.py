@@ -15,13 +15,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 import sticky_shapes
-from harness import holdrepeat
 from harness.adapters.llm import FixtureLlm
 from harness.state import TerminalState, UsageLedger
 
 pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")
 
-SLUG = "holdrepeat-synthetic"
+SLUG = "held-synthetic"
 
 CANNED = {
     "pr-copy": {"type": "chore", "title": "chore: replay", "commit_subject": "chore: replay commit",
@@ -54,11 +53,6 @@ def _fixture(plan=HOLD_3_PLAN, **over):
 
 
 DISARM_LINE = "Any auto-merge already set on this PR is now turned off."  # removed wording
-
-
-@pytest.fixture(autouse=True)
-def _const_fingerprint(monkeypatch):
-    monkeypatch.setattr(holdrepeat, "fingerprint", lambda *a, **k: "fp-const")
 
 
 def _run(tmp_path, plan):

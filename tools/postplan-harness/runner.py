@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
-import datetime
 import hashlib
 import json
 import os
@@ -35,13 +34,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, gatefix, gitutil, history_shape, holdrepeat, how_to_revert, llm_calls,
+from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, gatefix, gitutil, history_shape, how_to_revert, llm_calls,
                      manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, public_cut, rebase_cause, rules_budget_carveout,
                      same_run_threads, schemas, scope_conformance, secret_scan, statefile, usage_pause)
 from harness import labels
@@ -116,12 +114,7 @@ from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_lo
 # ── SIGTERM handler — abort any in-progress rebase before the process dies ───
 _active_git: "LiveGit | None" = None  # set once in run() for the isolated/live path
 _active_audit: "list[str] | None" = None  # the live run's audit list; read by the SIGTERM handler
-# Set while the red-CI rescue's ci-fix runs: os._exit skips its `finally`.
-_active_rescue_cleanup: "Callable[[], None] | None" = None
 _active_llm: object | None = None  # the run's adapter; the SIGTERM handler settles its plan guard
-_RESCUE_CLEANUP_WAIT_SECS = 90
-
-
 def _last_audit_phase(audit) -> str:
     """The most recent `phaseN[.x]` token in the audit trail, or "start"."""
     for line in reversed(list(audit or [])[-200:]):
@@ -168,22 +161,6 @@ def _write_killed_line(signum: int) -> None:
         pass
 
 
-def _run_rescue_cleanup() -> None:
-    """Run the pending red-CI rescue cleanup, if any, from the SIGTERM handler. It runs
-    on a side thread with a bounded join: the interrupted main thread may hold a lock
-    the cleanup needs, and a hung gh call must not keep a killed run alive. Never raises."""
-    cleanup = _active_rescue_cleanup
-    if cleanup is None:
-        return
-    try:
-        import threading
-        worker = threading.Thread(target=cleanup, daemon=True)
-        worker.start()
-        worker.join(_RESCUE_CLEANUP_WAIT_SECS)
-    except Exception:
-        pass
-
-
 def _install_sigterm_handler() -> None:
     """Install a SIGTERM handler that cleans up any in-progress rebase."""
     import signal
@@ -210,7 +187,6 @@ def _install_sigterm_handler() -> None:
             except Exception:
                 pass
         _write_killed_line(signum)
-        _run_rescue_cleanup()
         os._exit(128 + signum)
 
     signal.signal(signal.SIGTERM, _sigterm_handler)
@@ -357,15 +333,13 @@ def run(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         worktree: str | None = None, headless: bool = True,
         plans_dir: str | None = None, live: bool = False,
         explicit_path: str | None = None,
-        probe=None, state_dir: str | None = None, rebase_only: bool = False,
-        red_ci_rescue: bool = False, thread_rescue: bool = False) -> RunResult:
+        probe=None, state_dir: str | None = None, thread_rescue: bool = False) -> RunResult:
     """One pass, plus at most one re-run when a merged stacked child PR moved the
     branch after the review pass. The re-run repeats review, CI and every arming condition
     on the adopted tree; a second move there fails closed as remote-head-diverged."""
     kw = dict(mode=mode, worktree=worktree, headless=headless, plans_dir=plans_dir,
               live=live, explicit_path=explicit_path, probe=probe,
-              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue,
-              thread_rescue=thread_rescue)
+              state_dir=state_dir, thread_rescue=thread_rescue)
     res = _run_pass(fixture, out_dir, llm, stacked_restarts=0, defer_llm_close=True, **kw)
     if res.error_kind != "stacked-child-restart":  # no stacked child adopted
         return res
@@ -396,8 +370,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
               worktree: str | None = None, headless: bool = True,
               plans_dir: str | None = None, live: bool = False,
               explicit_path: str | None = None,
-              probe=None, state_dir: str | None = None, rebase_only: bool = False,
-              red_ci_rescue: bool = False,
+              probe=None, state_dir: str | None = None,
               thread_rescue: bool = False,
               stacked_restarts: int = 0,
               prior_audit: list[str] | None = None,
@@ -548,23 +521,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         f"predicted by merge-tree probe vs origin/master: "
                         f"{', '.join(conflict_files)}; resolver would refuse: {refusal}")
                 log("phase2: LLM resolver active -- probe is advisory, falling through to rebase_onto()")
-
-        if rebase_only:
-            ok, why, ro_pr, ro_hold = _rebase_only_gate(
-                git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan=plan)
-            if ok:
-                return _rebase_only(res, git, gh, ro_pr, ro_hold, worktree, diff, log, out_dir,
-                                    slug=slug, live=live, state_dir=state_dir, plan=plan,
-                                    llm=llm)
-
-        if red_ci_rescue:
-            ok, why, rc_pr, rc_hold, _rc_fp = _red_ci_rescue_gate(
-                git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan)
-            if ok:
-                return _red_ci_rescue(res, git, gh, llm, rc_pr, rc_hold, worktree, diff,
-                                      log, out_dir, slug=slug, live=live,
-                                      state_dir=state_dir, plan=plan, mode=mode,
-                                      fixture=fixture, run_started=run_started)
 
         if thread_rescue:
             ok, why, tr_pr = _thread_rescue_gate(
@@ -1802,12 +1758,12 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
 class StackedChildAdopted(Exception):
     """A merged stacked child PR moved the remote head after the review pass. Deliberately
     outside the HarnessError tree, so no inner `except HarnessError` can swallow it.
-    run()'s outer handler ends it. The red-CI rescue notes it and raises it again."""
+    run()'s outer handler ends it."""
 
     def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
-        self.prior_sha = prior_sha  # sha the call site passed; ciwatch may have followed a rebase since, so gitutil.prior_heads wins
+        self.prior_sha = prior_sha  # sha the call site passed; ciwatch may have followed a rebase since
 
 
 def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
@@ -3351,7 +3307,7 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
 def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
     """Rewrite a sticky that still reads as passing, so no later reader arms from it.
 
-    `bin/pr-triage` reads the banner suffix, and rebase-only and the rescue read the
+    `bin/pr-triage` reads the banner suffix, and the review-done settle reads the
     verdict. The rewrite also drops legacy `pr-ready-holds` lines. Never raises.
     """
     try:
@@ -3601,7 +3557,7 @@ def _sticky_without_stale_unanchored_hold(body: str | None) -> str | None:
 
 def _rewrite_cleared_sticky(gh, pr, log) -> bool:
     """After a review-done arm that ignored a stale unanchored hold, drop the held block
-    and flip the banner to armed, so rebase-only and the rescue path keep the arm.
+    and flip the banner to armed, so later readers of the sticky keep the arm.
 
     Re-reads the sticky first. A held line other than the unanchored reason, or a failed
     read, disarms and returns False. A failed write leaves the PR armed and the sticky
@@ -4906,8 +4862,8 @@ def exit_code_for(res: RunResult) -> int:
         skill re-run uses the same login. All seven are deterministic walls the ~1M-token skill
         re-run cannot climb.
     1 = any other typed failure: bin/post-plan-now re-runs the full /post-plan skill.
-    0 = shipped (armed or held), nothing to ship, degraded, hold-repeat declined,
-        or rebased-held (rebase-only mode pushed or found nothing to push).
+    0 = shipped (armed or held), nothing to ship, degraded,
+        or rebased-held (the thread rescue ended with the PR still held).
     76 = remote-unreachable: git fetch/push/ls-remote or the base lookup could not reach
         GitHub (publickey, DNS, timeout, 5xx). bin/post-plan-now skips the skill
         fallback; bin/automouse/run refunds the attempt and keeps the plan queued.
@@ -4955,7 +4911,7 @@ _TAIL_LINE_LEN = 160
 _TAIL_MAX = 300
 _CMD_MAX = 160
 
-_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
+_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?)\b")
 
 
 _redact = public_cut.redact
@@ -5237,7 +5193,7 @@ def _log_snapshot_regens(git, log) -> None:
 
 
 def _phase2_rebase(git, res, log) -> tuple[str, str]:
-    """Phase 2 merge of origin/master, shared by the full path and rebase-only mode.
+    """Phase 2 merge of origin/master, used by the full path.
 
     Runs the LLM conflict resolver, the conflict ladder and the TREE-EQUIVALENT
     lost-work proof inside `rebase_onto` / `autoresolve_stacked_rebase`. Returns
@@ -5333,89 +5289,6 @@ def _phase2_rebase(git, res, log) -> tuple[str, str]:
     return sha, rebase_line
 
 
-def _hold_fingerprint(plan, worktree) -> str:
-    """The hold-record fingerprint for this run: one input rule for the recorder, the
-    rebase-only gate and the post-rebase refresh. A plan that was not found hashes as ""."""
-    return holdrepeat.fingerprint(plan.path if (plan and plan.found) else "", worktree or os.getcwd())
-
-
-def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log,
-                      *, plan=None) -> tuple[bool, str, int | None, str]:
-    """Decide whether rebase-only mode may skip review. Returns (ok, reason, pr, hold).
-    Declines unless the hold fingerprint (plan, diff, harness) still equals the record's.
-
-    Fails toward the full path: any failed check or exception returns ok=False, so a
-    wrong selection costs one normal run and never skips a review the tree needs.
-    """
-    def _no(why):
-        log(f"phase2 rebase-only: ignored ({why}); running full path")
-        return False, why, None, ""
-    try:
-        if mode == "replay":
-            return _no("replay mode")
-        if not (live or state_dir is not None):
-            return _no("no state dir")
-        hr_dir = _state_dir(out_dir, live, state_dir)
-        if not holdrepeat.rebase_only_eligible(hr_dir, slug):
-            return _no("last hold is not rebase-only eligible")
-        staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
-                                capture_output=True, timeout=60)
-        if staged.returncode != 0:
-            return _no("uncommitted changes")
-        tracking = gitutil.tracking_sha(git.branch(), worktree)
-        if tracking and tracking != git.head():
-            return _no("local HEAD differs from its tracking ref")
-        pr = None
-        if live:
-            if not gh.pr_exists():
-                return _no("no open PR")
-            pr = gh.pr_number()
-        cur_fp = _hold_fingerprint(plan, worktree)
-        if not cur_fp:
-            return _no("no hold fingerprint (plan not found or fingerprint failed)")
-        if not holdrepeat.rebase_only_eligible(hr_dir, slug, current_fp=cur_fp):
-            return _no("plan, diff or harness changed since the hold")
-        rec = holdrepeat.load_record(hr_dir, slug) or {}
-        hold = ",".join(str(n) for n in sorted({e[0] for e in rec.get("hold_set") or []}))
-        return True, "eligible", pr, hold
-    except Exception as e:  # noqa: BLE001 - fail toward the full path
-        return _no(f"gate error {e!r}")
-
-
-def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug, live,
-                      state_dir, plan) -> dict:
-    """Merge origin/master, lease-push, refresh the record on an unchanged patch-id.
-    Returns the rebase_only record. Sets no terminal."""
-    pre_pid = fidelity.diff_patch_id(diff)
-    pre_head = git.head()
-    log(f"phase2 rebase-only: prior hold {{{hold}}} is human-only; merging origin/master, no review")
-    try:
-        target = _merge_target(git)
-    except Exception as exc:  # noqa: BLE001 - the overlap review then holds as degraded
-        log(f"phase2 rebase-only: merge target unread ({type(exc).__name__})")
-        target = ""
-    sha, rebase_line = _phase2_rebase(git, res, log)   # conflict resolver + LOST-hunk proof inside
-    post_pid = fidelity.diff_patch_id(git.diff_vs_base())
-    noop = sha == pre_head
-    pushed = False
-    if not noop:
-        pushed = bool(_push_with_lease_retry(git, log, "rebase-only", pr=pr, worktree=worktree))
-    refreshed = False
-    if (pushed or noop) and pre_pid and pre_pid == post_pid:
-        try:
-            fp = _hold_fingerprint(plan, worktree)
-            refreshed = holdrepeat.refresh_fingerprint(
-                _state_dir(out_dir, live, state_dir), slug, fp,
-                datetime.datetime.now(datetime.timezone.utc).isoformat())
-        except Exception as e:  # noqa: BLE001 - a missed refresh only costs one full run
-            log(f"phase2 rebase-only: record refresh failed ({e!r}); next cycle runs full")
-    log(f"phase2 rebase-only: record_refreshed={refreshed}")
-    return {"eligible": True, "hold": hold, "pre_patch_id": pre_pid,
-            "post_patch_id": post_pid, "pushed": pushed, "noop": noop,
-            "record_refreshed": refreshed, "rebase_line": rebase_line,
-            "pre_head": pre_head, "target": target}
-
-
 def _sticky_gate_verdict(gh, pr, log) -> str | None:
     """Verdict on the PR's last harness-posted sticky, for paths that run no review.
 
@@ -5426,33 +5299,6 @@ def _sticky_gate_verdict(gh, pr, log) -> str | None:
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky read FAILED for PR #{pr} ({type(exc).__name__})")
         return None
-
-
-def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
-    """Files both the PR and the master commits a rebase pulled in changed, and master's
-    diff for them. Both listings skip rename detection, which would hide the old path; a
-    file the PR renamed also brings in its new path. Raises on a git failure; the caller
-    holds on that."""
-    def run(*args):
-        return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
-                              check=True, timeout=120).stdout
-
-    def names(a, b):
-        out = run("diff", "-z", "--no-renames", "--name-only", a, b)
-        return set(filter(None, out.split("\0")))
-    old_base = run("merge-base", pre_head, target).strip()
-    overlap = names(old_base, target) & names(target, "HEAD")
-    fields = iter(filter(None, run("diff", "-z", "--name-status", "-M", target, "HEAD").split("\0")))
-    renamed_to = set()
-    for status in fields:
-        path = next(fields)
-        if status.startswith("R"):  # status, old, new
-            new = next(fields)
-            if path in overlap:
-                renamed_to.add(new)
-    files = sorted(overlap | renamed_to)
-    master_diff = run("diff", old_base, target, "--", *files) if files else ""
-    return files, master_diff
 
 
 def _jsb_proof_check(gh, plan, worktree, log):
@@ -5521,122 +5367,7 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
     return out
 
 
-def _rebase_overlap_review(git, gh, llm, worktree, plan, ro, pr, log) -> dict:
-    """Review the overlap files with master's change as context. Never raises."""
-    if not ro.get("pushed"):
-        return {"files": [], "important": 0, "degraded": False,
-                "skipped": "push did not land"}
-    try:
-        if not ro.get("pre_head") or not ro.get("target"):
-            raise HarnessError("rebase-overlap", "rebase base unknown")
-        files, master_diff = _rebase_overlap(worktree or ".", ro["pre_head"], ro["target"])
-    except Exception as exc:  # arming must never crash a finished run
-        log(f"phase2 rebase-only: overlap review FAILED ({type(exc).__name__})")
-        return {"files": [], "important": 0, "degraded": True, "skipped": None}
-    return _delta_files_review(git, gh, llm, worktree, plan, files, log, tag="rebase-only",
-                               pr=pr, master_context=master_diff)
-
-
-def _arm_after_delta_review(gh, pr, log, review: dict, label: str, *,
-                            verdict: str | None) -> bool:
-    """Arm unless the slim hold line, the delta review or the sticky's plan-fidelity
-    verdict holds. A delta finding's text goes into the sticky's hold reason. Never raises."""
-    if review["degraded"] or review["important"]:
-        why = f"{label} " + ("degraded" if review["degraded"]
-                             else f"found {review['important']} important finding(s)")
-        texts = [" ".join(t.split()) for t in (review["findings"] if "findings" in review else ())]
-        if texts:
-            why += ": " + "; ".join(texts)
-        return _decline_arm(gh, pr, log, why, important=review["important"],
-                            degraded=review["degraded"])
-    return _arm_open_pr(gh, pr, log, verdict=verdict, source="last sticky")
-
-
-def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir,
-                 plan, llm=None):
-    """Merge origin/master, push, and stop. Arms unless the sticky's slim hold line holds
-    or a slim review of the files both the PR and the new master commits changed finds an
-    important issue. Posts no new sticky."""
-    ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
-                           live=live, state_dir=state_dir, plan=plan)
-    res.pr_number = pr
-    res.rebase_only = ro
-    log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
-        f"patch_id_unchanged={bool(ro['pre_patch_id']) and ro['pre_patch_id'] == ro['post_patch_id']}")
-    res.terminal = TerminalState.REBASED_HELD
-    ro["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
-    if _slim_hold(gh, pr, None, log) or not fidelity.verdict_allows_arm(ro["arm_verdict"]):
-        ro["armed"] = _arm_open_pr(gh, pr, log, verdict=ro["arm_verdict"],
-                                   source="last sticky")
-    else:
-        ro["interdiff"] = _rebase_overlap_review(git, gh, llm, worktree, plan, ro, pr, log)
-        ro["armed"] = _arm_after_delta_review(gh, pr, log, ro["interdiff"],
-                                              "rebase-only overlap review",
-                                              verdict=ro["arm_verdict"])
-    return _finish(res, out_dir)
-
-
-def _red_ci_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan
-                        ) -> tuple[bool, str, int | None, str, str]:
-    """Decide whether a red-CI rescue may skip review. Returns (ok, reason, pr, hold, fp).
-    Fails toward the full path on any failed check or exception."""
-    def _no(why):
-        log(f"phase2 red-ci-rescue: ignored ({why}); running full path")
-        return False, why, None, "", ""
-    try:
-        if mode == "replay":
-            return _no("replay mode")
-        if not (live or state_dir is not None):
-            return _no("no state dir")
-        hr_dir = _state_dir(out_dir, live, state_dir)
-        fp = _hold_fingerprint(plan, worktree)
-        if not fp:
-            return _no("fingerprint unavailable")
-        if not holdrepeat.human_only_names(hr_dir, slug, fp):
-            return _no("last hold is not owner-only or human-only, or the record is stale")
-        if holdrepeat.red_ci_attempted(hr_dir, slug, fp):
-            return _no("ci-fix-only already ran on this tree")
-        staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
-                                capture_output=True, timeout=60)
-        if staged.returncode != 0:
-            return _no("uncommitted changes")
-        tracking = gitutil.tracking_sha(git.branch(), worktree)
-        if tracking and tracking != git.head():
-            return _no("local HEAD differs from its tracking ref")
-        pr = None
-        if live:
-            if not gh.pr_exists():
-                return _no("no open PR")
-            pr = gh.pr_number()
-            if gh.pr_auto_merge_armed(pr):
-                return _no("auto-merge is armed or unreadable")
-        rec = holdrepeat.load_record(hr_dir, slug) or {}
-        hold = ",".join(str(n) for n in sorted({e[0] for e in rec.get("hold_set") or []}))
-        return True, "eligible", pr, hold, fp
-    except Exception as e:  # noqa: BLE001 - fail toward the full path
-        return _no(f"gate error {e!r}")
-
-
-_RED_CI_PENDING_STATES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "WAITING",
-                                    "REQUESTED", "EXPECTED"})
-
-
-def _red_ci_checks_settled(gh, pr) -> bool:
-    """True only when gh pr checks lists at least one check and none is still running.
-    Any read error or an empty list is unsettled (fail closed: no ci-fix)."""
-    try:
-        checks = gh.pr_checks_json(pr) or []
-    except Exception:  # noqa: BLE001
-        return False
-    return bool(checks) and all(
-        str(c.get("state", "")).upper() not in _RED_CI_PENDING_STATES for c in checks)
-
-
-RED_CI_UNREVIEWED_TITLE = "Unreviewed ci-fix commits (red-CI rescue)"
 RED_CI_COMMITS_UNKNOWN = "(commit list unavailable; check the PR's newest commits)"
-RED_CI_STICKY_ANCHOR = "<details><summary>Audit trail</summary>"
-
-
 def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     """`<short sha> <subject>` for each non-merge first-parent commit in head that base
     lacks. First-parent drops the master commits a dep catch-up merge brings in. A
@@ -5662,51 +5393,6 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_adopted_note(adopted) -> str:
-    """What happens next when a stacked child's merge stopped ci-fix. The same run restarts
-    and may arm, so this text promises no hold."""
-    prs = ", ".join(f"#{n}" for n in adopted.child_prs)
-    return (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
-            "run starts over on the new head. Auto-merge stays off until that pass "
-            "decides.")
-
-
-def _red_ci_unreviewed_body(commits, where: str, adopted=None) -> str:
-    """The notice body; `where` is "the sticky comment's" or "this comment's".
-    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did."""
-    if adopted:
-        next_step = _red_ci_adopted_note(adopted)
-    else:
-        next_step = ("This PR stays held. Auto-merge was not armed. "
-                     "The next post-plan cycle runs a full review.")
-    items = []
-    for c in commits:
-        if c == RED_CI_COMMITS_UNKNOWN:
-            items.append(f"- {c}")
-        else:
-            sha, _, subject = c.partition(" ")
-            items.append(f"- `{sha}` {subject}")
-    return ("The red-CI rescue rebased this PR onto origin/master and ran ci-fix with no "
-            f"review and no fidelity pass. These commits are newer than {where} "
-            "**Reviewed diff:** line:\n\n"
-            + "\n".join(items)
-            + "\n\n" + next_step)
-
-
-def _red_ci_mark_sticky(gh, log, pr, block) -> None:
-    """Insert block above the verdict sticky's audit trail. Every existing line stays."""
-    try:
-        lines = (gh.pr_sticky_body(pr) or "").splitlines()
-        if RED_CI_STICKY_ANCHOR not in lines:
-            log("phase7 red-ci-rescue: sticky not marked (no sticky or no audit trail)")
-            return
-        at = len(lines) - 1 - lines[::-1].index(RED_CI_STICKY_ANCHOR)
-        lines[at:at] = block.splitlines() + [""]
-        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
-    except (HarnessError, OSError, subprocess.SubprocessError) as e:
-        log(f"phase7 red-ci-rescue: sticky not marked ({e!r})")
-
-
 def _pushed_head(git, worktree, local_head) -> str:
     """The branch head the remote holds after ci-fix. A gate-path edit or a failed push
     leaves the fix commit only in the local branch, so local HEAD can be ahead of it.
@@ -5718,50 +5404,6 @@ def _pushed_head(git, worktree, local_head) -> str:
         return gitutil.tracking_sha(git.branch(), worktree, remote=remote) or local_head
     except (HarnessError, OSError, subprocess.SubprocessError):
         return local_head
-
-
-def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
-    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
-    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
-    restarts, so every notice says that and leaves out the next-cycle line."""
-    commits = list(info.get("ci_fix_commits") or [])
-    if commits:
-        try:
-            gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
-                                                           adopted))
-        except (HarnessError, OSError, subprocess.SubprocessError):
-            log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
-        block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's", adopted))
-        _red_ci_mark_sticky(gh, log, pr, block)
-    final = info.get("final_ci_exit")
-    if final == 0:
-        ci = "green"
-    elif final is None:
-        ci = "unknown (the loop stopped early)"
-    else:
-        ci = f"still red ({final})"
-    local = list(info.get("ci_fix_local_commits") or [])
-    msg = (f"red-CI rescue on {slug} PR #{pr}: rebased onto origin/master, then ci-fix ran "
-           "with no review.\n"
-           f"CI after ci-fix: {ci}\n")
-    if local:
-        msg += f"ci-fix commits not pushed, local to the worktree only ({len(local)}):\n"
-        msg += "".join(f"  {c}\n" for c in local)
-    if commits:
-        msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
-        msg += "".join(f"  {c}\n" for c in commits)
-    else:
-        msg += "ci-fix pushed no commits.\n"
-    if adopted is not None:
-        msg += _red_ci_adopted_note(adopted) + "\n"
-    else:
-        msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
-                f"runs {'a full review' if commits else 'the full path'}.\n")
-    msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
-    if not _dm(msg):
-        log("phase7 red-ci-rescue: DM not sent")
 
 
 def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log) -> dict:
@@ -5786,121 +5428,10 @@ def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log) -> 
                  "--name-only", "-r", sha],
                 capture_output=True, text=True, check=True, timeout=60).stdout.split("\0")))
     except Exception as exc:  # arming must never crash a finished run
-        log(f"phase7 red-ci-rescue: interdiff review FAILED ({type(exc).__name__})")
+        log(f"phase7 thread-rescue: interdiff review FAILED ({type(exc).__name__})")
         return {"files": [], "important": 0, "degraded": True, "skipped": None}
     return _delta_files_review(git, gh, llm, worktree, plan, sorted(files), log,
-                               tag="red-ci-rescue", pr=pr)
-
-
-def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *, slug, live,
-                   state_dir, plan, mode, fixture, run_started):
-    """Rebase and push like rebase-only, wait for CI, and run ci-fix alone when a check
-    other than human-signoff is red after every check settled. After a CI fix it runs the
-    slim seat on only the fix's changed files and arms unless that review or the sticky's
-    slim hold line holds; every branch ends REBASED_HELD with its name in
-    res.red_ci_rescue["outcome"]."""
-    log(f"phase2 red-ci-rescue: prior hold {{{hold}}} is owner-only or human-only; "
-        "rebasing, no review")
-    ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
-                           live=live, state_dir=state_dir, plan=plan)
-    res.pr_number = pr
-    res.rebase_only = ro
-    info = {"outcome": "", "hold": hold, "ci_fix_ran": False, "ci_fix_commits": [],
-            "ci_fix_local_commits": [], "final_ci_exit": None, "attempt_marked": False}
-
-    def end(outcome):
-        info["outcome"] = outcome
-        res.red_ci_rescue = info
-        log(f"phase7 red-ci-rescue: outcome={outcome}")
-        res.terminal = TerminalState.REBASED_HELD
-        return _finish(res, out_dir)
-
-    def mark():
-        fp_now = _hold_fingerprint(plan, worktree)
-        info["attempt_marked"] = holdrepeat.mark_red_ci_attempt(
-            _state_dir(out_dir, live, state_dir), slug, fp_now)
-        return info["attempt_marked"]
-
-    if not ro["pushed"] and not ro["noop"]:
-        return end("push-failed")
-    if not ro["pre_patch_id"] or ro["pre_patch_id"] != ro["post_patch_id"]:
-        return end("patch-id-changed")
-    outcome, sha = _phase7_rewatch(gh, log, res, worktree, pr, git.head(), out_dir, run_started)
-    info["final_ci_exit"] = outcome.exit_code
-    if outcome.exit_code == 0:
-        return end("green")
-    if outcome.exit_code != 8 or (cifix.triage(outcome.failed)[0] != "green"
-                                  and not _red_ci_checks_settled(gh, pr)):
-        mark()
-        return end("unsettled")
-    if cifix.triage(outcome.failed)[0] == "green":
-        return end("signoff-only")
-    if not mark():
-        return end("marker-failed")
-    if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
-        return end("armed")
-    pre_fix = sha
-    adopted_child = None
-    loop_returned = False
-    info["final_ci_exit"] = None
-
-    def cleanup():
-        info["ci_fix_ran"] = True
-        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
-        local_head = git.head()
-        pushed_head = _pushed_head(git, worktree, local_head)
-        # A reconcile that did not finish may have left the folder or the tracking ref on a
-        # commit nobody checked. End both lists at the heads recorded before that move. Only
-        # a stopped ci-fix reads the record: after a normal return these lists feed the
-        # review that allows arming, so they must come from the real heads.
-        prior = None if loop_returned else gitutil.prior_heads(worktree)
-        if prior is not None:
-            local_head, pushed_head = prior.local, prior.pushed
-        elif adopted_child is not None:
-            local_head = pushed_head = adopted_child.prior_sha
-        master = _merge_target(git)
-        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
-                                                       master=master)
-        info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
-                                                             local_head, master=master)
-        res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info, adopted_child)
-
-    gitutil.forget_prior_heads(worktree)   # a record from before ci-fix says nothing here
-    global _active_rescue_cleanup
-    _active_rescue_cleanup = cleanup
-    try:
-        sha, outcome = _ci_fix_loop(
-            git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
-            out_dir=out_dir, mode=mode, fixture=fixture, run_started=run_started,
-            md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
-        loop_returned = True
-        _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
-                         state_dir=state_dir, slug=slug)
-        info["final_ci_exit"] = outcome.exit_code
-    except StackedChildAdopted as sc:
-        adopted_child = sc  # read by cleanup()
-        raise
-    finally:
-        # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
-        # a repeated notice is better than a lost one.
-        try:
-            cleanup()
-        finally:
-            _active_rescue_cleanup = None
-    # After the red-CI rescue disarm in cleanup(): arm only when the sticky's slim hold
-    # line and a slim review of the CI fix's files both pass.
-    info["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
-    if _slim_hold(gh, pr, None, log) or not fidelity.verdict_allows_arm(info["arm_verdict"]):
-        info["armed"] = _arm_open_pr(gh, pr, log, verdict=info["arm_verdict"],
-                                     source="last sticky")
-    else:
-        info["interdiff"] = _rescue_interdiff_review(git, gh, llm, worktree, plan,
-                                                     info["ci_fix_commits"], pr, log)
-        info["armed"] = _arm_after_delta_review(gh, pr, log, info["interdiff"],
-                                                "red-CI rescue interdiff review",
-                                                verdict=info["arm_verdict"])
-    return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
+                               tag="thread-rescue", pr=pr)
 
 
 def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log
@@ -6035,29 +5566,15 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
 
 
 def _dm(msg: str) -> bool:
-    """Send one operator DM. True only on exit 0. HOLDREPEAT_DM_CMD overrides the command."""
+    """Send one operator DM. True only on exit 0. POSTPLAN_DM_CMD overrides the command."""
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    dm_cmd = os.environ.get("HOLDREPEAT_DM_CMD") or os.path.join(repo_root, "bin", "discord-dm")
+    dm_cmd = os.environ.get("POSTPLAN_DM_CMD") or os.path.join(repo_root, "bin", "discord-dm")
     try:
         proc = subprocess.run([dm_cmd, "--quiet", "--no-fallback", msg],
                               capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0
-
-
-HOLD_REPEAT_PR_URL = "https://github.com/a-jay85/IBL5/pull/"
-
-
-def _hold_repeat_note(res: RunResult) -> str:
-    """Display-only RESULT-line suffix: a held run that repeated a structural hold."""
-    arm, hr = res.arm, res.hold_repeat
-    if arm is None or arm.armed or not hr:
-        return ""
-    if hr.get("action") not in ("repeat-dm", "repeat-silent"):
-        return ""
-    nums = ",".join(str(r[0]) for r in hr.get("reasons") or [])
-    return f" hold-repeat={hr.get('repeat_count')}x ({nums}) dm={hr.get('dm')}"
 
 
 HOLD_REASONS_CAP = 300
@@ -6268,37 +5785,13 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
     if res.terminal == TerminalState.NOTHING_TO_SHIP:
         return ("RESULT: post-plan complete — nothing to ship "
                 "(clean tree, empty diff vs master); no PR opened.")
-    if res.terminal == TerminalState.HOLD_REPEAT_DECLINED:
-        reason = _flat((res.hold_repeat or {}).get("reason") or "") or "unknown"
-        return ("RESULT: post-plan DECLINED — terminal=hold-repeat-declined; "
-                f"declined: same hold as last run ({reason}), no tokens spent. "
-                "Fix the missing files or re-run bin/post-plan-now --force.")
     if res.thread_rescue:
         outcome = res.thread_rescue.get("outcome") or "unknown"
         return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; thread rescue: {outcome}; "
                 "rebased only if a push needed it, auto-merge not armed by this run.")
     if res.terminal == TerminalState.REBASED_HELD:
-        ro = res.rebase_only or {}
-        if ro.get("noop"):
-            what = "already up to date with master, nothing pushed"
-        elif ro.get("pushed") is False:  # push disabled: the branch moved only locally
-            what = "rebased onto origin/master, not pushed"
-        else:
-            what = "rebased onto origin/master and pushed"
-        note = (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; "
-                f"{what}; held for a human (prior hold {_flat(ro.get('hold') or '') or 'unknown'}); "
-                "no review run, auto-merge not armed.")
-        if res.red_ci_rescue:
-            rc = res.red_ci_rescue
-            note += f" red-CI rescue: {rc.get('outcome') or 'unknown'}"
-            n = len(rc.get("ci_fix_commits") or [])
-            if n > 0:
-                note += f"; ci-fix pushed {n} unreviewed commits"
-            n_local = len(rc.get("ci_fix_local_commits") or [])
-            if n_local > 0:
-                note += f"; {n_local} ci-fix commits local, not pushed"
-            note += "."
-        return note
+        return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; "
+                "held for a human; no review run, auto-merge not armed.")
 
     armed = "armed" if (res.arm and res.arm.armed) else "HELD (human merges)"
     tail = ""
@@ -6316,7 +5809,6 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         except OSError:
             pass
     tail += _prose_hold_note(res)
-    tail += _hold_repeat_note(res)
     return (f"RESULT: post-plan complete — terminal={res.terminal.value} "
             f"auto-merge={armed}{pr}{tail}"
             f"{_hold_reasons_note(res)}")
@@ -6442,16 +5934,6 @@ def main() -> int:
                          "allowlisted gh mutations, watch CI")
     ap.add_argument("--plan", help="explicit plan file path (isolated only): overrides "
                                    "slug-derived variant selection")
-    ap.add_argument("--rebase-only", action="store_true",
-                    help="rebase-only mode (live only): when the last hold is a subset of "
-                         "{3,7,8} (plus 12 or 18 with their owner-only kind) and the plan, "
-                         "diff and harness are unchanged since that hold, rebase onto "
-                         "origin/master, push, and stop before review; otherwise run normally")
-    ap.add_argument("--red-ci-rescue", action="store_true",
-                    help="red-CI rescue (live only): when the last hold is owner-only or "
-                         "human-only and its fingerprint matches, rebase and push, wait for "
-                         "CI to settle, and run ci-fix alone on a red check other than "
-                         "human-signoff; never review, never arm; otherwise run normally")
     ap.add_argument("--thread-rescue", action="store_true",
                     help="thread rescue (live only): run Phase 4.5 thread ingestion alone on an "
                          "armed PR, hold important declines open, disarm before any push, rerun "
@@ -6468,8 +5950,6 @@ def main() -> int:
                     help="--review-done-settle only: the runner skipped the review on a "
                          "head-keyed prior review")
     args = ap.parse_args()
-    if args.thread_rescue and (args.rebase_only or args.red_ci_rescue):
-        ap.error("--thread-rescue cannot be combined with --rebase-only or --red-ci-rescue")
     if args.review_done_settle is None:
         if args.review_rc is not None or args.review_head or args.review_prior:
             ap.error("--review-rc, --review-head and --review-prior need --review-done-settle")
@@ -6493,14 +5973,8 @@ def main() -> int:
         ap.error("--live is only valid with --mode isolated")
     if args.plan and args.mode != "isolated":
         ap.error("--plan is only valid with --mode isolated")
-    if args.rebase_only and not args.live:
-        ap.error("--rebase-only is only valid with --live")
-    if args.red_ci_rescue and not args.live:
-        ap.error("--red-ci-rescue is only valid with --live")
     if args.thread_rescue and not args.live:
         ap.error("--thread-rescue is only valid with --live")
-    if args.red_ci_rescue and args.rebase_only:
-        ap.error("--red-ci-rescue and --rebase-only are mutually exclusive")
 
     fixture = None
     if args.mode == "replay":
@@ -6522,7 +5996,6 @@ def main() -> int:
 
     res = run(fixture, args.out, llm, mode=args.mode, worktree=args.worktree,
               headless=not args.interactive, live=args.live, explicit_path=args.plan,
-              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue,
               thread_rescue=args.thread_rescue)
     t = ledger.totals()
     rc = exit_code_for(res)

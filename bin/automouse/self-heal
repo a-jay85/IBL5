@@ -210,6 +210,26 @@ merged_pr_url() {
     skipped_plan_merged_pr "$AUTOMOUSE_GH" "$SKIPPED_DIR" "$NIGHTLY_DIR/handoff" "$1"
 }
 
+# merged_plan_jsb_landed <plan name>: the runner's done check (plan_jsb_native_landed in
+# bin/lib/wt-guards.sh) for a skipped plan whose PR merged. AUTOMOUSE_MAIN_REPO is a test
+# seam. Unset or empty means the main checkout that owns this script's repo.
+merged_plan_jsb_landed() {
+    local name=$1 handoff="$NIGHTLY_DIR/handoff/$1.json" branch="" wt="" repo="${AUTOMOUSE_MAIN_REPO:-}"
+    if [ -z "$repo" ]; then
+        repo=$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+            || { echo "jsb-native unverified: git cannot find the main checkout"; return 1; }
+        repo=$(dirname "$repo")
+    fi
+    if [ -f "$handoff" ]; then
+        branch=$(jq -r '.branch // empty' "$handoff" 2>/dev/null) || branch=""
+        wt=$(jq -r '.worktree // empty' "$handoff" 2>/dev/null) || wt=""
+    fi
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SCRIPT_DIR/../lib/wt-guards.sh" \
+        && plan_jsb_native_landed "$repo" "${repo}-worktrees" "${name%.md}" "$branch" "$wt" \
+               "$SKIPPED_DIR/${name}.jsb-hold" ) 2>/dev/null
+}
+
 # jsb_hold_line <check output>: print the line that names the unlanded work. The
 # check prints one line per branch, and a merged branch can come first.
 jsb_hold_line() {
@@ -275,7 +295,7 @@ for f in "$SKIPPED_DIR"/*.md; do
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "would reap tombstone: $name (plan no longer in $PLANS_DIR)"
         else
-            rm -f "$f" "$marker" "$SKIPPED_DIR/${name}.attempts" \
+            rm -f "$f" "$marker" "$SKIPPED_DIR/${name}.jsb-hold" "$SKIPPED_DIR/${name}.attempts" \
                   "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" \
                   "$SKIPPED_DIR/${name}.cloud" "$SKIPPED_DIR/${name}.cloud-shipped"
             echo "reaped tombstone: $name (plan no longer in $PLANS_DIR)"
@@ -289,6 +309,18 @@ for f in "$SKIPPED_DIR"/*.md; do
     # reason was. The one exception is unmerged jsb-native work: the IBL5 PR
     # says nothing about that repo, so the plan stays held until it lands.
     if pr_url="$(merged_pr_url "$name")"; then
+        # The IBL5 PR merged, but the plan is done only when its jsb-native work landed too.
+        # Record the commits, so the hold survives the removal of the worktree.
+        if ! jsb_why="$(merged_plan_jsb_landed "$name")"; then
+            if [ "$DRY_RUN" -eq 0 ]; then
+                # shellcheck source=bin/lib/wt-guards.sh
+                ( . "$SCRIPT_DIR/../lib/wt-guards.sh" \
+                    && jsb_native_hold_write "$SKIPPED_DIR/${name}.jsb-hold" "$jsb_why" ) 2>/dev/null \
+                    || printf 'HEAD unknown\n' > "$SKIPPED_DIR/${name}.jsb-hold"
+            fi
+            echo "held in skipped/: $name (merged PR $pr_url, but its jsb-native work is not on origin/main)"
+            continue
+        fi
         if ! jsb_note="$(skipped_plan_jsb_landed "$NIGHTLY_DIR/handoff" "$name")"; then
             echo "held in skipped/: $name (merged PR $pr_url, but $(jsb_hold_line "$jsb_note"))"
             continue
@@ -303,6 +335,7 @@ for f in "$SKIPPED_DIR"/*.md; do
                 rm -f "$marker" "$SKIPPED_DIR/${name}.attempts" \
                       "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" \
                       "$SKIPPED_DIR/${name}.cloud" "$SKIPPED_DIR/${name}.cloud-shipped" \
+                      "$SKIPPED_DIR/${name}.jsb-hold" \
                       "$NIGHTLY_DIR/handoff/${name}.json"
                 echo "moved to done/: $name (merged PR $pr_url)"
             else

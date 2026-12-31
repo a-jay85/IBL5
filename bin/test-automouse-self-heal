@@ -414,6 +414,59 @@ git -C "$TMP/claims" config --unset automouseclaim.title-jsbheld.plan
 run_heal >/dev/null 2>&1
 assert_gone "row19 no claim: leaves skipped/" "$NDIR/skipped/plan-merged-claimed.md"
 
+# Rows 20-22: a merged plan whose jsb-native branch never landed stays in skipped/ (backlog#2785).
+jg() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t \
+        -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+JMAIN="$TMP/jmain"; JN="$JMAIN/jsb-native"
+jg init -q -b master "$JMAIN"
+jg init -q --bare -b main "$TMP/jorigin.git"
+jg init -q -b main "$JN"
+jg -C "$JN" remote add origin "$TMP/jorigin.git"
+jg -C "$JN" commit -q --allow-empty -m base
+jg -C "$JN" push -q origin main
+jg -C "$JN" checkout -q -b plan-jsbmerged
+echo work > "$JN/work.txt"
+jg -C "$JN" add work.txt
+jg -C "$JN" commit -q -m work
+JSHA="$(jg -C "$JN" rev-parse HEAD)"
+jg -C "$JN" checkout -q main
+setup
+mkplan plan-jsbmerged.md
+ln -s "$PDIR/plan-jsbmerged.md" "$NDIR/skipped/plan-jsbmerged.md"
+touch "$NDIR/skipped/plan-jsbmerged.md.staleness"
+export AUTOMOUSE_MAIN_REPO="$JMAIN"
+
+# Row 20: a dry run reports the hold and writes no record.
+out="$(run_heal --dry-run 2>&1)"
+h_contains "row20 dry run names the hold" "$out" "held in skipped/: plan-jsbmerged.md"
+assert_absent "row20 dry run writes no record" "$NDIR/skipped/plan-jsbmerged.md.jsb-hold"
+
+# Row 21: a real run holds it, records the commit, and does not requeue it as stale.
+out="$(run_heal 2>&1)"
+h_contains "row21 names the hold" "$out" "held in skipped/: plan-jsbmerged.md (merged PR https://example.invalid/pull/9"
+assert_present "row21 stays in skipped/" "$NDIR/skipped/plan-jsbmerged.md"
+assert_gone "row21 not in done/" "$NDIR/done/plan-jsbmerged.md"
+assert_not_queued "row21 not requeued" plan-jsbmerged
+h_eq "row21 records the commit" "plan-jsbmerged $JSHA" "$(cat "$NDIR/skipped/plan-jsbmerged.md.jsb-hold")"
+
+# Row 22: the branch lands and is deleted. The recorded commit now passes.
+jg -C "$JN" push -q origin plan-jsbmerged:main
+jg -C "$JN" branch -q -D plan-jsbmerged
+out="$(run_heal 2>&1)"
+assert_present "row22 in done/" "$NDIR/done/plan-jsbmerged.md"
+assert_gone "row22 record removed" "$NDIR/skipped/plan-jsbmerged.md.jsb-hold"
+
+# Row 23: an empty AUTOMOUSE_MAIN_REPO falls back to the real main checkout.
+export AUTOMOUSE_MAIN_REPO=""
+setup
+mkplan plan-merged.md
+ln -s "$PDIR/plan-merged.md" "$NDIR/skipped/plan-merged.md"
+out="$(run_heal 2>&1)"
+assert_present "row23 empty override files the plan" "$NDIR/done/plan-merged.md"
+unset AUTOMOUSE_MAIN_REPO
+
 # Row 14: no merged PR → no move; tombstone is reaped without a gh call.
 setup
 mkplan plan-open.md

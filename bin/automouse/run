@@ -2151,6 +2151,7 @@ hold_plan_jsb_unmerged() {
     ( . "$SELF_DIR/../lib/wt-guards.sh" && jsb_native_hold_write "$hold" "$why" ) 2>/dev/null \
         || printf 'HEAD unknown\n' > "$hold"
     dispose_entry "$plan_name" skipped 2>/dev/null || true
+    # reap-exempt: the worktree holds the jsb-native work that still has to land, so it stays.
     touch -h -- "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
     {
         printf 'Plan "%s" is not done. Its IBL5 PR is %s, but automouse could not show that its jsb-native work is on jsb-native origin/main.\n\n' \

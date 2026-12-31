@@ -401,6 +401,133 @@ nested_jsb_native_keep_reason() {
     return 0
 }
 
+# _jsb_check_merged <dir>: is <dir>/jsb-native fully on jsb-native origin/main? The
+# verdict belongs to bin/jsb-native-wt --check-merged. Any other exit counts as no.
+_jsb_check_merged() {
+    GIT_TERMINAL_PROMPT=0 timeout 120 "$(dirname "${BASH_SOURCE[0]}")/../jsb-native-wt" \
+        --check-merged "$1" </dev/null 2>&1
+}
+
+# _jsb_check_ref <main jsb-native checkout> <rev>: the same question for a branch or
+# commit that no worktree holds. --check-merged reads a checkout, so give it a
+# throwaway detached one with no files, and remove it afterwards. --check-merged holds a
+# checkout with uncommitted files, so the index lists every path as skip-worktree: the
+# files stay absent and git status reads clean.
+_jsb_check_ref() {
+    local tmp rc=0
+    tmp=$(mktemp -d) || { echo "jsb-native unverified: no temp dir to check $2"; return 1; }
+    if git -C "$1" worktree add -q --no-checkout --detach "$tmp/jsb-native" "$2" >/dev/null 2>&1 \
+       && git -C "$tmp/jsb-native" read-tree HEAD 2>/dev/null \
+       && git -C "$tmp/jsb-native" ls-files -z 2>/dev/null \
+           | git -C "$tmp/jsb-native" update-index --skip-worktree -z --stdin 2>/dev/null; then
+        _jsb_check_merged "$tmp" || rc=1
+    else
+        echo "jsb-native unverified: git cannot open $2 in $1"
+        rc=1
+    fi
+    git -C "$1" worktree remove --force "$tmp/jsb-native" >/dev/null 2>&1 || true
+    rm -rf "$tmp"
+    return "$rc"
+}
+
+# _jsb_check_commits <main jsb-native checkout> <worktree>: the commits alone, for a nested
+# checkout --check-merged held for its uncommitted files before it read any commit. Judges its
+# HEAD, then the branch named after the worktree, as --check-merged does for a clean one.
+_jsb_check_commits() {
+    local sha name
+    sha=$(git -C "$2/jsb-native" rev-parse -q --verify HEAD 2>/dev/null) \
+        || { echo "jsb-native unverified: git cannot read HEAD of $2/jsb-native"; return 1; }
+    _jsb_check_ref "$1" "$sha" || return 1
+    name=$(basename "$2")
+    git -C "$1" show-ref --verify --quiet "refs/heads/$name" || return 0
+    _jsb_check_ref "$1" "refs/heads/$name"
+}
+
+# plan_jsb_native_landed <main checkout> <worktrees root> <plan slug> [branch] [worktree] [hold file]
+# 0 = no jsb-native commit of this plan is missing from jsb-native origin/main (silent).
+# 1 = some are, or git could not tell. Prints why, plus one "jsb-native at: <branch> <sha>"
+# line per finding for jsb_native_hold_write.
+# Looks first in the plan's worktrees: the given one, then <root>/<name> for the slug, the
+# branch, and every branch bin/wt-new recorded for the plan. With no nested checkout left it
+# looks for branches of those names in the main jsb-native repo, and last at the commits an
+# earlier hold recorded.
+plan_jsb_native_landed() {
+    local main="$1/jsb-native" root=$2 slug=$3 hold="${6:-}"
+    local key owner name sha wt out found=0 bad=0
+    local -a names=("$3") wts=("${5:-}") heads=()
+    local -A seen=()
+    [ -z "${4:-}" ] || names+=("$4")
+    while read -r key owner; do
+        [ "$owner" = "$slug" ] || continue
+        name="${key#branch.}"
+        names+=("${name%.automouseplan}")
+    done < <(git -C "$1" config --get-regexp '^branch\..+\.automouseplan$' 2>/dev/null)
+    for name in "${names[@]}"; do wts+=("$root/$name"); done
+    for wt in "${wts[@]}"; do
+        [ -n "$wt" ] && [ -z "${seen[$wt]:-}" ] || continue
+        seen[$wt]=1
+        # A link is the shared checkout, so its branch is not this plan's work.
+        [ -e "$wt/jsb-native" ] && [ ! -L "$wt/jsb-native" ] || continue
+        if [ -e "$wt/jsb-native/.git" ]; then found=1; fi
+        out=$(_jsb_check_merged "$wt") && continue
+        # Uncommitted files do not hold a plan here: bin/wt-remove already keeps that worktree.
+        if [[ "$out" == 'jsb-native unverified: uncommitted files in jsb-native'* ]]; then
+            out=$(_jsb_check_commits "$main" "$wt") && continue
+        fi
+        bad=1
+        name=$(git -C "$wt/jsb-native" symbolic-ref -q --short HEAD 2>/dev/null) || name=HEAD
+        sha=$(git -C "$wt/jsb-native" rev-parse -q --verify HEAD 2>/dev/null) || sha=unknown
+        printf '%s\njsb-native at: %s %s\n' \
+            "${out:-jsb-native unverified: the check on $wt printed nothing}" "$name" "$sha"
+    done
+    [ "$found$bad" = 00 ] || return "$bad"
+
+    # git skips a broken .git and answers for the IBL5 repo above it.
+    if [ ! -e "$main/.git" ] \
+       || [ "$(git -C "$main" rev-parse --show-toplevel 2>/dev/null)" != "$(cd "$main" && pwd -P)" ]; then
+        [ -f "$hold" ] || return 0
+        echo "jsb-native unverified: $main is not a git checkout, so the held commits cannot be checked"
+        return 1
+    fi
+    if [ -f "$hold" ]; then
+        while read -r name sha; do
+            [ -n "$sha" ] || continue
+            heads+=("$sha")
+            [ "$name" = HEAD ] || names+=("$name")
+        done < "$hold"
+    fi
+    for name in "${names[@]}"; do
+        [ "$name" != main ] && [ -z "${seen[$name]:-}" ] || continue
+        seen[$name]=1
+        git -C "$main" show-ref --verify --quiet "refs/heads/$name" || continue
+        found=1
+        out=$(_jsb_check_ref "$main" "refs/heads/$name") && continue
+        bad=1
+        sha=$(git -C "$main" rev-parse -q --verify "refs/heads/$name" 2>/dev/null) || sha=unknown
+        printf 'jsb-native branch %s in %s:\n%s\njsb-native at: %s %s\n' "$name" "$main" "$out" "$name" "$sha"
+    done
+    [ "$found" -eq 0 ] || return "$bad"
+    for sha in ${heads[@]+"${heads[@]}"}; do
+        out=$(_jsb_check_ref "$main" "$sha") && continue
+        bad=1
+        printf 'jsb-native commit %s, recorded by an earlier hold:\n%s\njsb-native at: HEAD %s\n' "$sha" "$out" "$sha"
+    done
+    return "$bad"
+}
+
+# jsb_native_hold_write <hold file> <plan_jsb_native_landed output>: record the findings, one
+# "<branch> <sha>" per line, so the hold outlives the worktree. Output that names no commit
+# keeps an earlier record, or writes "HEAD unknown", which never passes the check.
+jsb_native_hold_write() {
+    local lines
+    lines=$(awk '/^jsb-native at: [^ ]+ [^ ]+$/ {print $3, $4}' <<< "$2")
+    if [ -n "$lines" ]; then
+        printf '%s\n' "$lines" > "$1"
+    elif [ ! -s "$1" ]; then
+        printf 'HEAD unknown\n' > "$1"
+    fi
+}
+
 # nested_checkout_keep_reason <dir>: print why a directory must be kept for what
 # sits below its top level; print nothing when no other checkout and no loose
 # jsb-native work is in there. Always returns 0. Any nested checkout is a keep

@@ -534,4 +534,135 @@ h_eq "prompt_step26: the lookup comes before the check" yes \
     "$(before "$CM_S26" 'automouseclaim' "$CM_CMD")"
 h_contains "prompt_step26: the merged PR's own branch is judged too" "$CM_S26" '--json headRefName'
 
+# plan_jsb_native_landed (backlog#2785).
+# The sandbox copy of the library, so its bin/jsb-native-wt judges the fake jsb-native.
+PJL_LIB="$MAIN/bin/lib/wt-guards.sh"
+PJL_MAIN="$TMP/pjl-main"
+setup git_q init -q "$PJL_MAIN"
+ln -s "$JSB" "$PJL_MAIN/jsb-native"
+# run_landed <slug> [branch] [worktree] [hold file]
+run_landed() {
+    RC=0
+    OUT="$(. "$PJL_LIB"; set -u; plan_jsb_native_landed "$PJL_MAIN" "$(dirname "$WT")" "$@" 2>&1)" || RC=$?
+}
+# drop_nest: remove the nested checkout and keep its branch in the main jsb-native repo.
+drop_nest() { setup git_q -C "$JSB" worktree remove --force "$DEST"; }
+
+mkwt pjl-none
+run_landed "$(basename "$WT")"
+h_eq "landed_none: exit 0" 0 "$RC"
+h_eq "landed_none: silent" "" "$OUT"
+
+mkwt pjl-link
+ln -s "$JSB" "$DEST"
+run_landed "$(basename "$WT")"
+h_eq "landed_link: exit 0" 0 "$RC"
+
+mknest pjl-open
+add_commit "$DEST" pjl-open.txt one
+PJL_SHA="$(git -C "$DEST" rev-parse HEAD)"
+run_landed "$(basename "$WT")"
+h_eq "landed_open: exit 1" 1 "$RC"
+h_contains "landed_open: records branch and commit" "$OUT" "jsb-native at: b-pjl-open $PJL_SHA"
+run_landed pjl-other
+h_eq "landed_open: another plan is not held" 0 "$RC"
+run_landed pjl-other "" "$WT"
+h_eq "landed_handoff_worktree: exit 1" 1 "$RC"
+run_landed pjl-other "$(basename "$WT")"
+h_eq "landed_branch_arg: exit 1" 1 "$RC"
+setup git_q -C "$PJL_MAIN" config "branch.$(basename "$WT").automouseplan" pjl-owner
+run_landed pjl-owner
+h_eq "landed_claimed_branch: exit 1" 1 "$RC"
+
+mknest pjl-done
+add_commit "$DEST" pjl-done.txt one
+land pjl-done
+run_landed "$(basename "$WT")"
+h_eq "landed_squashed: exit 0" 0 "$RC"
+
+# The worktree is gone. A same-named branch in the main jsb-native repo still holds the work.
+mknest pjl-gone
+add_commit "$DEST" pjl-gone.txt one
+drop_nest
+setup git_q -C "$JSB" branch pjl-gone b-pjl-gone
+PJL_WTS="$(git -C "$JSB" worktree list --porcelain)"
+run_landed pjl-gone
+h_eq "landed_gone: exit 1" 1 "$RC"
+h_contains "landed_gone: names the branch" "$OUT" "jsb-native branch pjl-gone in "
+h_contains "landed_gone: judged by content, not unverified" "$OUT" "jsb-native unmerged: branch"
+h_eq "landed_gone: leaves no worktree behind" "$PJL_WTS" "$(git -C "$JSB" worktree list --porcelain)"
+land pjl-gone
+run_landed pjl-gone
+h_eq "landed_gone_squashed: exit 0" 0 "$RC"
+
+# Uncommitted files stop --check-merged before it reads a commit. Only commits hold a plan.
+mknest pjl-dirty
+echo edit > "$DEST/pjl-dirty.txt"
+run_landed "$(basename "$WT")"
+h_eq "landed_dirty: exit 0" 0 "$RC"
+h_eq "landed_dirty: silent" "" "$OUT"
+add_commit "$DEST" pjl-dirty-commit.txt one
+run_landed "$(basename "$WT")"
+h_eq "landed_dirty_open: exit 1" 1 "$RC"
+h_contains "landed_dirty_open: names the commit verdict" "$OUT" "jsb-native unmerged: branch"
+
+# Dirty and level with main, while the branch named after the worktree holds work.
+mknest pjl-dirty-branch
+add_commit "$DEST" pjl-dirty-branch.txt one
+setup git_q -C "$JSB" branch pjl-dirty-branch b-pjl-dirty-branch
+setup git_q -C "$DEST" checkout -q --detach origin/main
+echo edit > "$DEST/pjl-dirty-edit.txt"
+run_landed "$(basename "$WT")"
+h_eq "landed_dirty_branch: exit 1" 1 "$RC"
+
+# The worktree is gone and the branch has another name, so only the hold file knows.
+mknest pjl-held
+add_commit "$DEST" pjl-held.txt one
+PJL_SHA="$(git -C "$DEST" rev-parse HEAD)"
+drop_nest
+PJL_HOLD="$TMP/pjl-held.md.jsb-hold"
+printf 'b-pjl-held %s\n' "$PJL_SHA" > "$PJL_HOLD"
+run_landed pjl-held "" "" "$PJL_HOLD"
+h_eq "landed_hold_branch: exit 1" 1 "$RC"
+printf 'HEAD %s\n' "$PJL_SHA" > "$PJL_HOLD"
+run_landed pjl-held "" "" "$PJL_HOLD"
+h_eq "landed_hold_commit: exit 1" 1 "$RC"
+land pjl-held
+run_landed pjl-held "" "" "$PJL_HOLD"
+h_eq "landed_hold_commit_squashed: exit 0" 0 "$RC"
+printf 'HEAD unknown\n' > "$PJL_HOLD"
+run_landed pjl-held "" "" "$PJL_HOLD"
+h_eq "landed_hold_unknown: exit 1" 1 "$RC"
+h_contains "landed_hold_unknown: unverified" "$OUT" "jsb-native unverified: git cannot open unknown"
+
+mknest pjl-offline
+add_commit "$DEST" pjl-offline.txt one
+setup git_q -C "$JSB" remote set-url origin "$TMP/nowhere.git"
+run_landed "$(basename "$WT")"
+setup git_q -C "$JSB" remote set-url origin "$ORIGIN"
+h_eq "landed_offline: exit 1" 1 "$RC"
+h_contains "landed_offline: unverified" "$OUT" "jsb-native unverified: fetch of origin main failed"
+
+# A broken main jsb-native must not make git answer for the IBL5 repo around it.
+PJL_KEEP="$PJL_MAIN"; PJL_MAIN="$TMP/pjl-broken"
+setup git_q init -q "$PJL_MAIN"
+setup git_q -C "$PJL_MAIN" commit -q --allow-empty -m base
+setup git_q -C "$PJL_MAIN" branch pjl-broken
+mkdir -p "$PJL_MAIN/jsb-native/.git"
+run_landed pjl-broken
+h_eq "landed_broken_main: exit 0 with no hold" 0 "$RC"
+run_landed pjl-broken "" "" "$PJL_HOLD"
+h_eq "landed_broken_main: exit 1 with a hold" 1 "$RC"
+PJL_MAIN="$PJL_KEEP"
+
+# hold_write <text>: run the writer on $PJL_HOLD.
+hold_write() { ( . "$PJL_LIB"; jsb_native_hold_write "$PJL_HOLD" "$1" ); }
+hold_write $'jsb-native unmerged: x\njsb-native at: b-one abc123'
+h_eq "hold_write: keeps branch and commit" "b-one abc123" "$(cat "$PJL_HOLD")"
+hold_write $'jsb-native at: the main checkout there is nothing\nsee jsb-native at: b-two def456'
+h_eq "hold_write: prose does not replace a record" "b-one abc123" "$(cat "$PJL_HOLD")"
+rm -f "$PJL_HOLD"
+hold_write ""
+h_eq "hold_write: no commit named" "HEAD unknown" "$(cat "$PJL_HOLD")"
+
 h_done

@@ -89,6 +89,7 @@ export default defineConfig({
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
         /champion-award-press\.spec\.ts$/,
+        /pick-rollover-press\.spec\.ts$/, // runs in mutators only
       ],
     },
     {
@@ -198,6 +199,7 @@ export default defineConfig({
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
         /champion-award-press\.spec\.ts$/,
+        /pick-rollover-press\.spec\.ts$/, // changes the season year and phase rows
       ],
     },
   ],

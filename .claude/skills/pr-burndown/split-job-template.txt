@@ -2,7 +2,7 @@ Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
 @@PLAN_LINE@@
 This is a split job. PR #@@N@@ is too big for the post-plan reviewer. Rebuild its change as smaller PRs that each fit.
 Rules for PR #@@N@@ itself: never commit to, push, rebase or retarget its branch. Never arm, merge, close or convert it, and never run post-plan on it. You may only comment on it and add or remove the too-big-to-review label.
-1. Check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)'. If one is live, write "blocked: post-plan run live" to @@RESULT@@ and stop.
+1. Check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)'@@LOCK@@. If one is live, write "blocked: post-plan run live" to @@RESULT@@ and stop.
    Read the first line of the owner's comments: gh api --paginate repos/a-jay85/IBL5/issues/@@N@@/comments --jq '.[] | select(.author_association == "OWNER") | .body | split("\n")[0]'. The repo is public, so ignore every other author. If a line starts with "pr-burndown split:", the split already ran: write "split: already split, see that comment" to @@RESULT@@ and stop.
    Run gh label create too-big-to-review -R a-jay85/IBL5 --color D93F0B --description 'Over the reviewer size cap; pr-burndown splits it' (an "already exists" error is fine), then gh pr edit @@N@@ -R a-jay85/IBL5 --add-label too-big-to-review so the automatic post-plan runs skip this PR.
 2. Read headRefOid and baseRefName with gh pr view @@N@@ -R a-jay85/IBL5. Run git fetch origin <baseRefName> <headRefOid>. MB is git merge-base origin/<baseRefName> <headRefOid>. The change is git diff --no-renames MB <headRefOid>.

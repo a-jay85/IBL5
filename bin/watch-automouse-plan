@@ -141,6 +141,11 @@ queued() {
     return 1
 }
 
+# bin/cloud-build writes its marker before it moves the plan, and a send lasts about a minute.
+cloud_marker_old() {
+    [ -n "$(find "$AM/skipped/$PLAN.cloud" -mmin +2 2>/dev/null)" ]
+}
+
 if [ "$SMOKE" != 1 ] && [ -e "$SENTINEL" ]; then
     say "sentinel present ($SENTINEL) — already notified for $SLUG/$PHASE. Exiting."
     exit 0
@@ -171,10 +176,69 @@ count_hits() {
     echo "${c:-0}"
 }
 
+# Branches recorded for this plan, one per line. A plan's branch can be named other
+# than its slug. bin/automouse/branch-slug claim writes both keys, and only
+# automouseclaim outlives the branch (same read as bd_plan_branches in
+# bin/lib/burndown.sh). git lowercases the variable name. No match and a failed
+# probe both print nothing.
+plan_branches() {
+    local key plan
+    git -C "$REPO" config --get-regexp \
+        '^(branch\..*\.automouseplan|automouseclaim\..*\.plan)$' 2>/dev/null |
+        while IFS=' ' read -r key plan; do
+            [ "$plan" = "$SLUG" ] || continue
+            case "$key" in
+                branch.*) key="${key#branch.}"; printf '%s\n' "${key%.automouseplan}" ;;
+                *) key="${key#automouseclaim.}"; printf '%s\n' "${key%.plan}" ;;
+            esac
+        done | sort -u
+}
+
+# The newest PRs of each head (one head per line), one JSON array per line. Fails when any
+# lookup fails: the PRs that did come back could then name the wrong one. A plan can be
+# queued again while an earlier run's branch record stays, so a PR that was merged or
+# closed before the plan was queued is dropped (as in bd_live_state). bin/automouse/queue
+# writes the queue time; without a usable one every PR stays.
+prs_for_heads() { # heads
+    local head raw since
+    since=$(cat "$AM/queued-at/$PLAN" 2>/dev/null) || since=''
+    case "$since" in '' | *[!0-9]*) since=0 ;; esac
+    while IFS= read -r head; do
+        raw=$(cd "$REPO" && "$GH_BIN" pr list --head "$head" --state all \
+            --json number,url,state,title,closedAt --limit 5 2>/dev/null) || return 1
+        jq -c --arg since "$since" 'map(select((.closedAt // "") as $c
+            | $c == "" or ($c | fromdateiso8601) >= ($since | tonumber)))' <<< "$raw" 2>/dev/null || return 1
+    done <<< "$1"
+}
+
+# True when the slug branch can hold this plan's PR. It cannot when a record gives it to another plan, or when this plan got
+# a numbered name because the plain one was taken (same rules as bd_live_state in
+# bin/lib/burndown.sh).
+slug_branch_open() { # recorded branches
+    local base="${SLUG:0:47}" name
+    base="${base%-}"
+    while IFS= read -r name; do
+        case "$name" in "$SLUG" | "$base"-[2-9]) return 1 ;; esac
+    done <<< "$1"
+    ! git -C "$REPO" config --get "branch.$SLUG.automouseplan" >/dev/null 2>&1 &&
+        ! git -C "$REPO" config --get "automouseclaim.$SLUG.plan" >/dev/null 2>&1
+}
+
+# The newest PR across the recorded branches. A closed PR shows only when no open or
+# merged one exists, as in bd_live_state. The slug branch is asked too when no
+# branch is recorded, or when the recorded ones have only closed PRs or none: a claim
+# record outlives an abandoned attempt.
 pr_line() {
-    (cd "$REPO" && "$GH_BIN" pr list --head "$SLUG" --state all \
-        --json number,url,state,title --limit 1 2>/dev/null \
-        | jq -r '.[0] | select(.) | "PR #\(.number) [\(.state)] \(.title)\n\(.url)"') || true
+    local branches all='' more
+    branches=$(plan_branches)
+    if [ -n "$branches" ]; then all=$(prs_for_heads "$branches") || return 0; fi
+    if slug_branch_open "$branches" &&
+        jq -es 'all(.[][]; .state == "CLOSED")' <<< "$all" >/dev/null 2>&1; then
+        more=$(prs_for_heads "$SLUG") || return 0
+        all+=$'\n'"$more"
+    fi
+    printf '%s' "$all" \
+        | jq -rs 'map(.[]) | ((map(select(.state != "CLOSED")) | max_by(.number)) // max_by(.number)) | select(.) | "PR #\(.number) [\(.state)] \(.title)\n\(.url)"' 2>/dev/null || true
 }
 
 # The newest per-runner log (logs/<date>-<pid>.log) that mentions this plan's
@@ -306,11 +370,13 @@ while true; do
     # phase whose stream never reached the `result` event.
     if exists "$AM/done/$PLAN"; then
         fire "✅ automouse finished **$SLUG** — plan landed in done/."
-    elif exists "$AM/skipped/$PLAN.cloud"; then
+    # An old marker beside a queued plan is from a cloud-build that died before it moved
+    # the plan, so that plan is still automouse's: fall through to the queued-plan checks.
+    elif exists "$AM/skipped/$PLAN.cloud" && ! { queued && cloud_marker_old; }; then
         # bin/cloud-build parks the plan first and takes it back when the send is refused.
         # A send lasts about a minute, so an older parked or sending marker is final.
         if ! grep -qE '^state=(parked|sending)$' "$AM/skipped/$PLAN.cloud" 2>/dev/null \
-            || [ -n "$(find "$AM/skipped/$PLAN.cloud" -mmin +2 2>/dev/null)" ]; then
+            || cloud_marker_old; then
             if grep -q '^state=parked$' "$AM/skipped/$PLAN.cloud" 2>/dev/null; then
                 fire "⚠️ **$SLUG** left the queue but was never sent to the cloud. Run bin/automouse/queue $SLUG to queue it again."
             else

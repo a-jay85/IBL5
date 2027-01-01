@@ -9,7 +9,7 @@
 # aborted worktree empty, so it is safe to remove?". Each case builds a real
 # worktree in a throwaway origin/master pair under mktemp and runs the real
 # bin/wt-remove (copied with bin/lib/ and bin/wt-down) against it. The stack
-# cases (S1-S10, backlog#2366) put a logging docker stub and a gh stub first on PATH.
+# cases (S1-S13, backlog#2366) put a logging docker stub and a gh stub first on PATH.
 #
 # The test never sets or reads HOME, so the empty-environment run
 # (env -i PATH=/usr/bin:/bin /bin/bash bin/test-wt-remove) exercises
@@ -32,6 +32,8 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" 2>/dev/null' EXIT
 
 # Keep has_live_postplan_run off the real launchd job list.
 export LAUNCHCTL_CMD=true
+# Keep wt-down's stack-owner lookup off the real record dir.
+export IBL5_STACK_RECORD_DIR="$TMP/stack-records"
 
 git_q() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=master "$@"; }
 
@@ -284,6 +286,67 @@ stack_cases() {
     h_contains "case S10: basename in orphan message" "$OUT" "No orphaned containers found for 's10-gone'."
     h_contains "case S10: slug is the basename" "$LOG" "inspect ibl5-php-s10-gone"
     h_not_contains "case S10: no path reaches docker" "$LOG" "$WTS"
+
+    echo "== case S11: wt-remove keeps a worktree whose stack another checkout started (backlog#2718)"
+    mkstack s11-dir s11-br
+    git_q init -q "$TMP/other-repo" >/dev/null 2>&1
+    # shellcheck source=bin/lib/wt-compose.sh
+    ( . "$SCRIPT_DIR/lib/wt-compose.sh"; wt_stack_record ibl5-s11-dir "$TMP/other-repo" ) \
+        || h_fail "setup: stack record"
+    run_stub_rm "$WTS/s11-dir" --force --volumes
+    h_eq "case S11: rc 3" 3 "$RC"
+    h_exists "case S11: dir kept" "$WTS/s11-dir"
+    h_exists "case S11: .wt-slug kept" "$WTS/s11-dir/.wt-slug"
+    h_not_contains "case S11: no down" "$LOG" "down -v"
+
+    echo "== case S12: wt-remove --if-empty keeps it and exits 0 (backlog#2718)"
+    run_stub_rm "$WTS/s11-dir" --if-empty
+    h_eq "case S12: rc 0" 0 "$RC"
+    h_contains "case S12: kept line" "$OUT" "wt-remove: kept"
+    h_exists "case S12: dir kept" "$WTS/s11-dir"
+
+    echo "== case S13: without --force, uncommitted changes stop the removal"
+    mkstack s13-dir s13-br
+    echo edit >> "$WTS/s13-dir/tracked.txt"
+    h_contains "case S13: setup has a tracked change" "$(git -C "$WTS/s13-dir" status --porcelain)" " M tracked.txt"
+    run_stub_rm "$WTS/s13-dir"
+    h_eq "case S13: rc 1" 1 "$RC"
+    h_contains "case S13: says it was not removed" "$OUT" "'s13-dir' not removed: bin/wt-down failed (exit 1)"
+    h_exists "case S13: dir kept" "$WTS/s13-dir"
+    h_eq "case S13: edit kept" edit "$(tail -n 1 "$WTS/s13-dir/tracked.txt" 2>/dev/null)"
+    h_not_contains "case S13: no down" "$LOG" "down -v"
+    run_stub_rm "$WTS/s13-dir" --force
+    h_eq "case S13: --force rc 0" 0 "$RC"
+    h_absent "case S13: --force removes it" "$WTS/s13-dir"
+
+    # bin/wt-gc-tick's call for a worktree whose changes it archived.
+    echo "== case S14: --changes-saved removes a dirty worktree, but never one in use"
+    mkstack s14-dir s14-br
+    echo edit >> "$WTS/s14-dir/tracked.txt"
+    if command -v lsof >/dev/null 2>&1; then
+        (cd "$WTS/s14-dir" && exec sleep 30) &
+        local s14_pid=$! _
+        for _ in $(seq 1 50); do
+            lsof -a -p "$s14_pid" -d cwd -Fn 2>/dev/null | grep "s14-dir" >/dev/null && break
+            sleep 0.2
+        done
+        run_stub_rm "$WTS/s14-dir" --volumes --changes-saved
+        kill "$s14_pid" 2>/dev/null
+        wait "$s14_pid" 2>/dev/null
+        h_eq "case S14: in use rc 1" 1 "$RC"
+        h_contains "case S14: in use message" "$OUT" "in active use"
+        h_exists "case S14: in-use dir kept" "$WTS/s14-dir"
+    fi
+    run_stub_rm "$WTS/s14-dir" --volumes --changes-saved
+    h_eq "case S14: rc 0" 0 "$RC"
+    h_contains "case S14: stack torn down" "$LOG" "-p ibl5-s14-dir "
+    h_absent "case S14: dir removed" "$WTS/s14-dir"
+
+    echo "== case S15: --changes-saved cannot be combined with --if-empty"
+    mkstack s15-dir s15-br
+    run_stub_rm "$WTS/s15-dir" --if-empty --changes-saved
+    h_eq "case S15: rc 1" 1 "$RC"
+    h_exists "case S15: dir kept" "$WTS/s15-dir"
 }
 if [ "${WT_REMOVE_TEST_ONLY:-}" = nested ]; then nested_cases; echo "----"; h_done; exit $?; fi
 if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi
@@ -510,8 +573,8 @@ R15="$(awk '
         }
         printf "sites=%d missing=%d\n", n, miss
     }' "$SCRIPT_DIR/automouse/run")"
-h_contains "case 15: 9 sites, 0 missing" "$R15" "sites=9 missing=0"
-h_eq "case 15: only the impl_model skip and the diverged-worktree skip are reap-exempt" 2 "$(grep -c 'reap-exempt:' "$SCRIPT_DIR/automouse/run")"
+h_contains "case 15: 12 sites, 0 missing" "$R15" "sites=12 missing=0"
+h_eq "case 15: only the impl_model, diverged-worktree, detached-HEAD and dirty-presync skips are reap-exempt" 4 "$(grep -c 'reap-exempt:' "$SCRIPT_DIR/automouse/run")"
 
 echo "== case 15b: the impl-agent-moved-it-to-skipped branch reaps"
 R15B="$(awk '

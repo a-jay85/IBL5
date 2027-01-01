@@ -223,7 +223,7 @@ def test_thread_ingestion_site_propagates_pause(tmp_path):
         run_thread_ingestion(
             _thread_gh(tmp_path), llm, ReplayGit({}), str(tmp_path), 2340,
             pre_posting_ids={4074926171}, out_dir=str(tmp_path), log=_NOOP,
-            commit=lambda m: "abc123", push=lambda: "def456")
+            commit=lambda m: "abc123", scan=lambda pre: "", push=lambda: "def456")
     assert llm.purposes == [THREAD_PURPOSE]
 
 

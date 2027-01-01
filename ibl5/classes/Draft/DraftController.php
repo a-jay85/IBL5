@@ -213,19 +213,10 @@ class DraftController implements DraftControllerInterface
 
         // Look up next team on the clock for the #draft-picks message.
         // Wrapped in try-catch so a lookup failure can't prevent webhooks from firing.
-        $discordIdOfTeamOnTheClock = null;
+        // After a failure the post says nothing about the next pick or the draft ending.
+        $messageWithNextTeam = $message;
         try {
-            $nextPick = $this->repository->getCurrentDraftPick($this->season->endingYear);
-            if ($nextPick !== null) {
-                $teamOnTheClock = $this->repository->getCurrentOwnerOfDraftPick(
-                    $this->season->endingYear,
-                    $nextPick['round'],
-                    $nextPick['teamid']
-                );
-                if ($teamOnTheClock !== null) {
-                    $discordIdOfTeamOnTheClock = $this->commonRepository->getTeamDiscordID($teamOnTheClock);
-                }
-            }
+            $messageWithNextTeam = $this->addNextPickStatus($message);
         } catch (\Throwable $e) {
             $this->draftLogger->warning('Draft next-pick lookup error', ['error' => $e->getMessage()]);
         }
@@ -236,12 +227,6 @@ class DraftController implements DraftControllerInterface
             $this->draftLogger->error('Draft Discord #general-chat error', ['error' => $e->getMessage()]);
         }
 
-        $messageWithNextTeam = $this->processor->createNextTeamMessage(
-            $message,
-            $discordIdOfTeamOnTheClock,
-            $this->season->endingYear
-        );
-
         try {
             Discord::postToChannel('#draft-picks', $messageWithNextTeam);
         } catch (\Throwable $e) {
@@ -249,5 +234,38 @@ class DraftController implements DraftControllerInterface
         }
 
         return $this->processor->getSuccessMessage($message);
+    }
+
+    /**
+     * Add what is known about the next pick to the #draft-picks announcement.
+     */
+    private function addNextPickStatus(string $message): string
+    {
+        $seasonYear = $this->season->endingYear;
+        $nextPick = $this->repository->getCurrentDraftPick($seasonYear);
+        if ($nextPick === null) {
+            // No empty slot remains. This is the only case that means the draft is over.
+            return $this->processor->createNextTeamMessage($message, null, $seasonYear);
+        }
+
+        $teamOnTheClock = $this->repository->getCurrentOwnerOfDraftPick(
+            $seasonYear,
+            $nextPick['round'],
+            $nextPick['teamid']
+        );
+        if ($teamOnTheClock === null) {
+            $this->draftLogger->warning('Draft next-pick owner not found', [
+                'round' => $nextPick['round'],
+                'teamid' => $nextPick['teamid'],
+            ]);
+            return $message;
+        }
+
+        $discordId = $this->commonRepository->getTeamDiscordID($teamOnTheClock);
+        if ($discordId === null) {
+            return $this->processor->createTeamOnTheClockMessage($message, $teamOnTheClock);
+        }
+
+        return $this->processor->createNextTeamMessage($message, $discordId, $seasonYear);
     }
 }

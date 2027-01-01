@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-14
+last_verified: 2026-12-27
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -70,3 +70,15 @@ New cases land through a bot PR that arms auto-merge. That PR still waits on eve
 The job skips a week while the previous bot PR is still open. The job does not grow clean cases.
 
 The weekly run scores new cases first and stops starting reviews after a 90-minute budget, inside a 180-minute job limit. It keeps every case it scored. A new case that errors or runs out of time is left out of that week's PR and listed in its body, so it costs one review a week instead of the whole run. An already-baselined case that errors or is not reached keeps its old baseline entry and never counts as lost. When every new case drops out, the job commits nothing but still alerts on a recall drop in the already-baselined cases. Any errored review sends its own Discord alert, because the job itself stays green.
+
+## Addendum 2026-12-27: alert on any lost case
+
+The weekly job alerts whenever a case the baseline had as a hit comes back as a miss, even when a gained case keeps the net hit count level. The bot PR writes the lost case into the baseline as a miss, so a later run never lists it again.
+
+The score drop itself still compares net hit counts, and a lost case without a drop still exits 0. Each run sends at most one alert about lost cases. Its wording says whether the net count dropped.
+
+The job does not wait for a second miss in a row. Waiting would need extra state in the baseline file and would delay the first alert by at least a week.
+
+## Addendum 2026-12-26: weekly runs reuse saved case results
+
+The weekly job saves each scored review in `case-results.json` beside the corpus and commits it with the bot PR. The next run reuses an entry when the review surface, the eval code that builds the review input, and the case commit are all unchanged and the entry is at most 27 days old. Every case is therefore reviewed again on every fourth weekly run, which keeps the score-drop alert able to see model or CLI drift. Errored reviews are never saved. `bin/reviewer-eval run` never reads the file, because its score lines back claims in PR bodies.

@@ -56,6 +56,37 @@ def test_scope_notes_flags_unplanned_path(tmp_path):
     assert unplanned[0].startswith("unplanned ibl5/rogue.php (")
 
 
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+def test_scope_notes_fenced_matrix_row_declares_nothing(tmp_path, fence):
+    """An example row inside a fence must not widen the declared scope; a visible row must."""
+    plan = _plan(tmp_path, ["ibl5/a.php"])
+    header = "| # | What to verify | Test type | Timing | Test file / location |"
+    row = "| {} | x | PHPUnit | post-impl | `ibl5/tests/{}Test.php` |"
+    with open(plan.path, "a") as f:
+        f.write("\n".join(["", "## Verification Matrix", "", header, "|---|---|---|---|---|",
+                           row.format(1, "Real"), "", fence, header, row.format(2, "Example"),
+                           fence, ""]))
+    notes = scope_notes(plan, ["ibl5/a.php", "ibl5/tests/RealTest.php",
+                               "ibl5/tests/ExampleTest.php"], "", "")
+    assert [n.split(" (")[0] for n in _unplanned(notes)] == ["unplanned ibl5/tests/ExampleTest.php"]
+
+
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+def test_scope_notes_fenced_matrix_heading_keeps_the_real_rows(tmp_path, fence):
+    """A fenced example that carries its own matrix heading must not hide the real table."""
+    plan = _plan(tmp_path, ["ibl5/a.php"])
+    header = "| # | What to verify | Test type | Timing | Test file / location |"
+    row = "| {} | x | PHPUnit | post-impl | `ibl5/tests/{}Test.php` |"
+    heading = "## Verification Matrix"
+    with open(plan.path, "a") as f:
+        f.write("\n".join(["", "## Notes", "", fence, heading, "", header, row.format(1, "Example"),
+                           fence, "", heading, "", header, "|---|---|---|---|---|",
+                           row.format(1, "Real"), ""]))
+    notes = scope_notes(plan, ["ibl5/a.php", "ibl5/tests/RealTest.php",
+                               "ibl5/tests/ExampleTest.php"], "", "")
+    assert [n.split(" (")[0] for n in _unplanned(notes)] == ["unplanned ibl5/tests/ExampleTest.php"]
+
+
 def test_scope_notes_renders_claude_path_as_unplanned(tmp_path):
     plan = _plan(tmp_path, ["ibl5/a.php"])
     notes = scope_notes(plan, ["ibl5/a.php", ".claude/rules/new.md"], "", "")
@@ -313,11 +344,22 @@ def test_scope_notes_migration_number_resolves_to_changed_migration(tmp_path, nu
     assert unplanned == set()
 
 
+@pytest.mark.parametrize("number", ["NNN", "250"])
+def test_scope_notes_undo_number_resolves_to_changed_undo(tmp_path, number):
+    changed = ["ibl5/migrations/251_x.sql", "ibl5/scripts/undo/251_x.sql"]
+    notes = scope_notes(_plan(tmp_path, [f"ibl5/migrations/{number}_x.sql",
+                                         f"ibl5/scripts/undo/{number}_x.sql"]), changed, "", "")
+    assert _gaps(notes) == []
+    assert _unplanned(notes) == []
+
+
 @pytest.mark.parametrize("token, changed", [
     ("ibl5/docs/decisions/NNNN-x.md",
      ["ibl5/docs/decisions/0296-x.md", "ibl5/docs/decisions/0297-x.md"]),
     ("ibl5/migrations/NNN_x.sql", ["ibl5/migrations/231_x.sql", "ibl5/migrations/232_x.sql"]),
-], ids=["adr", "migration"])
+    ("ibl5/scripts/undo/NNN_x.sql",
+     ["ibl5/scripts/undo/231_x.sql", "ibl5/scripts/undo/232_x.sql"]),
+], ids=["adr", "migration", "undo"])
 def test_scope_notes_two_numbered_candidates_still_report(tmp_path, token, changed):
     gaps, unplanned = _numbered_notes(tmp_path, token, changed)
     assert gaps == {token}
@@ -340,7 +382,9 @@ def test_scope_notes_numbered_wrong_suffix_still_reports(tmp_path, token, change
     ("ibl5/docs/decisions/NNNN-x.md", "ibl5/docs/decisions/archive/0296-x.md"),
     ("ibl5/other/NNN_x.sql", "ibl5/other/231_x.sql"),
     (".claude/rules/NNNN-x.md", ".claude/rules/0296-x.md"),
-], ids=["docs", "adr-subdir", "other-sql", "claude"])
+    ("ibl5/scripts/undo/NNN_x.sql", "ibl5/migrations/231_x.sql"),
+    ("ibl5/migrations/NNN_x.sql", "ibl5/scripts/undo/231_x.sql"),
+], ids=["docs", "adr-subdir", "other-sql", "claude", "undo-to-migration", "migration-to-undo"])
 def test_scope_notes_numbered_wrong_directory_gets_no_tolerance(tmp_path, token, changed):
     gaps, unplanned = _numbered_notes(tmp_path, token, [changed])
     assert gaps == {token}

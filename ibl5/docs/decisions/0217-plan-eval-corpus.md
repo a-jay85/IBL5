@@ -1,6 +1,6 @@
 ---
 description: A 10-case corpus of past /plan prompts, replayed in history-truncated clones with today's plan surface overlaid, scores /plan changes on mechanical pass, file recall and architect tier via bin/plan-eval.
-last_verified: 2026-10-26
+last_verified: 2026-12-26
 ---
 
 # ADR-0217: Plan eval corpus and replay harness

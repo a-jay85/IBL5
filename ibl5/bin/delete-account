@@ -27,7 +27,7 @@ spl_autoload_register(static function (string $class) use ($documentRoot): void 
     if (is_file($path)) {
         require_once $path;
     }
-});
+}, true, true);
 
 $usage = "usage: delete-account --user-id=N [--confirm] [--help]\n";
 

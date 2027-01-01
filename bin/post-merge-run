@@ -23,6 +23,11 @@
 # never row text. bin/post-merge-steps/agent-row reads its own row from the merged PR body as
 # data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
 # merge digest already lists them as manual.
+# A stop or a step timeout signals the step's process group only. A step must not wrap a command
+# in plain `timeout`, which moves it to a new group that outlives the stop; use `timeout --foreground`.
+# A step must not reload com.ibl5.watch-pr-cycle, the launchd job this script runs under: the bootout
+# stops the run, and the stop kills the step before it can load the job again. Reload it from a process
+# group of its own once this run has exited, as bin/post-merge-steps/launchd-rewrap-installed does.
 # A step may print PMR-REASON: <text> lines. A failing row's DM line carries the last one, cut to 200 characters with @ removed.
 #
 # An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
@@ -42,6 +47,9 @@
 # like a usage-zone hold: done marker <step><TAB>held-expired, then a DM to run it by hand.
 # Any other nonzero exit is a failure, as before.
 #
+# TERM, INT or HUP (a launchd stop) stops the running step's process group and its watchdog
+# before the lock is released. The stopped row gets no done marker, so a later sweep runs it.
+#
 # Usage: bin/post-merge-run --tick [--dry-run] [--prs-json <file>] [--step-timeout <seconds>]
 #
 #   --tick                  Required. Run one sweep over merged PRs.
@@ -59,7 +67,8 @@
 #   logs/<pr>.row<N>.log  step output
 #   pending-dm/*.txt      failure DMs that did not send; each tick retries them
 #
-# Exit codes: 0 done or nothing to do, 1 gh or state failure, 2 usage error.
+# Exit codes: 0 done or nothing to do, 1 gh or state failure, 2 usage error,
+#             129, 130 or 143 stopped by HUP, INT or TERM.
 #
 # Portable to bash 3.2.
 
@@ -72,7 +81,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=bin/lib/claim-file.sh
 . "$ROOT/bin/lib/claim-file.sh"
 
-usage() { sed -n '/^# Usage:/,/^# Exit codes:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '/^# Usage:/,/^# Portable/p' "${BASH_SOURCE[0]}" | sed -e '/^# Portable/d' -e 's/^# \{0,1\}//'; }
 log() { printf 'post-merge-run: %s\n' "$*"; }
 
 TICK=0
@@ -134,6 +143,52 @@ take_lock() {
 if [ "$DRY_RUN" -eq 0 ]; then take_lock || exit 0; fi   # mkdir + claim_file, reaps a dead pid
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"; [ "$DRY_RUN" -eq 1 ] || rm -rf "$STATE/lock"' EXIT
 
+STEP_PID=""; STEP_WD=""; STEP_RESULT=""   # the running step (also its pgid), its watchdog, its result
+SPAWNING=0; STOP_RC=""                    # 1 from a launch until its pid is saved; a stop that landed meanwhile
+STOP_GRACE_TICKS=20                       # 0.1s each: TERM to KILL on a stop; launchd may allow as little as 5s
+stop_watchdog() {
+    local kid kids
+    [ -n "$STEP_WD" ] || return 0
+    # Stop the watchdog before its sleep: killing the sleep first lets the watchdog run on to write the marker and send TERM.
+    # Read the sleep's pid first, since it is orphaned (ppid 1) once the watchdog dies.
+    kids="$(pgrep -P "$STEP_WD" 2>/dev/null || true)"
+    kill "$STEP_WD" 2>/dev/null
+    # In the stop handler, poll instead of `wait`. A group stop also kills the watchdog, and once bash
+    # has reaped it a nested `wait` can block until the step ends, so the step would never be killed.
+    if [ "${1:-}" = stopping ]; then poll_gone "$STEP_WD"; else wait "$STEP_WD" 2>/dev/null; fi
+    for kid in $kids; do kill "$kid" 2>/dev/null; done
+    STEP_WD=""
+}
+poll_gone() {         # <pid | -pgid>: poll until it is gone or the grace runs out
+    local i=0
+    while [ "$i" -lt "$STOP_GRACE_TICKS" ] && kill -0 -- "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+}
+OWED_PR=""; OWED_FAILS=""; OWED_TAG=""    # a failure whose done marker may exist and whose DM is not out yet
+save_owed_dm() {      # keep the owed DM for the next tick; its row has a done marker and never runs again
+    [ -n "$OWED_FAILS" ] || return 0
+    local f="$STATE/pending-dm/$OWED_TAG.$NOW.txt"
+    { fail_dm_text "$OWED_PR" "$OWED_FAILS" > "$f.tmp" && mv "$f.tmp" "$f"; } || { log "PR $OWED_PR: could not save the pending DM"; return 0; }
+    OWED_FAILS=""
+}
+fail_dm_text() { printf 'post-merge-run: PR #%s has auto:mac rows that did not succeed. Run them by hand.%s\n' "$1" "$2"; }
+on_stop() {           # <exit code>; the EXIT trap then releases the lock
+    # A step or watchdog may be running with its pid not saved yet: run_step calls back once both are.
+    if [ "$SPAWNING" -eq 1 ]; then STOP_RC="$1"; return 0; fi
+    trap '' TERM INT HUP
+    save_owed_dm
+    stop_watchdog stopping
+    if [ -n "$STEP_PID" ]; then
+        # The plain pid covers a step that has not reached setpgrp yet.
+        kill -TERM -- "-$STEP_PID" 2>/dev/null || kill -TERM "$STEP_PID" 2>/dev/null
+        poll_gone "-$STEP_PID"
+        kill -KILL -- "-$STEP_PID" 2>/dev/null
+        poll_gone "-$STEP_PID"
+        log "stopped; killed the running step group $STEP_PID"
+    fi
+    exit "$1"
+}
+trap 'on_stop 129' HUP; trap 'on_stop 130' INT; trap 'on_stop 143' TERM
+
 if [ -n "$PRS_JSON" ]; then
     [ -r "$PRS_JSON" ] || { log "--prs-json not readable: $PRS_JSON"; exit 1; }
     cp "$PRS_JSON" "$TMP/prs.json"
@@ -155,9 +210,12 @@ resolve_step() {   # <name> -> path of an allowlisted, tracked, regular step fil
     git -C "$ROOT" ls-files --error-unmatch "bin/post-merge-steps/$1" >/dev/null 2>&1 || return 1
     printf '%s\n' "$p"
 }
-run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
+# Call it directly, never in $( ): a subshell drops the stop traps and the parent waits for it.
+run_step() {       # <path> <pr> <log> <row>; sets STEP_RESULT to ok | timeout | exit-<rc>
+    SPAWNING=1
     ( cd "$ROOT" && CLAUDE_HEADLESS=1 PMR_ROW="$4" exec perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' bash "$1" --pr "$2" ) </dev/null >"$3" 2>&1 &
-    local pid=$! rc wd
+    STEP_PID=$!
+    local pid="$STEP_PID" rc
     # The step is its own process group leader (pgid = pid), so the timeout signals the whole group, children included.
     # Inside the watchdog subshell, pid holds the negated pgid; `kill -TERM -N` signals group N (bash 3.2 and 5).
     # A step that traps TERM would outlive the limit, so after a 5s grace the watchdog sends KILL to the group.
@@ -166,16 +224,15 @@ run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
     local limit="$STEP_TIMEOUT"
     if [ "$STEP_TIMEOUT_SET" -eq 0 ] && [ "${1##*/}" = agent-row ]; then limit="$AGENT_ROW_STEP_TIMEOUT"; fi
     ( pid="-$pid"; sleep "$limit"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
-    wd=$!; wait "$pid"; rc=$?
-    # Stop the watchdog before its sleep: killing the sleep first lets the watchdog run on to write the marker and send TERM.
-    # Read the sleep's pid first, since it is orphaned (ppid 1) once the watchdog dies.
-    local _kid
-    local _kids; _kids="$(pgrep -P "$wd" 2>/dev/null || true)"
-    kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
-    for _kid in $_kids; do kill "$_kid" 2>/dev/null; done
-    if [ -e "$mark" ]; then rm -f "$mark"; echo timeout
-    elif [ "$rc" -eq 0 ]; then echo ok
-    else echo "exit-$rc"; fi
+    STEP_WD=$!
+    SPAWNING=0
+    [ -z "$STOP_RC" ] || on_stop "$STOP_RC"
+    wait "$pid"; rc=$?               # a trapped signal interrupts this wait at once
+    STEP_PID=""
+    stop_watchdog
+    if [ -e "$mark" ]; then rm -f "$mark"; STEP_RESULT='timeout'
+    elif [ "$rc" -eq 0 ]; then STEP_RESULT=ok
+    else STEP_RESULT="exit-$rc"; fi
 }
 hold_row() {       # <pr> <row> <merged-epoch> [<step> <reason>]: the first hold records the marker
     local f="$STATE/held/$1.row$2" body="$3"
@@ -225,27 +282,29 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
             log "PR $pr row $n (agent-row): usage zone ${PMR_USAGE_ZONE:-unset}; deferred, pending"
             hold_row "$pr" "$n" "$merged"; continue
         elif [ "$DRY_RUN" -eq 1 ]; then log "PR $pr row $n: would run $PMR_NAME"; continue
-        else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n")"
+        else run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n"; res="$STEP_RESULT"
         fi
         if [ "$res" = "exit-$PMR_NOT_READY" ]; then   # not ready yet: no done marker, no DM, rerun next tick
             log "PR $pr row $n ($PMR_NAME): not ready; pending, retried next tick"
             hold_row "$pr" "$n" "$merged" "$PMR_NAME" not-ready; continue
         fi
         log "PR $pr row $n ($PMR_NAME): $res"
-        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
         _reason="$(grep '^PMR-REASON: ' "$STATE/logs/$pr.row$n.log" 2>/dev/null | tail -n 1 | cut -c13-212 | tr -d '@')" || _reason=""
         [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res${_reason:+: $_reason} (log: $STATE/logs/$pr.row$n.log)"
+        # Owed before the marker is written: a stop between the two must not lose the DM.
+        [ "$DRY_RUN" -eq 1 ] || { OWED_PR="$pr"; OWED_TAG="$pr"; OWED_FAILS="$fails"; }
+        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
     done < "$TMP/rows.txt"
     [ -n "$fails" ] && [ "$DRY_RUN" -eq 0 ] || return 0
-    send_fail_dm "$pr" "$fails" "$pr"
+    send_owed_dm
 }
-send_fail_dm() {   # <pr> <fail-lines> <pending-dm name tag>
-    printf 'post-merge-run: PR #%s has auto:mac rows that did not succeed. Run them by hand.%s\n' "$1" "$2" > "$TMP/dm.txt"
+send_owed_dm() {
+    fail_dm_text "$OWED_PR" "$OWED_FAILS" > "$TMP/dm.txt"
     # The done markers are already written, so a failed DM is saved and retried on the next tick.
-    if ! bash "$ROOT/bin/discord-dm" - < "$TMP/dm.txt"; then
-        log "PR $1: discord-dm failed; saved for retry"
-        cp "$TMP/dm.txt" "$STATE/pending-dm/$3.$NOW.txt" || log "PR $1: could not save the pending DM"
-    fi
+    # A stop during the send also saves it: a repeated DM is better than a lost one.
+    if bash "$ROOT/bin/discord-dm" - < "$TMP/dm.txt"; then OWED_FAILS=""
+    else log "PR $OWED_PR: discord-dm failed; saved for retry"; save_owed_dm; fi
+    OWED_FAILS=""
 }
 expire_held() {    # a held row whose merge is WINDOW_DAYS old gets its done marker, then a DM
     local f b pr n merged hstep hwhy why
@@ -264,15 +323,16 @@ expire_held() {    # a held row whose merge is WINDOW_DAYS old gets its done mar
         elif [ $((NOW - merged)) -lt "$WINDOW_SECS" ]; then continue
         fi
         log "PR $pr row $n ($hstep): held-expired"
-        { printf '%s\theld-expired\n' "$hstep" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
-            || { log "PR $pr row $n: could not write the done marker; retrying next tick"; continue; }
-        rm -f "$f"
         if [ "$hwhy" = not-ready ]; then
             why="the step reported not ready (exit $PMR_NOT_READY) on every run until the $WINDOW_DAYS-day merged-PR window closed; it never finished"
         else
             why="deferred by the usage zone until the $WINDOW_DAYS-day merged-PR window closed; it never ran"
         fi
-        send_fail_dm "$pr" $'\n'"Row $n [auto:mac $hstep]: held-expired ($why)" "$pr.row$n"
+        OWED_PR="$pr"; OWED_TAG="$pr.row$n"; OWED_FAILS=$'\n'"Row $n [auto:mac $hstep]: held-expired ($why)"
+        { printf '%s\theld-expired\n' "$hstep" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
+            || { log "PR $pr row $n: could not write the done marker; retrying next tick"; OWED_FAILS=""; continue; }
+        rm -f "$f"
+        send_owed_dm
     done
 }
 retry_pending_dms() {

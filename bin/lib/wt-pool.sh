@@ -51,9 +51,9 @@ pool_next_index() {
 # 0 only for a registered worktree directly under <wt_parent>, named _pool-<digits>,
 # with branch wt-pool/<digits> checked out. Guards every destructive pool step.
 pool_is_slot() {
-    local wt_parent="$1" path="$2" cpath base branch p registered=0
-    [ -d "$path" ] || return 1
-    cpath="$(_pool_canon "$path")"
+    local wt_parent="$1" slot_path="$2" cpath base branch p registered=0
+    [ -d "$slot_path" ] || return 1
+    cpath="$(_pool_canon "$slot_path")"
     [ "$(_pool_canon "$(dirname "$cpath")")" = "$(_pool_canon "$wt_parent")" ] || return 1
     base="${cpath##*/}"
     case "$base" in _pool-*) ;; *) return 1 ;; esac

@@ -131,8 +131,9 @@ make_repo() {
                  check-registry-trigger-rows check-numbering check-e2e-hygiene \
                  check-e2e-fa-offers-owner check-e2e-mutator-isolation \
                  check-hot-files test-check-missing-style adr-check refactor-flag \
-                 check-pr-collisions check-model-pins test-check-model-pins test-text-hold-recheck \
+                 check-pr-collisions check-model-pins test-check-model-pins \
                  check-engine-freeze test-check-engine-freeze \
+                 test-check-claude-cli-printf-slots \
                  check-pipefail-grep-q test-check-pipefail-grep-q check-exit-code-handling check-adr-append-only \
                  check-pipefail-assignment-guard test-check-pipefail-assignment-guard check-git-name-only-quoting \
                  check-shell-portability test-check-shell-portability \
@@ -775,6 +776,7 @@ PASS  check-model-pins
 PASS  test-check-model-pins
 PASS  test-check-engine-freeze
 PASS  check-engine-freeze
+PASS  test-check-claude-cli-printf-slots
 PASS  test-check-pipefail-grep-q
 PASS  check-pipefail-grep-q
 PASS  test-check-pipefail-assignment-guard
@@ -788,7 +790,6 @@ PASS  test-check-design-system
 PASS  check-design-system
 PASS  test-check-design-kit
 PASS  check-design-kit
-PASS  test-text-hold-recheck
 SKIP  check-pr-manual-testing (no --body-file)
 SKIP  check-post-merge-recipe (no --body-file)
 PASS  check-numbering
@@ -884,7 +885,7 @@ absent "parallel-28: no rendezvous timeout" "$_LAST_OUT" "no overlap"
 fi
 
 # ─── Cache group ─────────────────────────────────────────────────────────────
-CACHED_STEPS="test-check-model-pins test-check-engine-freeze test-check-pipefail-grep-q test-check-pipefail-assignment-guard"
+CACHED_STEPS="test-check-model-pins test-check-engine-freeze test-check-claude-cli-printf-slots test-check-pipefail-grep-q test-check-pipefail-assignment-guard"
 # Oracle lists typed here, never derived from the runner: every input a bust
 # must reach. The runner itself joins every set (row 14 covers that).
 ORACLE_MODEL_PINS="bin/test-check-model-pins bin/check-model-pins bin/lib/current-models bin/lib/harness.sh bin/lib/usage-test-isolation.sh bin/run-meta-checks-local"
@@ -944,10 +945,10 @@ if want_group cache; then
     # variable keeps the cache on.
     cache_run "$CF" "$CT/c11"
     expect_ran "cache-11 cold run" test-check-model-pins
-    want "cache-11 cold run counts misses" "$_LAST_OUT" "CACHE hits=0 misses=4"
+    want "cache-11 cold run counts misses" "$_LAST_OUT" "CACHE hits=0 misses=5"
     cache_run "$CF" "$CT/c11"
     for st in $CACHED_STEPS; do expect_cached "cache-11 warm $st" "$st"; done
-    want "cache-11 warm run counts hits" "$_LAST_OUT" "CACHE hits=4 misses=0"
+    want "cache-11 warm run counts hits" "$_LAST_OUT" "CACHE hits=5 misses=0"
     [ "$_LAST_RC" -eq 0 ] && pass "cache-11 warm exits 0" || fail "cache-11 warm exits 0 (got $_LAST_RC)"
     cache_run "$CF" "$CT/c11" META_CHECKS_NO_CACHE=
     for st in $CACHED_STEPS; do expect_cached "cache-17 empty bypass keeps cache on $st" "$st"; done
@@ -1027,14 +1028,14 @@ if want_group cache; then
     run_check_both env -u META_CHECKS_NO_CACHE META_CHECKS_CACHE_DIR= XDG_CACHE_HOME= \
         HOME="$CT/home21" "$CF/bin/run-meta-checks-local" --self-test-hook "$CF" --base HEAD
     N21=$(count_pass "$CT/home21/.cache/ibl5-meta-checks")
-    [ "$N21" -eq 4 ] && pass "cache-21 empty dir falls back to HOME/.cache" \
+    [ "$N21" -eq 5 ] && pass "cache-21 empty dir falls back to HOME/.cache" \
                       || fail "cache-21 empty dir falls back to HOME/.cache (found $N21)"
     want "cache-21 CACHE line names the \$HOME/.cache/ibl5-meta-checks fallback" "$_LAST_OUT" \
         "dir=$CT/home21/.cache/ibl5-meta-checks"
     run_check_both env -u META_CHECKS_NO_CACHE -u META_CHECKS_CACHE_DIR -u XDG_CACHE_HOME \
         HOME="$CT/home21b" "$CF/bin/run-meta-checks-local" --self-test-hook "$CF" --base HEAD
     N21B=$(count_pass "$CT/home21b/.cache/ibl5-meta-checks")
-    [ "$N21B" -eq 4 ] && pass "cache-21 unset dir falls back to HOME/.cache" \
+    [ "$N21B" -eq 5 ] && pass "cache-21 unset dir falls back to HOME/.cache" \
                        || fail "cache-21 unset dir falls back to HOME/.cache (found $N21B)"
 
     # Row 22: a cache dir that cannot be created disables the cache, not the run.
@@ -1059,8 +1060,8 @@ if want_group cache; then
     [ "$STATUS_BEFORE" = "$STATUS_AFTER" ] && pass "cache-24 fixture status unchanged" \
         || fail "cache-24 fixture status unchanged (before='$STATUS_BEFORE' after='$STATUS_AFTER')"
     N24=$(count_pass "$CT/c24")
-    [ "$N24" -eq 4 ] && pass "cache-24 four sentinels under the cache dir" \
-                      || fail "cache-24 four sentinels under the cache dir (found $N24)"
+    [ "$N24" -eq 5 ] && pass "cache-24 five sentinels under the cache dir" \
+                      || fail "cache-24 five sentinels under the cache dir (found $N24)"
     N24R=$(find "$CF3" -path "$CF3/.git" -prune -o -name '*.pass' -print | wc -l | tr -d ' ')
     [ "$N24R" -eq 0 ] && pass "cache-24 no sentinel inside the repo" \
                        || fail "cache-24 no sentinel inside the repo (found $N24R)"

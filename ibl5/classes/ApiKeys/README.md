@@ -1,15 +1,15 @@
 ---
 description: Serves the Player Export page (Google Sheets card plus the column guide) and keeps the dormant API key generate and revoke operations.
-last_verified: 2026-10-28
+last_verified: 2026-12-28
 ---
 
 # ApiKeys
 
 Serves the Player Export page. Follows the standard Repository/Service/View pattern. Entry point: `ibl5/modules/ApiKeys/index.php`.
 
-The main page shows the Google Sheets card, then the Player Export Guide (column reference and tips). The controller delegates the card to the `GoogleSheets` module (`ibl5/classes/GoogleSheets/README.md`).
+The main page shows the active-key card (key holders only), the Google Sheets card, then the Player Export Guide (column reference and tips). The controller delegates the card to the `GoogleSheets` module (`ibl5/classes/GoogleSheets/README.md`).
 
-The API key card is hidden. Google Sheets Sync replaced it as the way GMs get a sheet. Existing keys still work for the `/api/v1` API. The `generate` and `revoke` ops and the key views stay in place so the card can come back later.
+The page no longer offers a new API key, because Google Sheets Sync replaced it as the way GMs get a sheet. A GM who holds an active key still sees the key card above the Google Sheets card and can revoke it there. Existing keys still work for the `/api/v1` API. The `generate` op and its new-key views stay in place so that card can come back later.
 
 ## Operations
 
@@ -24,7 +24,7 @@ The API key card is hidden. Google Sheets Sync replaced it as the way GMs get a 
 | `google_refresh` | POST | Runs a manual refresh for the session user |
 | `google_disconnect` | POST | Revokes the grant at Google on a best-effort basis and deletes the connection row |
 
-Results reach the view through the session flash key `_apikeys_flash`.
+Google op results reach the view through the session flash key `_apikeys_flash`.
 
 ## Optional constructor dependencies
 

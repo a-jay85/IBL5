@@ -231,6 +231,8 @@ else
     exit 1
 fi
 if [ -n "$key" ] && [ -f "$d/by-head/$key.json" ]; then cat "$d/by-head/$key.json"; exit 0; fi
+# The open-PR listing carries no --head.
+if [ "$sub" = list ] && [ -z "$key" ] && [ -f "$d/open-prs" ]; then cat "$d/open-prs"; exit 0; fi
 if [ "$sub" = list ]; then echo none; exit 0; fi
 echo '[]'
 SH
@@ -275,6 +277,9 @@ exit 0
 SH
 
 chmod +x "$STUBBIN"/*
+
+# The caller's value would override the fake HOME.
+unset AUTOMOUSE_STATE_DIR
 
 # ── Case plumbing ─────────────────────────────────────────────────────────────
 begin_case() {
@@ -410,6 +415,9 @@ run_tick() {
         WT_GC_REF_FALLBACK=0
         WT_GC_REAP_REFS=0
         WT_GC_REAP_TMP_PACK=0
+        WT_GC_REAP_TMP_COPIES=0
+        WT_GC_TMP_ROOTS="$CD/tmproot"
+        WT_GC_PLAN_NOW_LOG_DIR="$CD/plan-now"
         WT_GC_DOCKER_PRUNE=0
         WT_GC_DOCKER_CONTAINERS=0
         WT_GC_STOP_IDLE_STACKS=0
@@ -992,7 +1000,7 @@ G12_ENV=(PATH="$STUBBIN:$(harness_bare_path "$ROOT")" WT_GC_BIN_DIRS="$STUBBIN" 
     IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR"
     WT_GC_LOCK_DIR="$CD/state" WT_GC_IOREG="$STUBBIN/ioreg"
     WT_GC_CLEANUP="$STUBBIN/cleanup-stub" WT_GC_WT_STATUS="$STUBBIN/wt-status-stub"
-    WT_GC_REPO_ROOT="$G10_MAIN")
+    WT_GC_REPO_ROOT="$G10_MAIN" WT_GC_TMP_ROOTS="$CD/tmproot")
 docker_guard "${G12_ENV[@]}"
 env -i "${G12_ENV[@]}" bash -euo pipefail "$TICK" --dry-run --force > "$CD/out" 2>&1
 RC=$?
@@ -1312,12 +1320,64 @@ if should_run E4-launchd-kept; then
 fx E4-launchd-kept
 mk_wt e-old e-old age_days=10; row EMPTY e-old
 printf '123\t0\tcom.ibl5.postplan-now-e-old-1-2\n' > "$CD/labels1"
-printf -- '-\t0\tcom.ibl5.pr-cycle-1-2\n' > "$CD/labels2"
 rt "${E_ON[@]}" STUB_LAUNCHCTL_LIST="$CD/labels1" -- --force
 log_has 'live-work e-old: launchd label' || note_err "slug label not seen"
-rt "${E_ON[@]}" STUB_LAUNCHCTL_LIST="$CD/labels2" -- --force
-log_has 'unattributable live job com.ibl5.pr-cycle-1-2' || note_err "slug-less label not deferring"
 [ -d "$(wt_dir e-old)" ] || note_err "removed"
+finish_case
+fi
+
+# E4b — a live pr-cycle keeps a worktree only when an open PR owns it.
+if should_run E4b-pr-cycle-attributed; then
+fx E4b-pr-cycle-attributed
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+printf -- '-\t0\tcom.ibl5.pr-cycle-1-2\n' > "$CD/labels"
+L=(STUB_LAUNCHCTL_LIST="$CD/labels")
+rt "${E_ON[@]}" "${L[@]}" STUB_GH_FAIL=1 -- --force
+log_has 'live-work probe error e-old: open PRs unknown while com.ibl5.pr-cycle-1-2 runs' || note_err "gh failure not kept"
+rt "${E_ON[@]}" "${L[@]}" WT_GC_GH= -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "missing gh not kept"
+: > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "blank gh answer not kept"
+{ echo ok; for ((i = 0; i < 1000; i++)); do printf 'b%d\ns%d\n' "$i" "$i"; done; } > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "full page not kept"
+printf 'ok\ne-old\n123\n' > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: open PR while com.ibl5.pr-cycle-1-2 runs' || note_err "open PR branch not kept"
+printf 'ok\nother\n%s\n' "$(git -C "$(wt_dir e-old)" rev-parse HEAD)" > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: open PR while' || note_err "open PR head commit not kept"
+[ -d "$(wt_dir e-old)" ] || note_err "removed too early"
+printf 'ok\ne-old-2\n123\n' > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+chk_rc E4b 0
+log_has 'empty reaped e-old' || note_err "unrelated worktree still deferred"
+[ -d "$(wt_dir e-old)" ] && note_err "still present"
+finish_case
+fi
+
+# E4c — a live plan-now keeps a worktree only when its prompt names it.
+if should_run E4c-plan-now-attributed; then
+fx E4c-plan-now-attributed
+mk_wt e-old br/e2 age_days=10; row EMPTY e-old
+mkdir -p "$CD/plan-now"
+printf '9\t0\tcom.ibl5.plan-now-20261228-1-2\n' > "$CD/labels"
+P="$CD/plan-now/plan-now-20261228-1-2.prompt"
+L=(STUB_LAUNCHCTL_LIST="$CD/labels")
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: prompt of com.ibl5.plan-now-20261228-1-2 unreadable' || note_err "missing prompt not kept"
+printf 'stack on `e-old`\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: named in the prompt of com.ibl5.plan-now-20261228-1-2' || note_err "slug in prompt not kept"
+printf 'base: br/e2\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: named in the prompt' || note_err "branch in prompt not kept"
+[ -d "$(wt_dir e-old)" ] || note_err "removed too early"
+printf 'something else\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+chk_rc E4c 0
+[ -d "$(wt_dir e-old)" ] && note_err "unrelated worktree still deferred"
 finish_case
 fi
 
@@ -1782,7 +1842,7 @@ FILES="$(git -C "$ENV_MAIN" ls-tree -r --name-only "$SNAP" 2>/dev/null)"
 grep -qxF 'notes/a.md' <<< "$FILES" || note_err "notes/a.md not in the snapshot"
 grep -qxF 'b.txt' <<< "$FILES" || note_err "b.txt not in the snapshot"
 tips_has "$SNAP refs/heads/br/ub-old" || note_err "tips lacks the snapshot"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes --changes-saved"
 [ -d "$(wt_dir ub-old)" ] && note_err "worktree still present"
 log_has 'reap done steps_failed=0' || note_err "a step failed"
 finish_case
@@ -1910,7 +1970,7 @@ rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 chk_rc D2 0
 log_has 'dirty reaped d2 paths=1' || note_err "not reaped"
 [ -d "$(wt_dir d2)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
 has_branch d2 && note_err "branch still present"
 tips_has "$SHA refs/heads/d2" || note_err "tips lacks sha"
 finish_case
@@ -2330,6 +2390,7 @@ c_wt cl2 untracked-diff
 epoch_ago 10 > "$CD/gh/9.json"
 rt "${CL_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 log_has 'closed reaped cl2' || note_err "not reaped"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir cl2)")" ] || note_err "wt-remove argv"
 git -C "$ENV_MAIN" cat-file -e refs/wt-gc-archive/1700000000/wt/cl2:new.txt 2>/dev/null || note_err "untracked file missing from archive"
 finish_case
 fi
@@ -2956,6 +3017,205 @@ chk_rc T4 0
 [ -f "$PACK/tmp_pack_old" ] && note_err "T4 leftover pack kept"
 [ -f "$PACK/pack-abc.pack" ] || note_err "T4 pack-* sibling deleted"
 [ -f "$PACK/tmp_pack_new" ] || note_err "T4 fresh pack deleted"
+finish_case
+fi
+
+# ── Idle repo copies in the temp dirs ─────────────────────────────────────────
+# ctime cannot be backdated, so WT_GC_TMP_NOW moves "now" three days ahead.
+if should_run TC1-tmp-copies; then
+fx TC1-tmp-copies
+R="$CD/tmproot"
+TCG=(-c user.name=t -c user.email=t@t)
+mkdir -p "$ENV_MAIN/ibl5" "$ENV_MAIN/parity"; : > "$ENV_MAIN/ibl5/x"; : > "$ENV_MAIN/parity/x"
+git -C "$ENV_MAIN" add ibl5/x parity/x
+git -C "$ENV_MAIN" "${TCG[@]}" commit -q -m dirs -- ibl5/x parity/x || note_err "fixture commit failed"
+mkdir -p "$R/bare/ibl5/classes" "$R/notes/repo/ibl5/classes" "$R/jsb/parity/recordings" "$R/plain/src" \
+    "$R/ibl5/classes" "$R/held/ibl5/classes" "$CD/outside/ibl5/classes" "$R/named/ibl5/classes" \
+    "$R/mixed/ibl5/classes" "$R/barerepo/ibl5/classes"
+printf 'findings\n' > "$R/mixed/corpus.txt"
+: > "$R/named/run.sh"
+printf 'keep me\n' > "$R/notes/report.md"
+ln -s "$CD/outside" "$R/link"
+git -C "$ENV_MAIN" worktree add -q --detach "$R/reg" 2>/dev/null || note_err "worktree setup failed"
+mkdir -p "$R/reg/ibl5/classes"
+for c in known own; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
+git -C "$R/own" "${TCG[@]}" commit -q --allow-empty -m mine
+mkdir -p "$R/known/ibl5/vendor"; printf 'pkg\n' > "$R/known/ibl5/vendor/pkg.php"
+ln -s "$ENV_MAIN" "$R/known/ibl5/node_modules"
+printf 'vendor/\nnode_modules\n' > "$R/known/.git/info/exclude"
+# The commit sits only on the detached HEAD of a worktree linked to the clone.
+git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/classes"
+git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null
+git -C "$R/linkedwt" "${TCG[@]}" commit -q --allow-empty -m mine
+mkdir -p "$R/linkedwt/ibl5/classes"
+# One folder per way a delete could lose work. Each must stay.
+mkdir -p "$R/draft/ibl5/classes" "$R/capture/parity/recordings" "$R/outer/ibl5/classes" \
+    "$R/outer/jsb-native/parity/recordings" "$R/outer-x/ibl5/classes" "$CD/busy"
+printf 'new\n' > "$R/draft/ibl5/classes/New.php"
+printf '{}\n' > "$R/capture/parity/recordings/new.json"
+printf 'findings\n' > "$R/outer/report.md"; printf 'findings\n' > "$R/outer-x/report.md"
+for c in edited reset hub ignored staged moved dropped; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
+printf 'edit\n' > "$R/edited/ibl5/x"
+git -C "$R/reset" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/reset" reset -q --hard HEAD~1
+# An ignore rule hides the note, and only the index holds the staged edit.
+printf '*\n' > "$R/ignored/.git/info/exclude"; printf 'note\n' > "$R/ignored/ibl5/note.txt"
+printf 'staged\n' > "$R/staged/ibl5/x"; git -C "$R/staged" add ibl5/x; : > "$R/staged/ibl5/x"
+printf 'dropped\n' > "$R/dropped/ibl5/x"; git -C "$R/dropped" add ibl5/x; git -C "$R/dropped" reset -q --hard
+git -C "$R/moved" mv ibl5/x ibl5/y
+# The main checkout holds this commit, but no ref there reaches it.
+GONE="$(git -C "$ENV_MAIN" "${TCG[@]}" commit-tree -p HEAD -m gone 'HEAD^{tree}')"
+git clone -q "$ENV_MAIN" "$R/unref" 2>/dev/null; mkdir -p "$R/unref/ibl5/classes"
+git -C "$R/unref" branch wip "$GONE" || note_err "unref setup failed"
+git -C "$R/hub" worktree add -q --detach "$CD/busy/wt" 2>/dev/null
+# cp -R also copies the worktree list, but that worktree uses the original.
+git clone -q "$ENV_MAIN" "$CD/orig" 2>/dev/null; mkdir -p "$CD/orig/ibl5/classes"
+git -C "$CD/orig" worktree add -q --detach "$CD/busy/origwt" 2>/dev/null
+cp -R "$CD/orig" "$R/cprepo"
+# Same list, but the worktree cannot be tied to a repo that still exists.
+git clone -q "$ENV_MAIN" "$CD/gone" 2>/dev/null; mkdir -p "$CD/gone/ibl5/classes"
+git -C "$CD/gone" worktree add -q --detach "$CD/busy/gonewt" 2>/dev/null
+mv "$CD/gone" "$R/moverepo"
+# A commit that the detached worktree left is only in its HEAD reflog.
+git -C "$CD/orig" worktree add -q --detach "$R/leftwt" 2>/dev/null; mkdir -p "$R/leftwt/ibl5/classes"
+git -C "$R/leftwt" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/leftwt" checkout -q --detach HEAD~1
+git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
+# Another repo borrows the objects of this clone.
+git clone -q "$ENV_MAIN" "$R/lender" 2>/dev/null; mkdir -p "$R/lender/ibl5/classes"
+git clone -q --shared "$R/lender" "$R/borrow" 2>/dev/null || note_err "borrow setup failed"
+git clone -q "$ENV_MAIN" "$R/lendpkg" 2>/dev/null; mkdir -p "$R/lendpkg/ibl5/classes" "$R/app/vendor/acme"
+git clone -q --shared "$R/lendpkg" "$R/app/vendor/acme/pkg" 2>/dev/null || note_err "package setup failed"
+# A find that reports an error for the borrower search only, after its real output.
+mkdir -p "$CD/findwrap"; FIND_BIN="$(command -v find)"
+{
+    printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$FIND_BIN"
+    printf 'case "$*" in *info/alternates*) ;; *) exit "$rc" ;; esac\n'
+    printf '[ -z "$STUB_FIND_HOOK" ] || { sh "$STUB_FIND_HOOK"; exit "$rc"; }\n'
+    printf '[ -z "$STUB_FIND_MSG" ] || printf "%%s\\n" "$STUB_FIND_MSG" >&2\nexit "${STUB_FIND_RC:-1}"\n'
+} > "$CD/findwrap/find"; chmod +x "$CD/findwrap/find"
+# macOS empties old .git folders in /tmp and leaves the folders.
+mkdir -p "$R/hollow/ibl5/classes" "$R/hollow/.git/objects/pack" "$R/hollow/.git/refs/heads"
+# git status would run this filter. The main checkout has the "same" filter, so that one is fine.
+git clone -q "$ENV_MAIN" "$R/filter" 2>/dev/null; mkdir -p "$R/filter/ibl5/classes"
+git -C "$R/filter" config filter.x.clean "touch '$CD/filter-ran'; cat"
+printf 'ibl5/x filter=x\n' > "$R/filter/.git/info/attributes"; touch -t 202001010000 "$R/filter/ibl5/x"
+for c in "$ENV_MAIN" "$R/known"; do git -C "$c" config filter.same.clean cat; done
+# Only an archive ref, which expires, holds this file's content.
+mkdir -p "$R/archived/ibl5/classes"; printf 'archived\n' > "$R/archived/ibl5/classes/A.php"
+git -C "$ENV_MAIN" update-ref refs/wt-gc-archive/1/a \
+    "$(git -C "$ENV_MAIN" hash-object -w "$R/archived/ibl5/classes/A.php")" || note_err "archive setup failed"
+printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
+# lsof escapes a byte that its locale cannot print, so this open file never
+# matches the folder's real name.
+UNI="$R/$(printf 'caf\303\251')"; mkdir -p "$UNI/ibl5/classes" "$R/back\\slash/ibl5/classes"
+{ printf 'p1\nn%s\n' "$R/held/x"; printf 'n%s/ibl5/classes\n' "$R/caf\\xc3\\xa9"; } > "$CD/lsof-held"
+tail -f "$R/named/run.sh" > /dev/null 2>&1 & SLEEPER_PID=$!
+TC=(WT_GC_REAP_TMP_COPIES=1 WT_GC_TMP_NOW="$(( $(date +%s) + 3 * 86400 ))")
+ALL_TC="$(cd "$R" && find . | sort)"
+same() { [ "$(cd "$R" && find . | sort)" = "$ALL_TC" ]; }
+rt WT_GC_REAP_TMP_COPIES=1 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies keep $R/bare: recent" || note_err "fresh copy not kept"
+same || note_err "fresh run deleted something"
+rt "${TC[@]}" STUB_LSOF_ERR=1 -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "lsof failure not kept"
+rt "${TC[@]}" WT_GC_LSOF= -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "missing lsof not kept"
+rt "${TC[@]}" STUB_LSOF_RC=137 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "killed lsof not kept"
+same || note_err "a failed probe deleted something"
+rt "${TC[@]}" WT_GC_TMP_DAYS=0 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+chk_rc "TMP_DAYS=0" 1
+rt "${TC[@]}" WT_GC_TMP_DAYS= STUB_LSOF_OUT="$CD/lsof-none" -- --force
+chk_rc "TMP_DAYS empty" 1
+same || note_err "a bad age deleted something"
+rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
+log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "no DRY-RUN rm line"
+same || note_err "dry run deleted something"
+# A borrower search that could not finish keeps every copy.
+for msg in "find: $R/shut: Permission denied" "find: $R/shut: Input/output error" ""; do
+    rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_LSOF_OUT="$CD/lsof-none" -- --force
+    log_has "tmp-copies keep $R/bare: probe error" || note_err "failed borrower search not kept: $msg"
+    log_has "tmp-copies: borrower search failed: ${msg:-find exited 1}" || note_err "search error not named: $msg"
+    same || note_err "a failed borrower search deleted something: $msg"
+done
+# macOS protects some Apple folders from every search, and a folder can be deleted
+# during the search. Those errors alone are no failure, but a killed find is one.
+for msg in "find: $R/apple: Operation not permitted" "find: $R/brief: No such file or directory"; do
+    rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
+    log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "a harmless search error blocked every delete: $msg"
+done
+rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_FIND_RC=137 \
+    STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies: borrower search failed: find exited 137" || note_err "killed search not named"
+same || note_err "a killed borrower search deleted something"
+# Someone comes back to copy "a" while the search for its borrowers runs. The cutoff
+# is 2 seconds from now: after the setup, before the new file.
+mkdir -p "$CD"/race-{write,open}/{a,idle}/ibl5/classes
+cp "$CD/lsof-none" "$CD/lsof-race"
+printf 'sleep 4\nprintf new > "%s"\n' "$CD/race-write/a/ibl5/classes/New.php" > "$CD/hook-write"
+printf 'printf "n%%s\\n" "%s" >> "%s"\n' "$CD/race-open/a/x" "$CD/lsof-race" > "$CD/hook-open"
+for c in write open; do
+    rt "${TC[@]}" WT_GC_TMP_NOW="$(( $(date +%s) + 2 * 86400 + 2 ))" WT_GC_TMP_ROOTS="$CD/race-$c" \
+        PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_HOOK="$CD/hook-$c" STUB_LSOF_OUT="$CD/lsof-race" -- --force
+    [ -d "$CD/race-$c/a/ibl5/classes" ] || note_err "a copy was deleted after a late $c"
+    [ ! -e "$CD/race-$c/idle/ibl5" ] || note_err "the idle copy beside a late $c was not deleted"
+    case "$c" in write) why="changed" ;; *) why="in use" ;; esac
+    log_has "tmp-copies keep $CD/race-$c/a: $why since the checks began" || note_err "late $c not named"
+done
+rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+chk_rc TC1 0
+for c in bare notes/repo jsb known cprepo hollow; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
+for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
+    mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
+    draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
+    ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5 \
+    lender/ibl5 lendpkg/ibl5 archived/ibl5 filter/ibl5; do
+    [ -e "$R/$c" ] || note_err "$c deleted"
+done
+[ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
+log_has "tmp-copies keep $R/held: in use" || note_err "open file not named"
+log_has "tmp-copies keep $R/named: in use" || note_err "process argument not named"
+[ -e "$UNI/ibl5" ] || note_err "a copy in use under a non-ASCII name was deleted"
+[ -e "$R/back\\slash/ibl5" ] || note_err "a copy under a name with a backslash was deleted"
+log_has "tmp-copies keep $UNI: lsof may print its name escaped" || note_err "non-ASCII name not named"
+log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered worktree not named"
+log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
+log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"
+log_has "tmp-copies keep $R/hub: linked worktree $CD/busy/wt needs it" || note_err "outside worktree not named"
+for c in draft capture edited ignored archived; do
+    log_has "tmp-copies keep $R/$c: 1 file version\\(s\\) not in git" || note_err "$c unsaved file not named"
+done
+log_has "tmp-copies keep $R/linked: linked worktree $R/linkedwt needs it" || note_err "linked worktree not named"
+for c in staged moved; do
+    log_has "tmp-copies keep $R/$c: uncommitted changes" || note_err "$c change not named"
+done
+log_has "tmp-copies keep $R/dropped: stores objects found nowhere else" || note_err "dropped edit not named"
+log_has "tmp-copies keep $R/moverepo: linked worktree $CD/busy/gonewt needs it" || note_err "moved repo not named"
+for c in linkedwt barerepo reset unref leftwt; do
+    log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
+done
+log_has "tmp-copies keep $R/lender: $R/borrow/.git borrows its objects" || note_err "borrower not named"
+log_has "tmp-copies keep $R/lendpkg: $R/app/vendor/acme/pkg/.git borrows its objects" || note_err "borrower in vendor not named"
+log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
+log_has "tmp-copies keep $R/filter: its git config names a filter command" || note_err "filter not named"
+[ ! -e "$CD/filter-ran" ] || note_err "a filter command from a temp copy ran"
+log_has 'tmp-copies done deleted=6' || note_err "count is not 6"
+# A failing sort must read as "cannot tell", never as "no own commits".
+mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\n[ "${LC_ALL:-}" = C ] && exec /usr/bin/sort "$@"\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
+rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+log_has "tmp-copies keep $R/own: probe error" || note_err "failing sort not kept"
+[ -d "$R/own/ibl5" ] || note_err "a failing sort deleted own commits"
+kill "$SLEEPER_PID" 2>/dev/null; SLEEPER_PID=""
+mkdir -p "$R/stuck/ibl5/classes" "$R/stuck/ibl5/ro"; : > "$R/stuck/ibl5/ro/f"; chmod 555 "$R/stuck/ibl5/ro"
+if [ "$(id -u)" != 0 ]; then
+    rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+    chk_rc "failed delete" 1
+    [ -e "$R/stuck/ibl5/ro/f" ] || note_err "the read-only folder did not stop the delete"
+    # The next run must find the leftover again.
+    rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+    chk_rc "failed delete, next run" 1
+    log_has "tmp-copies delete failed $R/stuck" || note_err "leftover not found by the next run"
+fi
+chmod 755 "$R/stuck/ibl5/ro"
 finish_case
 fi
 
@@ -3652,6 +3912,25 @@ rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
 finish_case
 fi
 
+if should_run PRA5b-postplan-lock-suppresses; then
+# A --foreground run has no launchd label, only the worktree lock.
+fx PRA5b-postplan-lock-suppresses
+pra_setup pra-wt pra-br
+pra_lock="$(git -C "$PRA_WT" rev-parse --absolute-git-dir)/post-plan-now.lock"
+mkdir -p "$pra_lock"
+printf '%s\n' "$$" > "$pra_lock/pid"
+: > "$CD/lctl"
+rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
+log_has "PR-ALERT live-run pra-br \(post-plan-now.lock \(pid $$\)\)" || note_err "leg 1: no lock live-run line"
+[ "$(dm_calls)" = 0 ] || note_err "leg 1: a locked worktree still sent a DM"
+sleep 0 & pra_dead=$!
+wait "$pra_dead"
+printf '%s\n' "$pra_dead" > "$pra_lock/pid"
+rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
+[ "$(dm_calls)" = 1 ] || note_err "leg 2: a stale lock suppressed the alert (dm_calls=$(dm_calls))"
+finish_case
+fi
+
 if should_run PRA6-fleet-live-suppresses; then
 fx PRA6-fleet-live-suppresses
 pra_setup pra-wt pra-br
@@ -3979,6 +4258,35 @@ log_has 'DRY-RUN would: .*/bin/wt-down --stop s20' || note_err "no dry-run would
 finish_case
 fi
 
+# wt-down exit 3 means it refused a stack it cannot show is ours (backlog#2718).
+# The tick reports the stack as kept and does not count the step as failed.
+if should_run ST21-refused-stack-kept; then
+fx ST21-refused-stack-kept
+mk_wt s21 s21-br; dk_stack s21 s21 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=3 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s21" ] || note_err "wt-down argv != '--stop s21'"
+log_has 'stack kept s21: ' || note_err "no 'stack kept s21: ' line"
+! log_has 'stack stop failed s21' || note_err "refusal logged as a failed stop"
+! log_has 'stack stopped s21' || note_err "refused stack logged as stopped"
+chk_rc "refused stack" 0
+st_nodestruct
+finish_case
+fi
+
+# Any other non-zero wt-down exit is still a failed stop and fails the step.
+if should_run ST22-failed-stop-reported; then
+fx ST22-failed-stop-reported
+mk_wt s22 s22-br; dk_stack s22 s22 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=1 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s22" ] || note_err "wt-down argv != '--stop s22'"
+log_has 'stack stop failed s22' || note_err "no 'stack stop failed s22' line"
+! log_has 'stack kept s22: ' || note_err "failure logged as a kept stack"
+! log_has 'stack stopped s22' || note_err "failed stop logged as stopped"
+chk_rc "failed stop" 1
+st_nodestruct
+finish_case
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 # LD — low-disk bypass of the idle gate (previews kept)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4154,14 +4462,14 @@ real_wt_remove() {
     cp "$(dirname "$TICK")"/lib/*.sh "$ENV_MAIN/bin/lib/"
     printf '.wt-slug\n' >> "$ENV_MAIN/.git/info/exclude"
 }
-# bn_check <victim> — the victim directory is gone, the bystander is intact,
+# bn_check <victim> [extra wt-down flags] — the victim directory is gone, the bystander is intact,
 # and wt-down was aimed at the victim directory only.
 bn_check() {
     [ -d "$(wt_dir "$1")" ] && note_err "target $1 still present"
     [ -f "$(wt_dir bystander)/README.md" ] || note_err "bystander removed"
     [ "$(git -C "$(wt_dir bystander)" symbolic-ref --short HEAD 2>/dev/null)" = "$1" ] \
         || note_err "bystander lost its branch"
-    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes" ] \
+    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes${2:+ $2}" ] \
         || note_err "wt-down argv: $(cat "$CD/wt-down-argv" 2>/dev/null)"
 }
 # bn_bystander <branch> — a worktree holding <branch>, plus a .wt-slug each.
@@ -4195,7 +4503,7 @@ bn_bystander ub-old
 rt "${UB_ON[@]}" -- --force
 chk_rc BN2 0
 log_has 'unborn reaped ub-old' || note_err "no reaped line"
-bn_check ub-old
+bn_check ub-old --force
 finish_case
 fi
 

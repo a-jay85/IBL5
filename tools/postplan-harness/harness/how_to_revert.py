@@ -13,6 +13,7 @@ from collections.abc import Iterable
 
 from harness import merge_danger
 from harness.gate_backtest import changes_from_unified_diff
+from harness.plain_brackets import plain_brackets
 
 FIELD_PREFIX = "**How to revert:**"
 _LINE_RE = re.compile(r"^\*\*How to revert:\*\*")
@@ -63,7 +64,8 @@ def default_from_diff(diff_text: str) -> str:
 
 
 def _clean(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip()[:MAX_TEXT]
+    # the cut comes first: it can drop the backtick that closes a code span
+    return plain_brackets(re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip()[:MAX_TEXT])
 
 
 def resolve_how_to_revert(llm_text: str | None, mechanical: str) -> str:
@@ -86,6 +88,8 @@ def inject_how_to_revert(body: str | None, text: str) -> str:
     kept = [ln for ln in (body or "").split("\n") if not _LINE_RE.match(ln)]
     for i, ln in enumerate(kept):
         if ln.startswith(merge_danger.FIELD_PREFIX):
+            # one paragraph with the line above, whose stray backtick can pair with one here
+            rendered = plain_brackets(f"{ln}\n{rendered}").rpartition("\n")[2]
             return "\n".join(kept[: i + 1] + [rendered] + kept[i + 1:])
     base = "\n".join(kept).rstrip("\n")
     return f"{base}\n\n{rendered}" if base else rendered

@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 from .state import HarnessError
-from . import snapshot_regen
+from . import public_cut, snapshot_regen
+from .secret_scan import SCAN_CONFIG_FILES
 
 RUNG_REGEN = "regen"          # Phase 3
 RUNG_OPUS = "opus-retry"      # Phase 4
@@ -65,6 +66,7 @@ class LadderOutcome:
     resolved_files: tuple[str, ...]
     proof_out: str                    # full proof stdout of the final state
     trail: tuple[str, ...]            # one "<rung>: <reason>" per rung tried
+    refusal: Optional[HarnessError] = None  # a rung's model call was refused
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,10 @@ def amend_merge(ctx: LadderContext, touched) -> str:
     rc, _ = ctx.run_out("diff", "--cached", "--quiet")
     if rc == 0:
         return "rung made no change"
+    # The amended commit keeps a person's subject, so the push scan would trust the edit.
+    rc, _ = ctx.run_out("diff", "--cached", "--quiet", "--", *SCAN_CONFIG_FILES)
+    if rc != 0:
+        return "rung changed the secret-scan config"
     env = {**os.environ, "GIT_EDITOR": "true"}
     proc = subprocess.run(
         ["git", "-C", ctx.worktree, "-c", "core.editor=true",
@@ -148,7 +154,7 @@ def amend_merge(ctx: LadderContext, touched) -> str:
         capture_output=True, text=True, errors="replace", env=env,
     )
     if proc.returncode != 0:
-        return f"amend failed: {(proc.stderr or proc.stdout).strip()[:400]}"
+        return f"amend failed: {public_cut.cut((proc.stderr or proc.stdout).strip(), 400)}"
     return ""
 
 
@@ -176,10 +182,10 @@ def post_rung_guard(ctx: LadderContext, touched) -> GuardVerdict:
     sweep_rc, sweep_out = conflict_marker_sweep(ctx.run_out, checked)
     if sweep_rc == 0:
         return GuardVerdict(False, False,
-                            f"conflict markers survive: {sweep_out.strip()[:200]}", "")
+                            f"conflict markers survive: {public_cut.cut(sweep_out.strip(), 200)}", "")
     if sweep_rc != 1:
         return GuardVerdict(False, False,
-                            f"marker sweep failed rc={sweep_rc}: {sweep_out.strip()[:200]}", "")
+                            f"marker sweep failed rc={sweep_rc}: {public_cut.cut(sweep_out.strip(), 200)}", "")
     # A both-modified glob-matched copy-only path (a VR PNG) is binary, so the UTF-8 guard
     # skips it, but only while its bytes are still master's. A PNG that never conflicted,
     # conflicted as modify/delete, or holds any other bytes gets no exemption, so a rung
@@ -206,6 +212,7 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
     current_proof = proof_out
     carried: list[str] = []
     trail: list[str] = []
+    refusal = None
 
     for name, fn in rungs:
         rung_ctx = dataclasses.replace(ctx, trail=tuple(trail))
@@ -213,9 +220,10 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
         try:
             attempt = fn(rung_ctx, current_proof)
         except HarnessError as exc:
-            if exc.kind == "llm-usage-limit":
-                trail.append(f"{name}: llm-usage-limit: {exc.detail}")
+            if exc.kind in ("llm-usage-limit", "llm-refusal"):
+                trail.append(f"{name}: {exc.kind}: {exc.detail}")
                 _reset(ctx, base_sha, untracked_before)
+                refusal = exc if exc.kind == "llm-refusal" else None
                 break
             trail.append(f"{name}: {exc.kind}: {exc.detail}")
             _reset(ctx, base_sha, untracked_before)
@@ -269,7 +277,7 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
             undo()
         _reset(ctx, base_sha, untracked_before)
 
-    return LadderOutcome("", (), current_proof, tuple(trail))
+    return LadderOutcome("", (), current_proof, tuple(trail), refusal)
 
 
 LADDER_TRAIL_CAP = 800
@@ -285,7 +293,9 @@ def _trail_text(trail) -> str:
     entries = tuple(trail)
     joined = "; ".join(entries)
     if len(joined) <= LADDER_TRAIL_CAP or len(entries) < 2:
-        return joined[:LADDER_TRAIL_CAP]
+        return public_cut.cut(joined, LADDER_TRAIL_CAP)
+    # Entries carry exception text: mask each whole before any of them is cut.
+    entries = tuple(public_cut.mask(e) for e in entries)
     last = entries[-1][:LADDER_TRAIL_CAP // 2]
     head_room = LADDER_TRAIL_CAP - len(LADDER_TRAIL_ELISION) - len(last)
     head = "; ".join(entries[:-1])[:head_room]
@@ -295,7 +305,7 @@ def _trail_text(trail) -> str:
 def ladder_failure_reason(first_proof: str, trail) -> str:
     """Same `tree proof failed: ` prefix and 400-char cut as `_prove_tree_equivalent`,
     so rebase_cause.py classifies the block unchanged. The trail keeps its last entry."""
-    return (f"tree proof failed: {first_proof.strip()[:400]}"
+    return (f"tree proof failed: {public_cut.cut(first_proof.strip(), 400)}"
             f" | ladder: {_trail_text(trail)}")
 
 
@@ -395,7 +405,7 @@ def regenerate(run, run_out, *, worktree: str, master_sha: str,
         proc = subprocess.run(list(command), cwd=worktree, capture_output=True,
                               text=True, errors="replace", timeout=timeout)
         if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout).strip()[-300:]
+            tail = public_cut.cut((proc.stderr or proc.stdout).strip(), 300, tail=True)
             raise RuntimeError(f"regen {command[0]} exit {proc.returncode}: {tail}")
     return tuple(notes)
 
@@ -555,7 +565,7 @@ def make_opus_rung() -> Rung:
             if not ok:
                 text = _read_citations(ctx.key)
                 raise RuntimeError(f"opus-retry {path}: {reason}"
-                                   + (f"; citations: {text[:600]}" if text else ""))
+                                   + (f"; citations: {public_cut.cut(text, 600)}" if text else ""))
         return RungAttempt(True, tuple(eligible), "; ".join(notes))
     return (RUNG_OPUS, fn)
 
@@ -656,7 +666,7 @@ def make_session_rung(branch: str) -> Rung:
         last_line = next(
             (l.strip() for l in reversed((reply or "").splitlines()) if l.strip()), "")
         if last_line != "RESOLVED":
-            raise RuntimeError(f"session did not end with RESOLVED: {(reply or '')[-300:]}")
+            raise RuntimeError(f"session did not end with RESOLVED: {public_cut.cut((reply or ''), 300, tail=True)}")
         touched = sorted({p for p in ctx.run("diff", "-z", "--name-only", "HEAD").split("\0") if p}
                          | (_untracked(ctx) - untracked_before))
         if not touched:

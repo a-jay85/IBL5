@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-25
+last_verified: 2026-12-29
 ---
 
 # /pr-burndown
@@ -285,21 +285,20 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
 
 Do not arm a PR this run did not fix.
 
-Some open PRs are unarmed on purpose, because the owner or a plan holds them. Every other
+Some open PRs are unarmed on purpose, because the owner or a review holds them. Every other
 open unarmed PR gets one hold or close card with three choices: arm it, keep it held, or
-close it. Say on the card why the PR looks unarmed (the PR body, the plan's
-`auto_merge: false`, or a comment). Run the merge line below only on the owner's "arm it" answer.
+close it. Say on the card why the PR looks unarmed (the PR body or a comment). Run the merge line below only on the owner's "arm it" answer.
 
 ```bash
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
 
-A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
+An `open box in or around Manual Testing` reason can show on a PR whose rows are all ticked.
 `pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` reads GitHub's rendered HTML of
 the body through `tools/postplan-harness/harness/manual_html.py`. The section runs from a
 Manual Testing `<h2>` to the next top-level `<h1>` or `<h2>`. It holds on any open box, and
-on a section with neither a ticked bold-led row nor the `No manual testing needed` line. Read the section before the card
-says a row is open.
+on a section with neither a ticked bold-led row nor the `No manual testing needed` line. An open box elsewhere in the body, such
+as one above the section, can hold too. Read the whole body before the card says a row is open.
 
 Tell the owner the count in each pile and name the PRs that need a card.
 
@@ -420,7 +419,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
   - For a hover, put the mouse on the element before the shot.
   - For anything that moves, such as loading, an animation or a popup, make a side-by-side video. Use the same slow network for both sides. Playwright's own recording skips the blank start, so save the `Page.startScreencast` frames with their times and join them with `ffmpeg`.
   - Look at each file before you write its caption. When the numbers you measure disagree with the PR body, put the measured ones on the card.
-- Write no hold codes such as "(7)". The script refuses them and strips any SHA.
+- Write no hold codes such as "(8)". The script refuses them and strips any SHA.
 
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
 
@@ -485,8 +484,8 @@ only when `bin/pr-next-step` prints `fire` (§ When a round ends).
 
 #### Hold and ask-first rules
 
-A READY verdict can arm the PR, even with `auto_merge: false` in its plan or a one-way door. So run
-`bin/pr-next-step` before you launch a fix job too. It reads the plan, the `Merge danger:` line,
+A READY verdict can arm the PR, even through a one-way door. So run
+`bin/pr-next-step` before you launch a fix job too. It reads the `Merge danger:` line,
 auto-merge and `human-signoff` itself. Two facts need your judgment, and you read each one yourself
 even when a waiter's DM says it could not:
 
@@ -694,7 +693,9 @@ When the decision needs eyes:
 Sub-agents cannot push. Run each fix job, and each owner pick that changes code, as a
 headless session. You write only the chores. `bin/pr-fix-job-prompt` adds every fixed
 rule (the live-run check, the rebase, the same-cause search, the checks, the result grammar) from
-`.claude/skills/pr-burndown/fix-job-template.txt`.
+`.claude/skills/pr-burndown/fix-job-template.txt`. When `/pr-review` tagged one bug
+class 3 or more times on a PR with tagged findings in 3 or more rounds, it also adds a stop rule:
+the job fails that list-built check closed or writes its limit down, and adds no more patterns.
 
 Write the chores to `$D/jobs/pN.chores.txt` with the Write tool, with `$D` and `pN` as
 literal values. Name each finding, CI failure and snapshot to regenerate. Give each
@@ -774,8 +775,8 @@ The job logs to `pN.log` and writes its exit code to `pN.rc`. The waiter prints 
 log path. When the job ends with a result that starts `pass:`, the waiter runs
 `bin/post-plan-now --auto --allow-test-only` on the PR for a fresh verdict. On any other
 result, or none, it DMs the owner and fires nothing. It does the same when the head did not
-move, or when the owner decides the merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
-`Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
+move, or when the owner decides the merge: the PR's Merge danger line says
+`Door: one-way` or `Self-governing: yes`. A PR body it cannot read counts as a
 skip. Two live states override each of those skips and fire: the PR has auto-merge on, or
 `human-signoff` ends `failure` on the new head after the waiter waits up to 30 minutes for
 it to settle. A failed read counts as neither. It fires nothing and sends no DM when a
@@ -824,7 +825,11 @@ else bm_post "$n" complaint "$sha" "$text"; fi
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
   Use the flattened branch slug for `<branch>`: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`.
-  If one is listed, don't touch the worktree. Wait for it to end.
+  A foreground run has no launchd job, so also check the worktree lock, with the real branch name.
+  Load the library from the main checkout, because an older worktree's copy may lack the function:
+  `bash -c '. "$1/bin/lib/worktree-lock.sh" || exit 3; wtlock_branch_live "$3" "$2"' _ <main checkout> <worktree> <branch>`.
+  Exit 1 means no run holds it. Any other exit means a run may be live.
+  If a job is listed or the lock check does not exit 1, don't touch the worktree. Wait for the run to end.
 
 When a `.result` lands, read it and report it in one line at the top of the next reply. If
 the owner's request changes a PR that other PRs copy (for example a shared style used by

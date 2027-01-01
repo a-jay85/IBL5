@@ -214,6 +214,48 @@ test.describe('Trade offer ownership: the sending side must own each checked ass
     });
   });
 
+  test('refusal shows two lines on the fresh form and keeps the ticked boxes', async ({ page }) => {
+    const { fd, url, userRow, partnerRow } = await openOfferForm(page);
+    before = await collectOfferIdSet(page);
+    await page.goto(url);
+    await tickRow(page, fd, userRow);
+    await tickRow(page, fd, partnerRow);
+
+    // The same partner asset ends up checked on both sides, as if the GM's row
+    // had moved. Zero salaries so the cap check cannot refuse first.
+    await page.locator('form[name="Trade_Offer"]').evaluate(
+      (form, { row, index, type }) => {
+        const input = (name: string): HTMLInputElement =>
+          form.querySelector<HTMLInputElement>(`input[name="${name}"]`) as HTMLInputElement;
+        input(`index${row}`).value = index;
+        input(`type${row}`).value = type;
+        form
+          .querySelectorAll<HTMLInputElement>('input[name^="contract"]')
+          .forEach((contract) => (contract.value = '0'));
+      },
+      { row: userRow, index: fd.fields[partnerRow].index, type: fd.fields[partnerRow].type },
+    );
+
+    await Promise.all([
+      page.waitForURL(/error=/),
+      page.locator('form[name="Trade_Offer"] button[type="submit"]').click(),
+    ]);
+
+    const alert = page.locator('.ibl-alert--error');
+    await expect(alert).toContainText(REFUSAL_TEXT);
+    // innerText follows the CSS, so this fails without the newline or without pre-line.
+    expect((await alert.innerText()).split('\n')).toEqual([
+      'Your trade offer was not sent because one of the checked items does not belong to the team sending it.',
+      'Check your players and picks, then send the offer again.',
+    ]);
+    await expect(alert).not.toContainText('Reload');
+
+    await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
+    await expect(page.locator(`input[type="checkbox"][name="check${partnerRow}"]`)).toBeChecked();
+    expect(await collectNewOfferIds(page, before), 'a refused offer must not be saved').toEqual([]);
+    await assertNoPhpErrors(page, 'after a refused offer');
+  });
+
   test('forged POST without a CSRF token saves nothing', async ({ page }) => {
     const { fd, userRow, partnerRow } = await openOfferForm(page);
     const body = buildFormBody(fd, [userRow, partnerRow]);

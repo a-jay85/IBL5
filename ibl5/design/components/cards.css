@@ -183,6 +183,9 @@
 .ibl-alert--info    { background: var(--info-50);    color: var(--info-600);    border: 1px solid var(--info-200); }
 .ibl-alert--warning { background: var(--warning-50); color: var(--warning-700); border: 1px solid var(--warning-200); }
 
+/* The trade offer form's refusal is two sentences split by a newline. Only the alert right above that form keeps it. */
+.ibl-alert:has(+ form[name="Trade_Offer"]) { white-space: pre-line; }
+
 /* ==========================================================================
    Team Card — team-colored variant of ibl-card
    Used for Team module sidebar sections and inline components.

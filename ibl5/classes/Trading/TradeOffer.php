@@ -42,13 +42,13 @@ class TradeOffer implements TradeOfferInterface
     public const EMPTY_OFFER_ERROR = 'Your trade offer was not sent because it is empty. Add at least one player, draft pick or cash amount, then try again.';
 
     /** What the sender sees when a checked row does not name a real player or draft pick. */
-    public const MISSING_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items is not a real player or draft pick. Reload the trade form, then try again.';
+    public const MISSING_ASSET_ERROR = "Your trade offer was not sent because one of the checked items is not a real player or draft pick.\nCheck your players and picks, then send the offer again.";
 
     /** What the sender sees when a checked row is not on the team that would send it. */
-    public const UNOWNED_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items does not belong to the team sending it. Reload the trade form, then try again.';
+    public const UNOWNED_ASSET_ERROR = "Your trade offer was not sent because one of the checked items does not belong to the team sending it.\nCheck your players and picks, then send the offer again.";
 
     /** Shown when the same player or draft pick is checked twice for one team. */
-    public const REPEATED_ASSET_ERROR = 'Your trade offer was not sent because the same player or draft pick is checked more than once. Reload the trade form, then try again.';
+    public const REPEATED_ASSET_ERROR = "Your trade offer was not sent because the same player or draft pick is checked more than once.\nCheck your players and picks, then send the offer again.";
 
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;

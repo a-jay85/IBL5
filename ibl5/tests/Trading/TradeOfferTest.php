@@ -421,7 +421,9 @@ class TradeOfferTest extends TestCase
         $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $offerRepository->expects($this->never())->method('insertTradeItem');
 
-        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
+        // Both rows sit on one side, so that side's team owns the asset.
+        $owner = $switchCounter === 0 ? 2 : 1;
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId($owner), false)
             ->createTradeOffer($tradeData);
 
         $this->assertSame(['success' => false, 'error' => TradeOffer::REPEATED_ASSET_ERROR], $result);
@@ -436,6 +438,27 @@ class TradeOfferTest extends TestCase
         ];
     }
 
+    /** @return array<string, array{string, string}> */
+    public static function assetRefusalMessages(): array
+    {
+        return [
+            'missing asset' => [TradeOffer::MISSING_ASSET_ERROR, 'is not a real player or draft pick.'],
+            'unowned asset' => [TradeOffer::UNOWNED_ASSET_ERROR, 'does not belong to the team sending it.'],
+            'repeated asset' => [TradeOffer::REPEATED_ASSET_ERROR, 'is checked more than once.'],
+        ];
+    }
+
+    /** The trade form is already fresh when the GM reads these, so none asks for a reload. */
+    #[DataProvider('assetRefusalMessages')]
+    public function testAssetRefusalPutsTheNextStepOnItsOwnLine(string $message, string $reasonEnd): void
+    {
+        $lines = explode("\n", $message);
+
+        $this->assertCount(2, $lines);
+        $this->assertStringEndsWith($reasonEnd, $lines[0]);
+        $this->assertSame('Check your players and picks, then send the offer again.', $lines[1]);
+    }
+
     /**
      * @param array<int, string> $index
      * @param array<int, string> $type
@@ -443,21 +466,27 @@ class TradeOfferTest extends TestCase
     #[DataProvider('differentAssets')]
     public function testSavesDifferentAssetsFromOneSide(array $index, array $type): void
     {
-        $this->assertSavesTwoRows(2, $index, $type);
+        $this->assertSavesTwoRows($index, $type);
     }
 
-    public function testSavesTheSamePlayerOnceOnEachSide(): void
+    /** Only one team can hold the player, so the other side's row is refused as not theirs. */
+    public function testRefusesTheSamePlayerCheckedOnBothSides(): void
     {
-        $this->assertSavesTwoRows(1, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']);
+        $tradeData = $this->makeTradeData(1, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = [0 => '100', 1 => '100'];
+        $tradeData['type'] = [0 => '1', 1 => '1'];
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(1)]);
     }
 
     /**
      * @param array<int, string> $index
      * @param array<int, string> $type
      */
-    private function assertSavesTwoRows(int $switchCounter, array $index, array $type): void
+    private function assertSavesTwoRows(array $index, array $type): void
     {
-        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData = $this->makeTradeData(2, 2);
         $tradeData['check'] = [0 => 'on', 1 => 'on'];
         $tradeData['index'] = $index;
         $tradeData['type'] = $type;
@@ -559,13 +588,11 @@ class TradeOfferTest extends TestCase
     }
 
     /** Both lookups find a row, so only the posted type can cause a refusal. */
-    private function assetsForEveryId(): TradeAssetRepositoryInterface
+    private function assetsForEveryId(int $owner = 1): TradeAssetRepositoryInterface
     {
         $assetRepository = self::createStub(TradeAssetRepositoryInterface::class);
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Real Player', 'pos' => 'PG']);
-        $assetRepository->method('getDraftPickById')->willReturn(
-            ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => null]
-        );
+        $assetRepository->method('getPlayerById')->willReturn($this->playerRow($owner));
+        $assetRepository->method('getDraftPickById')->willReturn($this->pickRow($owner));
 
         return $assetRepository;
     }

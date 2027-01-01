@@ -1,0 +1,2578 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-bot-push — regression test for the bot-push race gate
+# (backlog#2411). The two recorded occurrences replay from fixtures cut out of
+# real commits under bin/fixtures/check-workflow-bot-push/. The other cases edit
+# a fixture or write a throwaway workflow and assert the exit code and output.
+#
+# Run: bin/test-check-workflow-bot-push [group]  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-bot-push"
+FIX="$SCRIPT_DIR/fixtures/check-workflow-bot-push"
+MASTER="$FIX/master/tests.yml"
+SCHEMA="$FIX/master/migration-safety.yml"
+OCC1="$FIX/occurrence-1/tests.yml"
+OCC2="$FIX/occurrence-2/tests.yml"
+PR5084="$FIX/pr-5084/tests.yml"
+h_tmp TMP
+out=""
+rc=0
+
+# write_wf <body>  → echoes the path of a fresh file holding <body>. Uses mktemp
+# (not a counter): this runs in a $(...) subshell, so a counter would not persist.
+write_wf() {
+  local f
+  f="$(mktemp "$TMP/wf.XXXXXX")"
+  printf '%s\n' "$1" > "$f"
+  printf '%s' "$f"
+}
+
+# mutate <src> <dest> <old> <new>  → copy with every <old> replaced; exits 2 when
+# <old> is absent, so a drifted fixture cannot pass quietly.
+mutate() {
+  mkdir -p "$(dirname "$2")"
+  python3 -c '
+import sys
+src, dest, old, new = sys.argv[1:]
+text = open(src, encoding="utf-8").read()
+if old not in text:
+    sys.exit("mutate: %r is not in %s" % (old, src))
+open(dest, "w", encoding="utf-8").write(text.replace(old, new))
+' "$1" "$2" "$3" "$4" || exit 2
+}
+
+# push_wf <run-body> [job-keys] [step-keys]  → a workflow with one push job.
+# <run-body> is shell text; <job-keys> and <step-keys> are whole YAML lines.
+push_wf() {
+  local body line
+  body=""
+  while IFS= read -r line; do
+    body+="          $line"$'\n'
+  done <<< "$1"
+  write_wf "name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+${2:-}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ github.ref_name }}
+      - name: push
+${3:-}
+        run: |
+$body"
+}
+
+# loop_wf <loop-body> [after] → a push job holding a 3-try loop.
+loop_wf() {
+  push_wf "for attempt in 1 2 3; do
+$1
+done
+${2:-exit 1}"
+}
+
+# A Python crash exits 1 too, so a wanted 1 also needs the checker's own FAIL line.
+expect() { # name want-exit got-exit
+  if [ "$3" -eq "$2" ] && [[ $out != *"Traceback (most recent call last)"* ]] \
+    && { [ "$2" -ne 1 ] || [[ $out == *"FAIL: "* ]]; }; then
+    h_pass "$1 (exit $3)"
+  else
+    h_fail "$1" "expected exit $2, got $3: $out"
+  fi
+}
+
+run_case() { # name want-exit [args...]
+  local name=$1 want=$2
+  shift 2
+  out="$("$CHECK" "$@" 2>&1)"
+  rc=$?
+  expect "$name" "$want" "$rc"
+}
+
+SERIAL='    concurrency:
+      group: bot-push-${{ github.ref }}'
+
+case_occurrence_1() {
+  run_case "occurrence 1 fails" 1 "$OCC1"
+  h_contains "occurrence 1: baselines job" "$out" "job update-baselines: no-retry"
+  h_contains "occurrence 1: map job" "$out" "job regen-codebase-map: no-retry"
+}
+
+case_occurrence_2() {
+  run_case "occurrence 2 fails" 1 "$OCC2"
+  h_contains "occurrence 2: baselines job drops a result" "$out" "job update-baselines: silent-exit"
+  h_not_contains "occurrence 2: map job is pinned" "$out" "job regen-codebase-map: silent-exit"
+}
+
+case_current_jobs() {
+  run_case "master tests.yml passes" 0 "$MASTER"
+  h_contains "master: baselines note" "$out" "job update-baselines: pushes master"
+  h_contains "master: map note" "$out" "job regen-codebase-map: pushes master"
+  run_case "master migration-safety.yml passes" 0 "$SCHEMA"
+  h_contains "master: schema note" "$out" "job regen-schema-dump: pushes master"
+  run_case "PR 5084 tests.yml passes" 0 "$PR5084"
+  h_contains "5084: baselines note" "$out" "job update-baselines: pushes master"
+  h_contains "5084: map note" "$out" "job regen-codebase-map: pushes master"
+}
+
+case_pins() {
+  local plain="if: github.event_name == 'push' && github.ref == 'refs/heads/master'"
+  mutate "$MASTER" "$TMP/pin-if/tests.yml" "$plain" "$plain && github.actor != 'x'"
+  run_case "a changed if: drops the map pin" 1 "$TMP/pin-if/tests.yml"
+  h_contains "changed if: silent exit" "$out" "job regen-codebase-map: silent-exit"
+  mutate "$SCHEMA" "$TMP/pin-cancel/migration-safety.yml" "cancel-in-progress: true" "cancel-in-progress: false"
+  run_case "no cancel drops the schema pin" 1 "$TMP/pin-cancel/migration-safety.yml"
+  h_contains "no cancel: silent exit" "$out" "job regen-schema-dump: silent-exit"
+  cp "$MASTER" "$TMP/other.yml"
+  run_case "another file name has no pin" 1 "$TMP/other.yml"
+  h_contains "other name: silent exit" "$out" "job regen-codebase-map: silent-exit"
+}
+
+case_ownership() {
+  mutate "$MASTER" "$TMP/own-eq/tests.yml" '"$newer" -gt 0' '"$newer" -eq 0'
+  run_case "an inverted ownership test fails" 1 "$TMP/own-eq/tests.yml"
+  h_contains "inverted: silent exit" "$out" "job update-baselines: silent-exit"
+  mutate "$MASTER" "$TMP/own-bot/tests.yml" "-cvx 'github-actions" "-cvx 'somebody"
+  run_case "a count that keeps bot commits fails" 1 "$TMP/own-bot/tests.yml"
+  h_contains "bot count: silent exit" "$out" "job update-baselines: silent-exit"
+}
+
+case_sides() {
+  local wf
+  wf="$(loop_wf '  if ! git pull --rebase origin master; then
+    git checkout --theirs -- a.json
+    git add a.json
+    GIT_EDITOR=true git rebase --continue
+  fi
+  if git push; then
+    exit 0
+  fi')"
+  run_case "picking a side with no ownership exit fails" 1 "$wf"
+  h_contains "sides: rule id" "$out" "picks-a-side"
+  wf="$(push_wf 'git commit -m x
+for attempt in 1 2 3; do
+  git fetch origin master
+  git reset --hard FETCH_HEAD
+  if git push; then
+    exit 0
+  fi
+done
+exit 1')"
+  run_case "a reset that loses the commit fails" 1 "$wf"
+  h_contains "lost commit: rule id" "$out" "lost-commit"
+}
+
+case_strategy() {
+  local flags wf
+  for flags in '-s ours' '-sours' '--strategy=ours' '--strategy ours' '-ns ours'; do
+    wf="$(loop_wf "  git fetch origin master
+  git merge $flags origin/master -m m
+  git push origin HEAD:master && exit 0")"
+    run_case "strategy: git merge $flags fails" 1 "$wf"
+    h_contains "strategy: git merge $flags names the rule" "$out" "picks-a-side"
+  done
+  wf="$(loop_wf '  git fetch origin master
+  git merge -s ort origin/master -m ours
+  git push origin HEAD:master && exit 0')"
+  run_case "strategy: another strategy passes" 0 "$wf"
+}
+
+case_group_key() {
+  local step='    permissions:'
+  mutate "$OCC1" "$TMP/grp-stale/tests.yml" "$step" "    concurrency:
+      group: bot-push-\${{ github.ref }}
+$step"
+  run_case "a queued job that builds on the run's own commit fails" 1 "$TMP/grp-stale/tests.yml"
+  h_contains "stale checkout: rule id" "$out" "job update-baselines: no-retry"
+  h_contains "stale checkout: fix" "$out" "ref: \${{ github.ref_name }}"
+  mutate "$TMP/grp-stale/tests.yml" "$TMP/grp-sha/tests.yml" '        token: ${{ secrets.CI_PAT }}' \
+    '        ref: ${{ github.sha }}'
+  run_case "a checkout pinned to the run's commit fails too" 1 "$TMP/grp-sha/tests.yml"
+  mutate "$TMP/grp-stale/tests.yml" "$TMP/grp-ref/tests.yml" '        token: ${{ secrets.CI_PAT }}' \
+    '        ref: ${{ github.ref_name }}'
+  # The workflow-level permissions: sits at column 0, so only job keys match.
+  run_case "a job group keyed by ref serializes" 0 "$TMP/grp-ref/tests.yml"
+  h_contains "group: note names it" "$out" "job concurrency group"
+  mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-run/tests.yml" 'bot-push-${{ github.ref }}' 'x-${{ github.run_id }}'
+  run_case "a job group keyed by run id does not" 1 "$TMP/grp-run/tests.yml"
+  h_contains "run-id group: no-retry" "$out" "no-retry"
+  local wf sha
+  # A group or a checkout ref that holds a commit SHA of the event is new on every run.
+  for sha in github.event.workflow_run.head_sha github.event.pull_request.head.sha github.event.workflow_run.id; do
+    mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-ev/tests.yml" 'bot-push-${{ github.ref }}' "x-\${{ $sha }}"
+    run_case "a job group keyed by $sha does not serialize" 1 "$TMP/grp-ev/tests.yml"
+  done
+  mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-evref/tests.yml" '        ref: ${{ github.ref_name }}' \
+    '        ref: ${{ github.event.workflow_run.head_sha }}'
+  run_case "a checkout pinned to the event's commit fails" 1 "$TMP/grp-evref/tests.yml"
+  # A `workflow_run` job runs on master whichever branch started it, so its group needs a pin.
+  local branch=github.event.workflow_run.head_branch pin
+  mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-br/tests.yml" 'bot-push-${{ github.ref }}' "x-\${{ $branch }}"
+  run_case "a job group keyed by the event's branch does not serialize" 1 "$TMP/grp-br/tests.yml"
+  h_contains "event branch: rule id" "$out" "no-retry"
+  for pin in "$branch == 'master'" "github.actor != 'x' && $branch == 'master'"; do
+    run_case "a group keyed by the event's branch serializes under: $pin" 0 "$(push_wf 'git push origin HEAD:master' \
+      "    if: $pin
+    concurrency:
+      group: x-\${{ $branch }}")"
+  done
+  for pin in "$branch != 'dev'" "$branch == 'master' || $branch == 'dev'"; do
+    run_case "a group keyed by the event's branch varies under: $pin" 1 "$(push_wf 'git push origin HEAD:master' \
+      "    if: $pin
+    concurrency:
+      group: x-\${{ $branch }}")"
+  done
+  # Two merged pull requests, two actors or two branches get two groups, so both runs push at once.
+  local key
+  for key in github.actor needs.a.outputs.b inputs.name "format('{0}', github.actor)" "github.ref || github.actor"; do
+    mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-ev/tests.yml" 'bot-push-${{ github.ref }}' "x-\${{ $key }}"
+    run_case "a job group keyed by $key does not serialize" 1 "$TMP/grp-ev/tests.yml"
+  done
+  for key in github.workflow github.ref_name github.repository github.base_ref; do
+    mutate "$TMP/grp-ref/tests.yml" "$TMP/grp-ev/tests.yml" 'bot-push-${{ github.ref }}' "x-\${{ $key }}"
+    run_case "a job group keyed by $key serializes" 0 "$TMP/grp-ev/tests.yml"
+  done
+  # tip_case <label> <want> <run-body>: a queued job whose checkout has no ref.
+  tip_case() {
+    wf="$(push_wf "$3" "$SERIAL")"
+    mutate "$wf" "$wf.stale" '          ref: ${{ github.ref_name }}' '          fetch-depth: 0'
+    run_case "queued job: $1" "$2" "$wf.stale"
+  }
+  tip_case "no pull at all fails" 1 'git commit -m x
+git push origin master'
+  tip_case "a pull after the commit fails" 1 'git commit -m x
+git pull --rebase origin master
+git push origin master'
+  tip_case "a fetch alone fails" 1 'git fetch origin master
+git commit -m x
+git push origin master'
+  tip_case "a pull before the commit passes" 0 'git pull origin master
+bin/gen
+git commit -am x
+git push origin master'
+  tip_case "a fetch and reset before the commit passes" 0 'git fetch origin master
+git reset --hard FETCH_HEAD
+bin/gen
+git commit -am x
+git push origin master'
+}
+
+# last_try <label> <want> <test line(s)> [for list] [after the test]: a loop that fails itself.
+last_try() {
+  local wf
+  wf="$(push_wf "for i in ${4:-1 2 3 4 5}; do
+  git push && exit 0
+$3
+  ${5:-git pull --rebase}
+done")"
+  run_case "last try: $1" "$2" "$wf"
+}
+
+case_last_try() {
+  local fails='  if [ "$i" -eq 5 ]; then exit 1; fi'
+  last_try "a failure on the last attempt" 0 "$fails"
+  last_try "a message before the exit" 0 '  if [ "$i" -eq 5 ]; then
+    echo "gave up"
+    exit 1
+  fi'
+  last_try "the && form" 0 '  [ "$i" = 5 ] && exit 1'
+  last_try "a double bracket" 0 '  if [[ $i == 5 ]]; then exit 1; fi'
+  last_try "at least the last" 0 '  if [ "${i}" -ge 5 ]; then exit 1; fi'
+  last_try "a brace range" 0 "$fails" '{1..5}'
+  last_try "a seq range" 0 "$fails" '$(seq 1 5)'
+  last_try "a seq range from one" 0 "$fails" '$(seq 5)'
+  last_try "a number no attempt has" 1 '  if [ "$i" -eq 6 ]; then exit 1; fi'
+  last_try "a brace range that stops short" 1 "$fails" '{1..4}'
+  last_try "a seq range that stops short" 1 "$fails" '$(seq 1 4)'
+  last_try "a list the gate cannot read" 1 "$fails" '$TRIES'
+  last_try "a passing exit" 1 '  if [ "$i" -eq 5 ]; then exit 0; fi'
+  last_try "a second condition" 1 '  if [ "$i" -eq 5 ] && [ -n "$STRICT" ]; then exit 1; fi'
+  last_try "a guarded exit" 1 '  if [ "$i" -eq 5 ]; then [ -n "$STRICT" ] && exit 1; fi'
+  last_try "a negated test" 1 '  if ! [ "$i" -eq 5 ]; then exit 1; fi'
+  last_try "another variable" 1 '  if [ "$j" -eq 5 ]; then exit 1; fi'
+  last_try "a skipped test" 1 "  [ -n \"\$STRICT\" ] || continue
+$fails"
+  last_try "a way out before the test" 1 "  [ -n \"\$STRICT\" ] || break
+$fails"
+  last_try "a wait that grows with the counter" 0 "$fails" '1 2 3 4 5' 'git pull --rebase; sleep $((i*5))'
+  last_try "a message that names the counter" 0 "$fails" '1 2 3 4 5' 'git pull --rebase; echo "attempt i failed, i=$i"'
+  last_try "a test on the bare counter" 0 "$fails" '1 2 3 4 5' 'git pull --rebase; if [[ i -gt 2 ]]; then echo slow; fi'
+  last_try "a wait that raises the counter" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; sleep $((i++))'
+  last_try "a message that sets the counter" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; echo "try $((i = 1))"'
+  last_try "a subscript that raises the counter" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; echo "${waits[i++]}"'
+  last_try "a double bracket that raises the counter" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; if [[ i++ -gt 2 ]]; then echo slow; fi'
+  last_try "printf into the counter" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; printf -v i %s 1'
+  last_try "a counter that is read in" 1 "$fails" '1 2 3 4 5' 'git pull --rebase; read -r i < tries.txt'
+  last_try "a counter the body changes" 1 "  i=1
+$fails"
+  last_try "a test inside another if" 1 "  if [ -n \"\$STRICT\" ]; then
+  $fails
+  fi"
+}
+
+# shell_case <label> <want> <step shell> [workflow shell] [job shell] [run-body]
+shell_case() {
+  wf="$TMP/shell/$((shell_n += 1)).yml"
+  mkdir -p "$TMP/shell"
+  {
+    printf 'name: t\non: push\n'
+    [ -z "${4:-}" ] || printf 'defaults:\n  run:\n    # the default\n    shell: %s\n' "$4"
+    printf 'jobs:\n  build:\n    runs-on: ubuntu-26.04\n%s\n' "$SERIAL"
+    [ -z "${5:-}" ] || printf '    defaults:\n      run:\n        shell: %s\n' "$5"
+    printf '    steps:\n      - uses: actions/checkout@v7\n        with:\n          ref: ${{ github.ref_name }}\n'
+    printf '      - name: push\n'
+    [ -z "$3" ] || printf '        shell: %s\n' "$3"
+    printf '        run: |\n'
+    while IFS= read -r line; do printf '          %s\n' "$line"; done <<< "${6:-git push
+echo done}"
+  } > "$wf"
+  run_case "shell: $1" "$2" "$wf"
+}
+
+case_step_shell() {
+  local shell_n=0 line wf
+  shell_case "the default shell stops at a failed push" 0 ''
+  shell_case "bash by name does too" 0 bash
+  shell_case "a bare template does not" 1 'bash {0}'
+  h_contains "bare template: swallowed" "$out" "swallowed"
+  shell_case "a quoted bare template" 1 '"bash {0}"'
+  shell_case "a template with other flags" 1 'bash --noprofile --norc {0}'
+  shell_case "a template with -e" 0 'bash -e {0}'
+  shell_case "a template with -euo" 0 'bash --noprofile --norc -euo pipefail {0}'
+  shell_case "a template with errexit" 0 'bash -o errexit {0}'
+  shell_case "a bare template and set -e" 0 'bash {0}' '' '' 'set -e
+git push
+echo done'
+  shell_case "a workflow default" 1 '' 'bash {0}'
+  shell_case "a job default" 1 '' '' 'bash {0}'
+  shell_case "the job default wins" 0 '' 'bash {0}' bash
+  shell_case "the step shell wins" 0 bash 'bash {0}' 'bash {0}'
+  shell_case "a workflow default with a pipe" 0 '' bash '' 'git push | tee log'
+  shell_case "the same pipe without pipefail" 1 '' '' '' 'git push | tee log'
+}
+
+case_loop_shape() {
+  local wf
+  wf="$(loop_wf '  if git push; then
+    exit 0
+  fi')"
+  run_case "a loop with no pull or fetch fails" 1 "$wf"
+  h_contains "no sync: no-retry" "$out" "no-retry"
+  wf="$(loop_wf '  git pull --rebase origin master
+  git push')"
+  run_case "a bare push in the loop fails" 1 "$wf"
+  h_contains "bare push: no-retry" "$out" "no-retry"
+  wf="$(loop_wf '  git pull --rebase origin master
+  if git push; then
+    exit 0
+  fi' 'echo "gave up"')"
+  run_case "a loop with no loud end fails" 1 "$wf"
+  h_contains "quiet end: no-retry" "$out" "no-retry"
+  wf="$(loop_wf '  git pull --rebase origin master
+  git push && exit 0')"
+  run_case "a good loop passes" 0 "$wf"
+  local body='for attempt in 1 2 3; do
+  git pull --rebase origin master
+  git push && break
+done'
+  reads_case "a queued loop that runs out of attempts" 1 "$body
+echo done" swallowed
+  local good="$body
+exit 1"
+  good="${good/break/exit 0}"
+  reads_case "a silent exit between the commit and the loop" 1 "git commit -am x
+git pull --rebase origin master || exit 0
+$good" silent-exit
+  reads_case "a silent exit between the commit and a lone push" 1 'git commit -am x
+[ -n "$go" ] || exit 0
+git pull --rebase origin master
+git push origin master' silent-exit
+  reads_case "a commit that found nothing to do may exit" 0 "git commit -am x || exit 0
+$good"
+  reads_case "a commit that found nothing may say so and exit" 0 "git commit -am x || { echo none; exit 0; }
+$good"
+  reads_case "an exit when the commit failed" 0 "if ! git commit -am x; then
+  exit 0
+fi
+$good"
+  reads_case "an exit in the else of the commit" 0 "if git commit -am x; then
+  echo made
+else
+  exit 0
+fi
+$good"
+  reads_case "an exit when the commit worked" 1 "if git commit -am x; then
+  exit 0
+fi
+$good" silent-exit
+  reads_case "an exit before the commit is no lost result" 0 "[ -n \"\$go\" ] || exit 0
+git commit -am x
+$good"
+  reads_case "a queued loop with a loud end" 0 "${body/break/exit 0}
+exit 1"
+  reads_case "until push stops only on success" 0 'until git push origin master; do
+  git pull --rebase origin master
+done
+echo done'
+  reads_case "while ! push stops only on success" 0 'while ! git push origin master; do
+  sleep 5
+done
+echo done'
+  reads_case "a while loop with a try count can run out" 1 'while [ "$n" -lt 3 ] && ! git push origin master; do
+  n=$((n + 1))
+done
+echo done' swallowed
+  # These two loops stop only when the push lands, so no exit has to follow.
+  wf="$(push_wf 'until git push; do git pull --rebase origin master; sleep 5; done')"
+  run_case "until git push with a pull and no group passes" 0 "$wf"
+  wf="$(push_wf 'while ! git push; do git pull --rebase origin master; sleep 5; done')"
+  run_case "while ! git push with a pull and no group passes" 0 "$wf"
+  wf="$(push_wf 'until git push; do sleep 5; done')"
+  run_case "until git push with no pull fails" 1 "$wf"
+  # An endless loop is judged by the exits in its body.
+  endless "while true" 0 'while true; do git push && break; git pull --rebase; done'
+  endless "while :" 0 'while :; do if git push; then break; fi; git pull --rebase; done'
+  endless "until false" 0 'until false; do git push && exit 0; git pull --rebase; done'
+  endless "a loud exit on the last try" 0 'n=0
+while true; do
+  git push && break
+  n=$((n + 1))
+  if [ "$n" -ge 5 ]; then exit 1; fi
+  git pull --rebase
+done'
+  endless "a quiet break on the last try" 1 'n=0
+while true; do
+  git push && break
+  n=$((n + 1))
+  if [ "$n" -ge 5 ]; then break; fi
+  git pull --rebase
+done' silent-exit
+  endless "a failed pull that breaks" 1 'while true; do git push && break; git pull --rebase || break; done' silent-exit
+  endless "no pull" 1 'while true; do git push && break; sleep 5; done' no-retry
+  endless "until true" 1 'until true; do git push && break; git pull --rebase; done' no-retry
+}
+
+case_ignored_sync() {
+  local alt wf
+  for alt in 'true' ':' 'echo conflict' '{ echo conflict; sleep 5; }'; do
+    wf="$(loop_wf "  git pull --rebase origin master || $alt
+  git push origin HEAD:master && exit 0")"
+    run_case "ignored_sync: pull || $alt fails" 1 "$wf"
+    h_contains "ignored_sync: pull || $alt names the rule" "$out" "no-retry"
+  done
+  wf="$(loop_wf '  git fetch origin master && git rebase origin/master || true
+  git push origin HEAD:master && exit 0')"
+  run_case "ignored_sync: fetch && rebase || true fails" 1 "$wf"
+  for alt in '{ git rebase --abort; continue; }' 'git rebase --abort' 'exit 1'; do
+    wf="$(loop_wf "  git pull --rebase origin master || $alt
+  git push origin HEAD:master && exit 0")"
+    run_case "ignored_sync: pull || $alt passes" 0 "$wf"
+  done
+  wf="$(loop_wf '  git fetch origin master || true
+  git rebase origin/master || { git rebase --abort; continue; }
+  git push origin HEAD:master && exit 0')"
+  run_case "ignored_sync: a fetch alone may fail" 0 "$wf"
+  local pull='git pull --rebase origin master'
+  # The failed pull reaches the push in each of these.
+  for alt in "$pull 2>&1 | tee pull.log" "$pull && echo pulled" "if ! $pull; then echo warn; fi" \
+    "if $pull; then echo ok; fi" "if $pull; then echo ok; else echo bad; fi" "! $pull" "! $pull && echo warn" \
+    "set +e; $pull; set -e" "( $pull ) || true" "{ $pull; echo ran; } || true" "( $pull ) | tee pull.log" \
+    "git fetch origin master && git rebase origin/master && echo ok" "$pull &"; do
+    wf="$(loop_wf "  $alt
+  git push origin HEAD:master && exit 0")"
+    run_case "ignored_sync: $alt fails" 1 "$wf"
+    h_contains "ignored_sync: $alt names the rule" "$out" "no-retry"
+  done
+  for alt in "$pull" "set -o pipefail; $pull 2>&1 | tee pull.log" "$pull && echo pulled || exit 1" \
+    "if ! $pull; then git rebase --abort; continue; fi" "if ! $pull; then echo lost; exit 1; fi" \
+    "if $pull; then echo ok; else exit 1; fi" "set +e; $pull; rc=\$?; set -e; [ \"\$rc\" -eq 0 ] || exit 1" \
+    "$pull 2>&1 | tee pull.log; [ \"\${PIPESTATUS[0]}\" -eq 0 ] || exit 1" "until $pull; do sleep 1; done" \
+    "( $pull ) || exit 1" "( set -e; $pull )"; do
+    wf="$(loop_wf "  $alt
+  git push origin HEAD:master && exit 0")"
+    run_case "ignored_sync: $alt passes" 0 "$wf"
+  done
+  for alt in "$pull && git push origin HEAD:master && exit 0" "$pull && { git push origin HEAD:master && exit 0; }" \
+    "if $pull; then git push origin HEAD:master && exit 0; fi" "if ! $pull; then echo warn; else git push && exit 0; fi"; do
+    wf="$(loop_wf "  $alt")"
+    run_case "ignored_sync: a push that needs the pull passes: $alt" 0 "$wf"
+  done
+  # A pull after the push comes before the push of the next attempt.
+  for alt in "$pull || true" "$pull || true; continue" "$pull | tee pull.log" "$pull && echo pulled" "if ! $pull; then echo warn; fi"; do
+    wf="$(loop_wf "  if git push origin HEAD:master; then exit 0; fi
+  $alt")"
+    run_case "ignored_sync: push, then $alt fails" 1 "$wf"
+    h_contains "ignored_sync: push, then $alt names the rule" "$out" "no-retry"
+  done
+  for alt in "$pull" "$pull || exit 1" "$pull || git rebase --abort" "if ! $pull; then git rebase --abort; fi"; do
+    wf="$(loop_wf "  if git push origin HEAD:master; then exit 0; fi
+  $alt")"
+    run_case "ignored_sync: push, then $alt passes" 0 "$wf"
+  done
+  wf="$(loop_wf "  git rebase --abort || true
+  if git push origin HEAD:master; then exit 0; fi
+  $pull || true")"
+  run_case "ignored_sync: the next attempt aborts the rebase first" 0 "$wf"
+  # After the push, `continue` and a command that only prints lead to the next push too.
+  for alt in "$pull || continue" "$pull || { echo again; continue; }" "if ! $pull; then continue; fi" \
+    "if $pull; then echo ok; else continue 1; fi" "$pull || git status" "$pull || git log -1" "$pull || sleep 5"; do
+    wf="$(loop_wf "  if git push origin HEAD:master; then exit 0; fi
+  $alt")"
+    run_case "ignored_sync: push, then $alt fails" 1 "$wf"
+    h_contains "ignored_sync: push, then $alt names the pull" "$out" "when \`$pull\` fails, the retry loop carries on"
+    h_not_contains "ignored_sync: push, then $alt does not ask for a loop" "$out" "a rejected push is not retried"
+  done
+  for alt in "$pull || { git rebase --abort; continue; }" "if ! $pull; then git rebase --abort; continue; fi" \
+    "$pull || git status --porcelain | bin/settle-conflicts"; do
+    wf="$(loop_wf "  if git push origin HEAD:master; then exit 0; fi
+  $alt")"
+    run_case "ignored_sync: push, then $alt passes" 0 "$wf"
+    h_not_contains "ignored_sync: push, then $alt handles the pull" "$out" "the retry loop carries on"
+  done
+  for alt in "$pull || continue" "if ! $pull; then continue; fi"; do
+    wf="$(loop_wf "  $alt
+  git push origin HEAD:master && exit 0")"
+    run_case "ignored_sync: $alt before the push passes" 0 "$wf"
+  done
+  wf="$(loop_wf "  $pull || true
+  git push origin HEAD:master" 'echo done')"
+  run_case "ignored_sync: an untested push fails" 1 "$wf"
+  h_contains "ignored_sync: an untested push still asks for a retry" "$out" "a rejected push is not retried"
+}
+
+case_negated_group() {
+  local test wf
+  for test in '! out=$(git push 2>&1)' '! ( git push )' '! { git push; }' '! ( git push && echo ok )' '! ( ! ( ! git push ) )'; do
+    wf="$(loop_wf "  git pull --rebase origin master
+  if $test; then echo lost; exit 0; fi
+  exit 0")"
+    run_case "negated_group: if $test then exit 0 fails" 1 "$wf"
+    h_contains "negated_group: if $test names the rule" "$out" "silent-exit"
+  done
+  for test in 'out=$(git push 2>&1)' '( git push )' '! ( ! git push )'; do
+    wf="$(loop_wf "  git pull --rebase origin master
+  if $test; then echo landed; exit 0; fi")"
+    run_case "negated_group: if $test then exit 0 passes" 0 "$wf"
+  done
+  wf="$(loop_wf '  git pull --rebase origin master
+  if ! out=$(git push 2>&1); then echo "$out"; else exit 0; fi')"
+  run_case "negated_group: a retry on failure" 0 "$wf"
+  for test in '! ( git push )' '( ! git push )' '! out=$(git push)'; do
+    wf="$(push_wf "git pull --rebase origin master
+$test" "$SERIAL")"
+    run_case "negated_group: a bare $test fails" 1 "$wf"
+    h_contains "negated_group: a bare $test names the rule" "$out" "swallowed"
+  done
+}
+
+case_swallowed() {
+  local wf
+  wf="$(push_wf 'git push || true' "$SERIAL")"
+  run_case "|| true hides the push" 1 "$wf"
+  h_contains "or-true: swallowed" "$out" "swallowed"
+  wf="$(push_wf '( git push ) || true' "$SERIAL")"
+  run_case "a subshell with || true hides the push" 1 "$wf"
+  h_contains "subshell: swallowed" "$out" "swallowed"
+  wf="$(push_wf 'set +e
+git push
+echo done' "$SERIAL")"
+  run_case "set +e hides a bare push" 1 "$wf"
+  h_contains "set +e: swallowed" "$out" "swallowed"
+  wf="$(push_wf 'git push' "$SERIAL" '        continue-on-error: true')"
+  run_case "continue-on-error hides the push" 1 "$wf"
+  h_contains "continue-on-error: swallowed" "$out" "swallowed"
+  reads_case "a pipe with the default shell" 1 'git push origin master 2>&1 | tee push.log' swallowed
+  # The `2` of a numbered redirect after a closed group is no command word.
+  local loop='for i in 1 2 3; do git push && exit 0; git pull --rebase; done
+exit 1'
+  endless "a group with 2>&1 and a pipe" 1 "{ $loop; } 2>&1 | tee log" swallowed
+  endless "a group with 2>&1" 0 "{ $loop; } 2>&1"
+  reads_case "a subshell with 2>&1 and || true" 1 '(git push) 2>&1 || true' swallowed
+  reads_case "an if with 2>&1 and || true" 1 'if true; then git push; fi 2>&1 || true' swallowed
+  reads_case "a loop with 2>&1 and || true" 1 'for r in a; do git push; done 2>&1 || true' swallowed
+  reads_case "a subshell with two redirects and || true" 1 '(git push) >out 2>&1 || true' swallowed
+  reads_case "a subshell with 2>&1 and || exit 1" 0 '(git push) 2>&1 || exit 1'
+  reads_case "a number that is an argument" 0 'git push || exit 1 >&2'
+  endless "a loop that ends with exit 1 >&2" 0 "$loop >&2"
+  reads_case "a pipe under set -o pipefail" 0 'set -euo pipefail
+git push origin master 2>&1 | tee push.log'
+  reads_case "a pipe after +o pipefail" 1 'set -o pipefail
+set +o pipefail
+git push origin master | tee push.log' swallowed
+  reads_case "a pipefail pipe with || true" 1 'set -o pipefail
+git push origin master | tee push.log || true' swallowed
+  reads_case "a pipefail pipe under set +e" 1 'set +e -o pipefail
+git push origin master | tee push.log
+echo done' swallowed
+  wf="$(push_wf 'git push | tee push.log' "$SERIAL" '        shell: bash')"
+  run_case "shell: bash turns pipefail on" 0 "$wf"
+  wf="$(loop_wf '  git pull --rebase origin master
+  git push | tee push.log && exit 0')"
+  mutate "$wf" "$wf.pf" '          for attempt' '          set -o pipefail
+          for attempt'
+  run_case "a good loop with a pipefail pipe passes" 0 "$wf.pf"
+}
+
+case_force_push() {
+  local wf
+  wf="$(loop_wf '  git fetch origin master
+  git push --force origin HEAD:master && exit 0')"
+  run_case "--force to master fails" 1 "$wf"
+  h_contains "--force: rule id" "$out" ": force:"
+  wf="$(loop_wf '  git fetch origin master
+  git push origin +HEAD:master && exit 0')"
+  run_case "a + refspec to master fails" 1 "$wf"
+  h_contains "+refspec: rule id" "$out" ": force:"
+  wf="$(loop_wf '  git pull --rebase origin master
+  git push --mirror origin && exit 0')"
+  run_case "a mirror push fails" 1 "$wf"
+  h_contains "--mirror: rule id" "$out" ": force:"
+}
+
+# dest_case <label> <want> <run-body> [step-keys]
+dest_case() {
+  local wf
+  wf="$(push_wf "$3" "" "${4:-}")"
+  run_case "destination: $1" "$2" "$wf"
+}
+
+# on_closed <in> <out> <on-block> <if>: the push job under another trigger and condition.
+on_closed() {
+  python3 - "$@" <<'PY' || exit 2
+import re
+import sys
+src, out, on, cond = sys.argv[1:]
+text = open(src, encoding="utf-8").read()
+text, a = re.subn(r"(?ms)^on:.*?(?=^jobs:)", lambda m: on + "\n", text)
+text, b = re.subn(r"(?m)^    if: .*$", lambda m: "    if: " + cond, text)
+assert a == b == 1, (a, b)
+open(out, "w", encoding="utf-8").write(text)
+PY
+}
+
+case_destination() {
+  local merged="    if: github.event_name == 'pull_request' && github.event.pull_request.merged == true" wf
+  wf="$(push_wf 'git commit -am x
+git push' "$merged")"
+  mutate "$wf" "$TMP/merged/a.yml" '${{ github.ref_name }}' master
+  run_case "destination: a merged-PR job on a master checkout fails" 1 "$TMP/merged/a.yml"
+  run_case "destination: a pull-request job on its own checkout passes" 0 "$wf"
+  # Once a pull request is merged, GITHUB_REF is the branch it merged into.
+  local on types cond want
+  while IFS='|' read -r want types cond; do
+    on="$(printf 'on:\n  pull_request:\n    types: %b' "$types")"
+    on_closed "$wf" "$TMP/merged/c.yml" "$on" "$cond"
+    run_case "destination: pull_request $types, if $cond" "$want" "$TMP/merged/c.yml"
+  done <<'EOF'
+1|[closed]|github.event.pull_request.merged == true
+1|[closed]|always()
+1|\n      - opened\n      - closed|github.event.pull_request.merged
+0|[opened, synchronize]|github.event.pull_request.merged == true
+0|[closed]|github.event.pull_request.merged == false
+0|[opened, closed]|github.event.action == 'opened'
+EOF
+  on_closed "$wf" "$TMP/merged/c.yml" $'on:\n  pull_request:\n    types: [closed]' 'always()'
+  mutate "$TMP/merged/c.yml" "$TMP/merged/h.yml" '${{ github.ref_name }}' '${{ github.head_ref }}'
+  run_case "destination: a closed job on the head branch passes" 0 "$TMP/merged/h.yml"
+  mutate "$TMP/merged/c.yml" "$TMP/merged/b.yml" '${{ github.ref_name }}' '${{ github.base_ref }}'
+  run_case "destination: a closed job on the base branch fails" 1 "$TMP/merged/b.yml"
+  wf="$(push_wf 'git checkout master
+git commit -am x
+git push' "$merged")"
+  run_case "destination: a merged-PR job that moves to master fails" 1 "$wf"
+  wf="$(push_wf 'git checkout master
+git checkout "$HEAD_REF"
+git commit -am x
+git push' "$merged")"
+  run_case "destination: a merged-PR job back on its own branch passes" 0 "$wf"
+  dest_case "HEAD:master" 1 'git push origin HEAD:master'
+  dest_case "HEAD:refs/heads/master" 1 'git push origin HEAD:refs/heads/master'
+  dest_case "no refspec" 1 'git push'
+  dest_case "unset variable" 1 'git push origin "HEAD:$TARGET"'
+  dest_case "variable set to master" 1 'B=master
+git push origin "$B"'
+  dest_case "@ on a master checkout" 1 'git push origin @'
+  dest_case "back to master with a flag" 1 'git checkout -b tmp
+git checkout -q master
+git push'
+  dest_case "back with switch -" 1 'git checkout -b tmp
+git switch -
+git push'
+  # shellcheck disable=SC2016  # the ${ } belongs to the workflow
+  dest_case "a default that names the current branch" 1 \
+    'git push --force origin "HEAD:${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" || true'
+  h_contains "a default: no-retry" "$out" ": no-retry:"
+  h_contains "a default: swallowed" "$out" ": swallowed:"
+  h_contains "a default: force" "$out" ": force:"
+  dest_case "a default that names master" 1 'B=gh-pages
+git push origin "HEAD:${B:-master}"'
+  dest_case "a default that names another branch" 0 'B=gh-pages
+git push origin "HEAD:${B:-other}"'
+  dest_case "a head branch on a pull request" 0 \
+    'git push origin "HEAD:${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"' "        if: github.event_name == 'pull_request'"
+  dest_case "a head_ref expression on a pull request" 0 \
+    'git push origin "HEAD:${{ github.head_ref || github.ref_name }}"' "        if: github.event_name == 'pull_request'"
+  dest_case "a head_ref expression on a push" 1 'git push origin "HEAD:${{ github.head_ref || github.ref_name }}"'
+  dest_case "master named on a pull request" 1 'git push origin "HEAD:master"' \
+    "        if: github.event_name == 'pull_request'"
+  dest_case "a commented pull_request step" 0 'git push' "        if: github.event_name == 'pull_request' # PR only"
+  # A value with no `|` or `>` can run on over deeper lines.
+  dest_case "an if on two lines that also allows a push event" 1 'git push' "        if: github.event_name == 'pull_request'
+          || github.event_name == 'push'"
+  dest_case "an if on two lines that stays pull_request only" 0 'git push' "        if: github.event_name == 'pull_request'
+          && github.actor != 'x' # PR only"
+  dest_case "an if that starts on the next line" 0 'git push' "        if:
+          github.event_name == 'pull_request'"
+  dest_case "a quoted if on two lines" 1 'git push' "        if: \"github.event_name == 'pull_request'
+          || github.event_name == 'push'\""
+  wf="$(push_wf 'git push' "    if: github.event_name == 'pull_request'
+      || github.event_name == 'push'")"
+  run_case "destination: a job if on two lines" 1 "$wf"
+  dest_case "gh-pages" 0 'git push origin gh-pages'
+  dest_case "variable with a branch prefix" 0 'B="chore/npm-$X"
+git push origin "$B"'
+  dest_case "masterful" 0 'git push origin HEAD:masterful'
+  dest_case "a tag" 0 'git push origin refs/tags/v1'
+  dest_case "pull_request step" 0 'git push' "        if: github.event_name == 'pull_request' && true"
+  dest_case "pull_request step in \${{ }}" 0 'git push' "        if: \${{ (github.event_name == 'pull_request') && !cancelled() }}"
+  dest_case "negated pull_request step" 1 'git push' "        if: \${{ !(github.event_name == 'pull_request') }}"
+  dest_case "negated group with a pull_request term" 1 'git push' "        if: \${{ !(github.actor == 'x' && github.event_name == 'pull_request') }}"
+}
+
+# trigger_case <label> <want> <on-block> [checkout-ref]
+trigger_case() {
+  local wf ref=${4:-}
+  [[ -n $ref ]] || ref='${{ github.head_ref }}'
+  wf="$(push_wf 'git commit -am x
+git push')"
+  mutate "$wf" "$TMP/trigger/a.yml" "on: push" "$3"
+  mutate "$TMP/trigger/a.yml" "$TMP/trigger/b.yml" '${{ github.ref_name }}' "$ref"
+  run_case "trigger: $1" "$2" "$TMP/trigger/b.yml"
+}
+
+case_trigger() {
+  trigger_case "only pull_request" 0 "on: pull_request"
+  trigger_case "only pull_request in a list" 0 "on: [pull_request]"
+  trigger_case "only pull_request, quoted key and a comment" 0 '"on": pull_request  # no push'
+  trigger_case "only pull_request as an item" 0 "on:
+  - pull_request"
+  trigger_case "only pull_request with types" 0 "on:
+  # runs for bot branches
+  pull_request:
+    types: [opened, synchronize]"
+  trigger_case "pull_request on a master checkout" 1 "on: pull_request" master
+  trigger_case "pull_request and push" 1 "on: [pull_request, push]"
+  h_contains "trigger: the finding names the pull-request condition" "$out" "github.event_name == 'pull_request'"
+  h_contains "trigger: the finding names the marker" "$out" "# bot-push-race-ok:"
+  trigger_case "pull_request and push as keys" 1 "on:
+  pull_request:
+    types: [opened]
+  push:"
+  trigger_case "pull_request_target" 1 "on: pull_request_target"
+  trigger_case "a push filter named pull_request" 1 "on:
+  push:
+    branches:
+      - pull_request"
+}
+
+case_near_miss() {
+  local wf
+  wf="$(push_wf 'echo "git push origin master"
+git commit -m "git push origin master"
+git stash push
+# git push origin master')"
+  run_case "quoted and commented text is not a push" 0 "$wf"
+  h_not_contains "near miss: no push note" "$out" "pushes master"
+  wf="$(push_wf 'echo hi  # the next job does the git push')"
+  run_case "a trailing comment is not a push" 0 "$wf"
+  wf="$(push_wf 'gh pr create --body "Do not git push to this branch"')"
+  run_case "a gh argument is not a push" 0 "$wf"
+  wf="$(push_wf 'cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+Then run git push origin master
+EOF')"
+  run_case "a heredoc body is not a push" 0 "$wf"
+}
+
+case_unreadable() {
+  local wf
+  wf="$(push_wf 'bash -c "git push origin master"')"
+  run_case "bash -c is unreadable" 3 "$wf"
+  h_contains "bash -c: message" "$out" "UNREADABLE:"
+  wf="$(push_wf 'timeout 60 git push origin master')"
+  run_case "timeout wrapper is unreadable" 3 "$wf"
+  wf="$(push_wf 'bash <<EOF
+git push origin master
+EOF')"
+  run_case "a heredoc fed to bash is unreadable" 3 "$wf"
+  wf="$(push_wf 'cat <<EOF |
+git push origin master
+EOF
+  bash')"
+  run_case "a heredoc piped on the next line is unreadable" 3 "$wf"
+  wf="$(push_wf 'echo $((
+1 << n))
+git push origin master')"
+  run_case "a shift in a sum over two lines is no heredoc, so the push is judged" 1 "$wf"
+  h_contains "a shift in a sum over two lines: rule id" "$out" ": no-retry:"
+  wf="$(push_wf 'echo "$(git push origin master)"')"
+  run_case "a push inside an echoed \$( ) is judged" 1 "$wf"
+  h_contains "a push inside an echoed \$( ): rule id" "$out" ": no-retry:"
+  wf="$(write_wf 'name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: >
+          git push origin master')"
+  run_case "a folded run is unreadable" 3 "$wf"
+  wf="$(push_wf 'echo "unclosed
+git push origin master')"
+  run_case "an unclosed quote is unreadable" 3 "$wf"
+  # A group the gate cannot read matters only in a job that pushes master.
+  local flow='    concurrency: {group: deploy, cancel-in-progress: false}'
+  wf="$(push_wf 'until git push origin master; do git pull --rebase origin master; done' "$flow")"
+  run_case "a flow-style group on a push job is unreadable" 3 "$wf"
+  h_contains "flow-style group: message" "$out" "no readable group"
+  wf="$(push_wf 'make deploy' "$flow")"
+  run_case "a flow-style group on a job with no push passes" 0 "$wf"
+  wf="$(push_wf 'git push origin feature' "$flow")"
+  run_case "a flow-style group on a feature push passes" 0 "$wf"
+}
+
+case_marker() {
+  local head='    runs-on: ubuntu-26.04'
+  mutate "$OCC1" "$TMP/mark/tests.yml" "$head" "$head
+    # bot-push-race-ok: covered by a later full run"
+  run_case "a marked job passes" 0 "$TMP/mark/tests.yml"
+  h_contains "marker: note" "$out" "waived by bot-push-race-ok"
+  mutate "$TMP/mark/tests.yml" "$TMP/mark-short/tests.yml" "covered by a later full run" "later"
+  run_case "a short reason fails" 1 "$TMP/mark-short/tests.yml"
+  h_contains "short reason: rule id" "$out" ": marker:"
+  mutate "$MASTER" "$TMP/mark-idle/tests.yml" "$head" "$head
+    # bot-push-race-ok: covered by a later full run"
+  run_case "a marker with nothing to waive fails" 1 "$TMP/mark-idle/tests.yml"
+  h_contains "idle marker: rule id" "$out" ": marker:"
+}
+
+case_cli() {
+  run_case "unknown flag" 2 --bogus
+  run_case "missing file" 2 "$TMP/no-such.yml"
+  mkdir -p "$TMP/empty"
+  out="$(cd "$TMP/empty" && "$CHECK" 2>&1)"
+  rc=$?
+  expect "no workflow files" 3 "$rc"
+  run_case "--help" 0 --help
+}
+
+# reads_case <label> <want> <run-body> [rule-id] → one serialized push job.
+endless() {
+  run_case "endless loop: $1" "$2" "$(push_wf "git commit -am x
+$3")"
+  [ -z "${4:-}" ] || h_contains "endless loop: $1: rule id" "$out" ": $4:"
+}
+
+reads_case() {
+  local wf
+  wf="$(push_wf "$3" "$SERIAL")"
+  run_case "reader: $1" "$2" "$wf"
+  [ -z "${4:-}" ] || h_contains "reader: $1: rule id" "$out" ": $4:"
+}
+
+# Shell shapes that once hid a finding or raised a false one.
+case_reader() {
+  local wf
+  wf="$(loop_wf '  git pull --rebase origin master || { echo "# conflict"; exit 0; }
+  git push && exit 0')"
+  run_case "reader: a quoted # keeps the rest of the line" 1 "$wf"
+  h_contains "reader: quoted #: rule id" "$out" ": silent-exit:"
+  wf="$(loop_wf "  git pull --rebase origin master  # don't stop
+  if [ -f x ]; then exit 0; fi
+  sleep 1  # can't spin
+  git push && exit 0")"
+  run_case "reader: apostrophes in comments hide nothing" 1 "$wf"
+  h_contains "reader: apostrophes: rule id" "$out" ": silent-exit:"
+  reads_case "<< inside quotes is no heredoc" 0 'echo "body<<EOF" >> "$GITHUB_OUTPUT"
+echo "EOF" >> "$GITHUB_OUTPUT"
+git push origin master'
+  reads_case "a heredoc body inside \$( ) is dropped" 0 'gh pr comment 1 --body "$(cat <<EOF
+it'\''s done
+EOF
+)"
+git push origin master'
+  reads_case "a quoted -c value is still a push" 1 'git -c user.name="IBL5 Bot" push --force origin master' force
+  reads_case "--no-pager is still a push" 1 'git --no-pager push --force origin master' force
+  reads_case "&& then more commands hides a failure" 1 'git push origin master && echo pushed
+echo done' swallowed
+  reads_case "if ! push with exit 0 hides a failure" 1 'if ! git push origin master; then exit 0; fi' swallowed
+  reads_case "if push with no else hides a failure" 1 'if git push origin master; then echo ok; fi' swallowed
+  reads_case "if ! push with exit 1 passes" 0 'if ! git push origin master; then exit 1; fi'
+  reads_case "if push with a loud else passes" 0 'if git push origin master; then echo ok; else exit 1; fi'
+  reads_case "|| group ending in exit 1 passes" 0 'git push origin master || { echo "::error::push failed"; exit 1; }'
+  reads_case "|| group with no exit hides a failure" 1 'git push origin master || { echo "push failed"; }' swallowed
+  reads_case "set +o errexit hides a bare push" 1 'set +o errexit
+git push origin master
+echo done' swallowed
+}
+
+# Compound commands, comments and branches that once hid a push or flagged a good one.
+case_compound() {
+  local loop='for attempt in 1 2 3; do
+  git pull --rebase origin master
+  git push origin HEAD:master && break
+done'
+  local flag='{ pushed=1; break; }' group='{ echo pushed; exit 0; }'
+  reads_case "a comment that ends in a backslash" 1 '# push the result \
+git push origin master || true' swallowed
+  reads_case "a comment after a continued line" 1 'git push \
+  origin +HEAD:master # note \
+echo done' force
+  reads_case "a subshell of two commands with || true" 1 '( git push origin master; echo ok ) || true' swallowed
+  reads_case "a brace group of two commands with ||" 1 '{ git push origin master; echo ok; } || echo bad' swallowed
+  reads_case "an if with || true" 1 'if true; then git push origin master; fi || true' swallowed
+  reads_case "a loop with || true" 1 'for f in a; do git push origin master; done || true' swallowed
+  reads_case "a group with && and more commands" 1 '{ git push origin master; echo ok; } && echo sent
+echo done' swallowed
+  reads_case "a group piped with the default shell" 1 '{ git push origin master; echo ok; } | tee log' swallowed
+  reads_case "a group piped under pipefail" 0 'set -euo pipefail
+{ git push origin master; echo ok; } | tee log'
+  reads_case "a pipefail group with || true" 1 'set -euo pipefail
+{ git push origin master; echo ok; } | tee log || true' swallowed
+  reads_case "a group with a loud ||" 1 '{ git push origin master; echo ok; } || { echo bad; exit 1; }' swallowed
+  reads_case "a one-command group with a loud ||" 0 '{ git push origin master; } || { echo bad; exit 1; }'
+  reads_case "a push that exits by itself inside a group" 0 '{ git push origin master || exit 1; echo ok; } || true'
+  reads_case "a subshell keeps its own exit" 1 '( git push origin master || exit 1; echo ok ) || true' swallowed
+  run_case "a push in a function" 3 "$(push_wf 'p() { git push origin master; }
+p || true' "$SERIAL")"
+  run_case "a push in a keyword function" 3 "$(push_wf 'function p {
+  git push origin master
+}
+p || true' "$SERIAL")"
+
+  reads_case "a worktree diff proves nothing landed" 1 'git commit -am x
+for attempt in 1 2 3; do
+  git pull --rebase origin master
+  if git diff --quiet; then exit 0; fi
+  git push origin HEAD:master && exit 0
+done
+exit 1' silent-exit
+  reads_case "a diff with the remote branch is proof" 0 'git commit -am x
+for attempt in 1 2 3; do
+  git pull --rebase origin master
+  if git diff --quiet origin/master HEAD; then exit 0; fi
+  git push origin HEAD:master && exit 0
+done
+exit 1'
+
+  reads_case "an exit 1 for another reason after the loop" 1 "$loop
+if [ -z \"\$X\" ]; then exit 1; fi
+echo done" swallowed
+  reads_case "an exit 0 before the exit 1 after the loop" 1 "$loop
+exit 0
+exit 1" swallowed
+  reads_case "a conditional exit 0 before the exit 1" 1 "$loop
+[ -z \"\$X\" ] && exit 0
+exit 1" swallowed
+  reads_case "an exit 1 keyed by a flag the loop sets" 0 "pushed=0
+${loop/break/"$flag"}
+if [ \"\$pushed\" -ne 1 ]; then echo failed; exit 1; fi"
+  reads_case "an exit 1 behind || on that flag" 0 "pushed=0
+${loop/break/"$flag"}
+[ \"\$pushed\" = 1 ] || { echo failed; exit 1; }"
+  reads_case "a loop in an else with the exit after fi" 0 "if git diff --cached --quiet; then
+  exit 0
+else
+  git commit -am x
+  ${loop/break/"exit 0"}
+fi
+exit 1"
+
+  dest_case "tags only" 0 'git push origin --tags'
+  dest_case "tags and the branch" 1 'git push origin HEAD --tags'
+  dest_case "a branch made in the step" 0 'git checkout -b bot/x
+git commit -am x
+git push -u origin HEAD'
+  dest_case "a branch made with switch" 0 'git switch -c "bot/$RUN"
+git push -u origin HEAD'
+  dest_case "a branch made only sometimes" 1 'if [ -n "$X" ]; then git checkout -b bot/x; fi
+git push -u origin HEAD'
+  dest_case "back on master" 1 'git checkout -b bot/x
+git checkout master
+git push'
+  dest_case "a file checkout keeps the branch" 1 'git checkout notes.txt
+git push'
+  local wf
+  wf="$(push_wf 'git checkout master
+git push || true' "$SERIAL")"
+  mutate "$wf" "$wf.pages" 'ref: ${{ github.ref_name }}' 'ref: gh-pages'
+  run_case "a gh-pages checkout that moves to master" 1 "$wf.pages"
+  h_contains "gh-pages to master: rule id" "$out" ": swallowed:"
+
+  reads_case "exit 0 after a bare push" 0 'git pull --rebase origin master
+git push origin master
+exit 0'
+  reads_case "exit 0 after a push that set +e hides" 1 'set +e
+git pull --rebase origin master
+git push origin master
+exit 0' silent-exit
+  reads_case "&& group that ends in exit 0" 0 "${loop/break/"$group"}
+exit 1"
+  reads_case "&& chain that ends in exit 0" 0 "${loop/break/"echo pushed && exit 0"}
+exit 1"
+  reads_case "a chain broken by || is no proof" 1 "${loop/break/"echo pushed || echo no && exit 0"}
+exit 1" silent-exit
+  reads_case "|| exit \$? passes" 0 'git push origin master || exit $?'
+  reads_case "|| exit passes" 0 'git push origin master || exit'
+  reads_case "exit \$? after another command hides it" 1 'git push origin master || { echo bad; exit $?; }' swallowed
+
+  # A pin covers the exit in its conflict block and no other.
+  mkdir -p "$TMP/pin-moved"
+  mutate "$MASTER" "$TMP/pin-moved/tests.yml" 'if ! git pull --rebase origin master; then
+              # Only' 'if [ -n "$SKIP" ]; then
+              # Only'
+  run_case "a pinned job with its exit outside a conflict" 1 "$TMP/pin-moved/tests.yml"
+  h_contains "pin: moved exit: rule id" "$out" "job regen-codebase-map: silent-exit"
+  # A pull can also fail on the network or auth, so the pin needs the conflict test too.
+  local test='if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then' other
+  python3 - "$MASTER" "$TMP/map-only.yml" "$test" <<'PY'
+import sys
+src, out, test = sys.argv[1:]
+text = open(src, encoding="utf-8").read()
+at = text.index("  regen-codebase-map:")
+assert text[at:].count(test) == 1
+open(out, "w", encoding="utf-8").write(text[:at] + text[at:].replace(test, "if CONFLICT_TEST; then"))
+PY
+  for other in 'true' '[ ! -d .git/rebase-merge ]' '[ -d .git/rebase-merge ] || true'; do
+    mutate "$TMP/map-only.yml" "$TMP/pin-moved/tests.yml" CONFLICT_TEST "$other"
+    run_case "a pinned job that exits 0 after a failed pull when $other" 1 "$TMP/pin-moved/tests.yml"
+    h_contains "pin: $other: rule id" "$out" "job regen-codebase-map: silent-exit"
+  done
+  mutate "$TMP/map-only.yml" "$TMP/pin-moved/tests.yml" CONFLICT_TEST '[ -d .git/rebase-merge ]'
+  run_case "a pinned job that exits 0 only on a stopped rebase" 0 "$TMP/pin-moved/tests.yml"
+}
+
+# A commit that never reaches master, though every push the step runs succeeds.
+case_lost_work() {
+  local wf earlier
+  # later_case <label> <want> <push-step-body> [rule]: an earlier step commits.
+  earlier='        run: |
+          git add a
+          git commit -m x
+      - name: push it'
+  later_case() {
+    wf="$(push_wf "$3" "" "$earlier")"
+    run_case "earlier commit: $1" "$2" "$wf"
+    [ -z "${4:-}" ] || h_contains "earlier commit: $1: rule id" "$out" ": $4:"
+  }
+  local push_loop='for attempt in 1 2 3; do
+  git pull --rebase origin master
+  if git push; then exit 0; fi
+done
+exit 1'
+  later_case "a plain retry loop passes" 0 "$push_loop"
+  later_case "a quiet diff that exits fails" 1 "git diff --quiet && exit 0
+$push_loop" silent-exit
+  later_case "a quiet staged diff that exits fails" 1 "if git diff --cached --quiet; then exit 0; fi
+$push_loop" silent-exit
+  later_case "a diff against master passes" 0 "git fetch origin master
+git diff --quiet FETCH_HEAD && exit 0
+$push_loop"
+  later_case "a reset before the push fails" 1 "git fetch origin master
+git reset --hard origin/master
+$push_loop" lost-commit
+  earlier+='
+        run: |
+          echo between
+      - uses: actions/checkout@v7
+      - name: start over'
+  later_case "a new checkout starts clean" 0 "git diff --quiet && exit 0
+$push_loop"
+
+  # loop_case <label> <want> <loop-body> [rule] [before]
+  loop_case() {
+    wf="$(push_wf "${5:-}
+for attempt in 1 2 3; do
+$3
+done
+exit 1")"
+    run_case "lost work: $1" "$2" "$wf"
+    [ -z "${4:-}" ] || h_contains "lost work: $1: rule id" "$out" ": $4:"
+  }
+  loop_case "rebase --skip fails" 1 '  git pull --rebase origin master || git rebase --skip
+  git push && exit 0' lost-commit 'git commit -m x'
+  loop_case "rebase --skip after a commit in the loop fails" 1 '  git commit --allow-empty -m x
+  git pull --rebase origin master || git rebase --skip
+  git push && exit 0' lost-commit
+  loop_case "rebase --skip after the push fails" 1 '  git push && exit 0
+  git pull --rebase origin master || git rebase --skip' lost-commit 'git commit -m x'
+  loop_case "rebase --skip and a new commit passes" 0 '  git pull --rebase origin master || git rebase --skip
+  bin/gen
+  git commit -am x || true
+  git push && exit 0' "" 'git commit -m x'
+  loop_case "a reset that starts the next attempt passes" 0 '  bin/gen
+  git commit -am x
+  git pull --rebase origin master || { git rebase --abort; git reset --hard origin/master; continue; }
+  git push && exit 0'
+  loop_case "an attempt that keeps the last commit fails" 1 '  git pull --rebase origin master
+  make regen
+  git add f
+  git diff --cached --quiet && exit 0
+  git commit -m x
+  git push && exit 0' silent-exit
+  loop_case "an attempt that rebuilds from master passes" 0 '  git fetch origin master
+  git reset --hard origin/master
+  make regen
+  git add f
+  git diff --cached --quiet && exit 0
+  git commit -m x
+  git push && exit 0'
+
+  local move
+  for move in 'git checkout origin/master' 'git checkout --detach FETCH_HEAD' 'git switch --detach origin/master' \
+    'git checkout -q origin/master 2>/dev/null' 'git checkout -B master origin/master' 'git checkout -b try origin/master'; do
+    loop_case "$move after the push fails" 1 "  if git push origin HEAD:master; then exit 0; fi
+  git fetch origin
+  $move" lost-commit 'git commit -m x'
+  done
+  for move in 'git checkout origin/master -- docs/map.md' 'git checkout origin/master docs/map.md' 'git checkout master'; do
+    loop_case "$move keeps the commit" 0 "  if git push origin HEAD:master; then exit 0; fi
+  git pull --rebase origin master
+  $move" "" 'git commit -m x'
+  done
+  # A fetch updates only the remote ref, so the next push is rejected the same way.
+  loop_case "a retry that only fetches fails" 1 '  git fetch origin master
+  git push && exit 0' no-retry 'git commit -m x'
+  loop_case "a fetch and an aborted rebase fails" 1 '  git fetch origin master
+  git rebase --abort || true
+  git push && exit 0' no-retry 'git commit -m x'
+  loop_case "a fetch and a reset to the own commit fails" 1 '  git fetch origin master
+  git reset --hard HEAD
+  git push && exit 0' no-retry 'git commit -m x'
+  for move in 'git rebase origin/master' 'git rebase FETCH_HEAD' 'git merge --no-edit origin/master' 'git rebase "origin/$b"' 'git rebase'; do
+    loop_case "a fetch and $move passes" 0 "  git fetch origin master
+  $move
+  git push && exit 0" "" 'git commit -m x'
+  done
+  loop_case "a detached checkout before a cherry-pick passes" 0 '  if git push origin HEAD:master; then exit 0; fi
+  git fetch origin
+  git checkout --detach FETCH_HEAD
+  git cherry-pick "$sha"' "" 'git commit -m x
+sha=$(git rev-parse HEAD)'
+
+  reads_case "a reset after a failed rebase drops the commit" 1 'git commit -m x
+git pull --rebase origin master || { git rebase --abort; git reset --hard origin/master; }
+git push origin master' lost-commit
+  reads_case "a reset that then exits 1 passes" 0 'git commit -m x
+git pull --rebase origin master || { git rebase --abort; git reset --hard origin/master; exit 1; }
+git push origin master'
+  reads_case "a cherry-pick after the reset passes" 0 'git commit -m x
+sha=$(git rev-parse HEAD)
+git fetch origin master
+git reset --hard FETCH_HEAD
+git cherry-pick "$sha"
+git push origin master'
+  # Every way to move the branch to the remote commit loses the waiting commit.
+  local cmd
+  for cmd in 'git reset --hard' 'git reset' 'git reset --keep' 'git reset --soft' \
+    'git checkout -B master' 'git switch -C master' 'git switch --force-create master'; do
+    loop_case "$cmd in a retry fails" 1 "  git push && exit 0
+  git fetch origin master
+  $cmd origin/master" lost-commit 'git commit -m x'
+    loop_case "$cmd and a new commit passes" 0 "  git fetch origin master
+  $cmd origin/master
+  make regen
+  git add f
+  git commit -m x
+  git push && exit 0"
+  done
+  loop_case "a keep reset with no commit in sight fails" 1 '  git push && exit 0
+  git fetch origin master
+  git reset --keep origin/master' lost-commit
+  loop_case "a reset of one path passes" 0 '  git pull --rebase origin master
+  git reset origin/master -- f
+  git push && exit 0' "" 'git commit -m x'
+
+  reads_case "a second commit after a landed push passes" 0 'git commit -m x
+git push origin master
+make regen
+git add f
+git diff --cached --quiet && exit 0
+git commit -m y
+git push origin master'
+  reads_case "a second commit after a landed loop passes" 0 'git commit -m x
+until git push origin master; do git pull --rebase origin master; done
+make regen
+git add f
+git diff --cached --quiet && exit 0
+git commit -m y
+git push origin master'
+}
+
+# A failed pull or rebase that skips the push, with the step still green.
+case_skipped_push() {
+  local loop='for attempt in 1 2 3; do
+    if git push; then exit 0; fi
+    git pull --rebase origin master
+  done
+  exit 1'
+  # skip_case <label> <want> <run-body>: one serialized push job, on the branch tip.
+  skip_case() {
+    reads_case "skipped push: $1" "$2" "git commit -m x
+$3" "$([ "$2" -eq 0 ] || printf silent-exit)"
+  }
+  skip_case "else runs off the end around a loop" 1 "if git pull --rebase origin master; then
+  $loop
+else
+  git rebase --abort
+  echo skipping
+fi"
+  skip_case "else exits 0 around a loop" 1 "if git pull --rebase origin master; then
+  $loop
+else
+  git rebase --abort
+  exit 0
+fi"
+  skip_case "else exits 1 around a loop" 0 "if git pull --rebase origin master; then
+  $loop
+else
+  git rebase --abort
+  exit 1
+fi"
+  skip_case "else runs off the end" 1 'if git pull --rebase origin master; then
+  git push
+else
+  echo skip
+fi'
+  skip_case "no else" 1 'if git pull --rebase origin master; then
+  git push
+fi'
+  skip_case "a negated pull" 1 'if ! git pull --rebase origin master; then
+  echo skip
+else
+  git push
+fi'
+  skip_case "a negated pull that exits 1" 0 'if ! git pull --rebase origin master; then
+  echo stop
+  exit 1
+else
+  git push
+fi'
+  skip_case "an exit behind an unrelated test" 1 'if git pull --rebase origin master; then
+  git push
+else
+  [ -f log ] || exit 1
+fi'
+  skip_case "exit 1 after the if" 0 'if git pull --rebase origin master; then
+  git push
+  exit 0
+fi
+exit 1'
+  skip_case "a flag read after the if" 0 'if git pull --rebase origin master; then
+  git push
+  pushed=1
+fi
+[ "$pushed" = 1 ] || exit 1'
+  skip_case "an elif that pushes, then exit 1" 0 'if git pull --rebase origin master; then
+  git push
+elif git pull --no-rebase origin master; then
+  git push
+else
+  exit 1
+fi'
+  skip_case "an elif that runs off the end" 1 'if git pull --rebase origin master; then
+  git push
+elif [ -f a ]; then
+  echo skip
+else
+  exit 1
+fi'
+  skip_case "an if that tests no pull" 0 'git pull --rebase origin master
+if [ -f a ]; then
+  git push
+fi'
+  reads_case "a negated push hides a rejection" 1 'git pull --rebase origin master
+! git push' swallowed
+  skip_case "a && chain with more after it" 1 'git pull --rebase origin master && git push
+echo done'
+  skip_case "a && chain that ends the step" 0 'git pull --rebase origin master && git push'
+}
+
+# hides_case <label> <want> <run-body>: a queued job whose failed push must fail the step.
+hides_case() {
+  run_case "guarded exit: $1" "$2" "$(push_wf "git pull --rebase origin master
+$3" "$SERIAL")"
+  [ "$2" -eq 0 ] || h_contains "guarded exit: $1: rule id" "$out" ": swallowed:"
+}
+
+# helper_case <label> <want> <before-commit> <after-commit> <on-conflict>: an exit inside a function.
+helper_case() {
+  run_case "helper exit: $1" "$2" "$(push_wf "$3
+git commit -am x
+$4
+for i in 1 2 3; do
+  git push && exit 0
+  git pull --rebase || { git rebase --abort; $5; }
+done
+exit 1")"
+  [ "$2" -eq 0 ] || h_contains "helper exit: $1: rule id" "$out" ": silent-exit:"
+}
+
+case_helper_exit() {
+  local fn
+  for fn in 'skip() { exit 0; }' 'function skip { exit 0; }' 'function skip() { exit 0; }'; do
+    helper_case "$fn above the commit" 1 "$fn" : skip
+  done
+  helper_case "a function that calls another" 1 'end() { exit 0; }
+skip() { end; }' : skip
+  helper_case "called before the loop" 1 'skip() { exit 0; }' '[ -f a ] || skip' 'exit 1'
+  helper_case "a loud function" 0 'die() { exit 1; }' : die
+  helper_case "a function that returns" 0 'log() { return 0; }' log 'exit 1'
+  helper_case "called before the commit" 0 'skip() { exit 0; }
+[ -f a ] || skip' : 'exit 1'
+}
+
+case_guarded_exit() {
+  hides_case "behind an unrelated if" 1 'if ! git push; then
+  if [ -n "$X" ]; then
+    exit 1
+  fi
+fi'
+  hides_case "behind an unrelated &&" 1 'if ! git push; then
+  [ -n "$X" ] && exit 1
+fi
+echo done'
+  hides_case "behind an unrelated && after the if" 1 'if ! git push; then echo no; fi
+[ -n "$X" ] && exit 1
+echo done'
+  hides_case "behind an unrelated && in braces" 1 'git push || { [ -n "$X" ] && exit 1; echo no; }'
+  hides_case "after an exit 0 behind an unrelated test" 1 'if ! git push; then
+  [ -n "$X" ] && exit 0
+  exit 1
+fi'
+  hides_case "in one of two branches" 1 'if ! git push; then
+  if [ -n "$X" ]; then exit 1; else echo no; fi
+fi'
+  hides_case "behind a quiet diff of the working tree" 1 'if ! git push; then
+  git diff --quiet || exit 1
+fi'
+  hides_case "behind a quiet diff against the remote" 0 'if ! git push; then
+  git fetch origin master
+  git diff --quiet origin/master || exit 1
+fi'
+  hides_case "in both branches" 0 'if ! git push; then
+  if [ -n "$X" ]; then exit 1; else exit 2; fi
+fi'
+  hides_case "with no guard" 0 'if ! git push; then
+  echo no
+  exit 1
+fi'
+  hides_case "after an echo" 0 'if ! git push; then
+  echo no && exit 1
+fi'
+  hides_case "after an echo in braces" 0 'git push || { echo no && exit 1; }'
+  hides_case "after a second push" 0 'if ! git push; then
+  git pull --rebase && git push || exit 1
+fi'
+  hides_case "after a second push in braces" 0 'git push || { git pull --rebase && git push || { echo no; exit 1; }; }'
+  hides_case "keyed by a flag of the push" 0 'if git push; then pushed=1; fi
+if [ "$pushed" != 1 ]; then exit 1; fi'
+  hides_case "in the else branch" 0 'if git push; then echo ok; else exit 1; fi'
+}
+
+case_yaml_comments() {
+  local wf
+  wf="$(push_wf 'git pull --rebase origin master
+git push' "$SERIAL" '        continue-on-error: false # keep')"
+  run_case "comment after continue-on-error: false" 0 "$wf"
+  wf="$(push_wf 'git pull --rebase origin master
+git push' "$SERIAL" '        continue-on-error: true # keep')"
+  run_case "comment after continue-on-error: true" 1 "$wf"
+  h_contains "comment after true: rule id" "$out" ": swallowed:"
+  wf="$(push_wf 'git pull --rebase origin master
+git push' '    concurrency:
+      group: master-writer # not keyed by github.sha')"
+  run_case "comment after a group" 0 "$wf"
+  wf="$(push_wf 'git pull --rebase origin master
+git push' '    concurrency:
+      group: "w #${{ github.sha }}" # queue')"
+  run_case "a # inside a quoted group" 1 "$wf"
+  h_contains "a quoted group: rule id" "$out" ": no-retry:"
+  wf="$(push_wf 'git push' '    concurrency:
+      group: writer
+        ${{ github.sha }}')"
+  run_case "a group on two lines keyed by commit" 1 "$wf"
+  wf="$(push_wf 'git push' '    concurrency: writer
+      ${{ github.sha }}')"
+  run_case "a one-value concurrency on two lines keyed by commit" 1 "$wf"
+  wf="$(push_wf 'git push' '    concurrency: >-
+      writer-${{ github.sha }}')"
+  run_case "a folded one-value concurrency keyed by commit" 1 "$wf"
+}
+
+# serial_case <label> <want> <rule> <run-body>: a job in a concurrency group.
+serial_case() {
+  run_case "$1" "$2" "$(push_wf "$4" "$SERIAL")"
+  [ "$2" -ne 1 ] || h_contains "$1: rule id" "$out" ": $3:"
+}
+
+case_substitution() {
+  local sub want text push='git push origin master 2>&1'
+  # shellcheck disable=SC2016
+  for sub in '$(git branch --show-current)' '$(basename "$(git symbolic-ref HEAD)")' \
+    '`git branch --show-current`' '"$(git branch --show-current)"'; do
+    serial_case "a hidden push to $sub" 1 swallowed "git pull --rebase origin master
+git push origin $sub || true"
+    serial_case "a piped push to $sub" 1 swallowed "git pull --rebase origin master
+git push origin $sub | tee log"
+    serial_case "a background push to $sub" 1 swallowed "git pull --rebase origin master
+git push origin $sub & wait"
+    serial_case "a forced push to $sub" 1 force "git pull --rebase origin master
+git push origin $sub --force"
+    serial_case "a plain push to $sub" 0 - "git pull --rebase origin master
+git push origin $sub"
+  done
+  serial_case "a push inside a substitution still counts" 1 swallowed 'git pull --rebase origin master
+out=$(git push origin master 2>&1) || true'
+  serial_case "arithmetic with a comparison" 0 - 'git pull --rebase origin master
+echo $(( (1 + 2) < 4 ))
+git push origin master'
+  while IFS='|' read -r want text; do
+    serial_case "status of: $text" "$want" "$([ "$want" = 1 ] && echo swallowed || echo -)" "git pull --rebase origin master
+${text//PUSH/"$push"}
+echo done"
+  done <<'ROWS'
+0|OUT=$(PUSH)
+0|A=1 OUT=$(PUSH)
+0|export OUT; OUT=$(PUSH)
+0|export A=$(date); OUT=$(PUSH)
+1|export OUT=$(PUSH)
+1|declare -x OUT=$(PUSH)
+1|readonly A=1 OUT=$(PUSH)
+1|export A=$(date) OUT=$(PUSH)
+1|echo $(PUSH)
+1|OUT=$(PUSH) make
+ROWS
+}
+
+# case_loop <label> <want> <text after the loop>: a retry loop, then <text>.
+case_loop() {
+  run_case "case: $1" "$2" "$(loop_wf '  git pull --rebase origin master && git push && exit 0' "$3")"
+  [ "$2" -ne 1 ] || h_contains "case: $1: rule id" "$out" ": ${4:-no-retry}:"
+}
+
+case_case_arms() {
+  case_loop "only one arm fails" 1 'case "$GITHUB_EVENT_NAME" in workflow_dispatch) exit 1 ;; *) echo gave up ;; esac'
+  case_loop "no arm for the rest" 1 'case "$GITHUB_EVENT_NAME" in
+  workflow_dispatch|push) exit 1 ;;
+esac'
+  case_loop "an empty arm" 1 'case "$GITHUB_EVENT_NAME" in
+  schedule) ;;
+  *) exit 1 ;;
+esac'
+  case_loop "the default arm passes" 1 'case "$X" in
+  (a) exit 1 ;;
+  (*) : ;;
+esac'
+  case_loop "every arm fails" 0 'case "$GITHUB_EVENT_NAME" in
+  workflow_dispatch) echo "by hand"; exit 1 ;;
+  *) echo "gave up"
+     exit 1
+esac'
+  case_loop "a failure after it" 0 'case "$X" in a) echo a ;; b | c) echo b ;; esac
+exit 1'
+  case_loop "a case inside an if" 1 'if [ -n "$X" ]; then
+  case "$X" in a) exit 1 ;; esac
+else
+  exit 1
+fi'
+  case_loop "an if inside a case" 0 'case "$X" in
+  a) if [ -n "$Y" ]; then exit 1; else exit 2; fi ;;
+  *) exit 1 ;;
+esac'
+  serial_case "an exit in one arm before the push" 1 silent-exit 'git commit -am x
+case "$X" in skip) exit 0 ;; esac
+git pull --rebase origin master
+git push'
+  serial_case "a push in one arm" 0 - 'git pull --rebase origin master
+case "$X" in a) git push ;; *) exit 1 ;; esac'
+  serial_case "a hidden push in one arm" 1 swallowed 'git pull --rebase origin master
+case "$X" in a) git push || true ;; esac'
+  serial_case "a hidden case" 1 swallowed 'git pull --rebase origin master
+case "$X" in a) git push ;; esac || true'
+  run_case "a case with no esac is unreadable" 3 "$(push_wf 'case "$X" in a) git push ;;' "$SERIAL")"
+  run_case "a loop word is still a word in a subject" 0 "$(push_wf 'case done in done) echo x ;; esac
+git pull --rebase origin master
+git push' "$SERIAL")"
+}
+
+case_empty_fields() {
+  local key wf body='git pull --rebase origin master
+git push origin HEAD:master'
+  group_keys() { printf '    concurrency:\n      group: %s' "$1"; }
+  for key in github.event.pull_request.number github.event.number github.head_ref; do
+    wf="$(push_wf "$body" "$(group_keys "\${{ github.workflow }}-\${{ $key || github.ref }}")")"
+    run_case "$key is empty in a push run" 0 "$wf"
+    mutate "$wf" "$wf.pr" 'on: push' 'on: [push, pull_request]'
+    run_case "$key differs between pull requests" 1 "$wf.pr"
+    h_contains "$key differs between pull requests: rule id" "$out" ": no-retry:"
+    mutate "$wf.pr" "$wf.if" '    concurrency:' "    if: github.event_name == 'push' && github.actor != 'x'
+    concurrency:"
+    run_case "$key in a job that only a push runs" 0 "$wf.if"
+    mutate "$wf.pr" "$wf.or" '    concurrency:' "    if: github.event_name == 'push' || github.actor != 'x'
+    concurrency:"
+    run_case "$key in a job that a push or an actor runs" 1 "$wf.or"
+    mutate "$wf.pr" "$wf.ref" '    concurrency:' "    if: github.ref == 'refs/heads/master'
+    concurrency:"
+    run_case "$key in a job that only master runs" 0 "$wf.ref"
+    mutate "$wf.ref" "$wf.target" 'on: [push, pull_request]' 'on: [push, pull_request_target]'
+    run_case "$key when a target run has the ref of master" 1 "$wf.target"
+    mutate "$wf" "$wf.call" 'on: push' 'on: [push, workflow_call]'
+    run_case "$key in a called workflow" 1 "$wf.call"
+    run_case "a group that is only $key" 1 "$(push_wf "$body" "$(group_keys "\${{ $key }}")")"
+    run_case "a fixed prefix and $key" 0 "$(push_wf "$body" "$(group_keys "x-\${{ $key }}")")"
+  done
+}
+
+# break_case <label> <want> <loop-body> [after]
+break_case() {
+  run_case "break: $1" "$2" "$(loop_wf "$3" "${4:-exit 1}")"
+  [ "$2" -ne 1 ] || h_contains "break: $1: rule id" "$out" ": silent-exit:"
+}
+
+case_loud_break() {
+  local stop='  git pull --rebase origin master || { git rebase --abort; break; }
+  git push && exit 0'
+  break_case "then exit 1" 0 "$stop"
+  break_case "then a message and exit 1" 0 "$stop" 'echo "::error::gave up"
+exit 1'
+  break_case "then exit 0" 1 "$stop" 'exit 0'
+  break_case "then an exit that a guard skips" 1 "$stop" '[ -z "$X" ] || exit 1'
+  break_case "then exit 1 unless pushed" 0 '  git pull --rebase origin master || { git rebase --abort; break; }
+  if git push; then pushed=1; break; fi' '[ -n "$pushed" ] || exit 1'
+  break_case "with the flag set by the conflict too" 1 '  git pull --rebase origin master || { git rebase --abort; pushed=1; break; }
+  if git push; then pushed=1; break; fi' '[ -n "$pushed" ] || exit 1'
+  break_case "of an inner loop" 1 '  git pull --rebase origin master || for x in a b; do break; done
+  git push && exit 0'
+}
+
+case_failed_rebase() {
+  serial_case "a hidden rebase, then HEAD:master" 1 swallowed 'git pull --rebase origin master || true
+git push origin HEAD:master'
+  serial_case "a rebase behind an echo" 1 swallowed 'git pull --rebase origin master || echo conflict
+git push origin HEAD:refs/heads/master'
+  serial_case "a hidden fetch and rebase" 1 swallowed 'git pull
+git fetch origin && git rebase origin/master || true
+git push origin HEAD:master'
+  run_case "a hidden rebase inside a loop" 1 "$(push_wf 'for i in 1 2 3; do
+  git pull --rebase origin master || true
+  git push origin HEAD:master && exit 0
+done
+exit 1' "$SERIAL")"
+  h_contains "a hidden rebase inside a loop: rule id" "$out" ": swallowed:"
+  # git rejects these pushes after a conflict, so the step goes red.
+  serial_case "a hidden rebase, then the branch by name" 0 - 'git pull --rebase origin master || true
+git push origin master'
+  serial_case "a hidden merge" 0 - 'git pull --no-rebase origin master || true
+git push origin HEAD:master'
+  serial_case "a rebase that fails the step" 0 - 'git pull --rebase origin master
+git push origin HEAD:master'
+  serial_case "a rebase that is aborted" 0 - 'git pull --rebase origin master || { git rebase --abort; exit 1; }
+git push origin HEAD:master'
+}
+
+# early_case <label> <want> <before-the-loop> [push line]: a retry loop after some other commands.
+early_case() {
+  run_case "$1" "$2" "$(push_wf "$3
+for attempt in 1 2 3; do
+  ${4:-git push origin HEAD:master && exit 0}
+  git pull --rebase origin master
+done
+exit 1")"
+  [ "$2" -ne 1 ] || h_contains "$1: rule id" "$out" "no-retry"
+}
+
+case_early_rebase() {
+  local pull='git pull --rebase origin master'
+  # The rebase stops on the upstream commit, so the first push sends nothing and passes.
+  early_case "a hidden rebase before the loop" 1 "git commit -am x
+$pull || echo failed"
+  early_case "a hidden fetch and rebase before the loop" 1 "git commit -am x
+git fetch origin && git rebase origin/master || true"
+  early_case "a hidden rebase before the loop, in a loop of its own" 1 "git commit -am x
+for n in 1 2 3; do
+  $pull && break
+  sleep 5
+done"
+  early_case "a rebase before the loop that fails the step" 0 "git commit -am x
+$pull"
+  early_case "a rebase before the loop that is aborted" 0 "git commit -am x
+$pull || git rebase --abort"
+  early_case "a rebase before the loop that exits" 0 "git commit -am x
+$pull || { echo failed; exit 1; }"
+  early_case "a rebase before the loop whose own last try exits" 0 "git commit -am x
+for n in 1 2 3; do
+  $pull && break
+  [ \"\$n\" -eq 3 ] && exit 1
+  sleep 5
+done"
+  early_case "a rebase before the loop that a test looks for" 0 "git commit -am x
+$pull || true
+if [ -d .git/rebase-merge ]; then exit 1; fi"
+  early_case "a hidden rebase with no commit yet" 0 "$pull || true
+git commit -am x"
+  early_case "a hidden merge before the loop" 0 "git commit -am x
+git pull --no-rebase origin master || true"
+  early_case "a hidden rebase, then the branch by name" 0 "git commit -am x
+$pull || true" 'git push origin master && exit 0'
+  run_case "a hidden rebase, then a loop that rebuilds" 0 "$(push_wf "git commit -am x
+$pull || true
+for attempt in 1 2 3; do
+  git fetch origin master
+  git reset --hard origin/master
+  make all
+  git commit -am x
+  git push origin HEAD:master && exit 0
+done
+exit 1")"
+}
+
+# steps_case <label> <want> <first-step keys and body> [second-step keys] [second-step body]
+# Two steps of one job in a concurrency group. Each line is whole YAML below the step.
+steps_case() {
+  write_wf "name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+$SERIAL
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ github.ref_name }}
+      - name: sync
+        id: sync
+$3
+      - name: push
+${4:-}
+        run: |
+${5:-          git push origin HEAD:master}
+" > "$TMP/steps.path"
+  run_case "$1" "$2" "$(cat "$TMP/steps.path")"
+  [ "$2" -ne 1 ] || h_contains "$1: rule id" "$out" ": swallowed:"
+}
+
+case_early_step() {
+  local body='        run: |
+          git commit -am x
+          git pull --rebase origin master'
+  steps_case "a hidden rebase in an earlier step" 1 "$body || true"
+  steps_case "a rebase in a step that may fail" 1 "        continue-on-error: true
+$body"
+  steps_case "a rebase that exits in a step that may fail" 1 "        continue-on-error: true
+$body || exit 1"
+  steps_case "a hidden rebase two steps before the push" 1 "$body || true
+      - run: echo ready"
+  steps_case "a hidden rebase in an earlier step, then a retry loop" 1 "$body || true" '' \
+    '          for i in 1 2 3; do
+            git push origin HEAD:master && exit 0
+            git pull --rebase origin master
+          done
+          exit 1'
+  steps_case "a rebase that fails its own step" 0 "$body"
+  steps_case "a rebase aborted in its own step" 0 "$body || git rebase --abort"
+  steps_case "a rebase aborted in the push step" 0 "$body || true" '' '          git rebase --abort || true
+          git push origin HEAD:master'
+  steps_case "a rebase aborted in a step between" 0 "$body || true
+      - run: git rebase --abort || true"
+  steps_case "a push that waits for the result of the step" 0 "        continue-on-error: true
+$body" "        if: steps.sync.outcome == 'success'"
+  steps_case "a fresh checkout after the hidden rebase" 0 "$body || true
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ github.ref_name }}"
+}
+
+case_retry_wait() {
+  local side
+  # `after` is where bash goes when the push fails: only the next attempt.
+  for side in 'sleep 5' '{ echo retry; sleep 5; }' 'continue' 'echo retry && sleep 5' 'sleep 5 || true'; do
+    run_case "retry_wait: push && exit 0 || $side passes" 0 "$(loop_wf "  git pull --rebase origin master
+  git push origin HEAD:master && exit 0 || $side")"
+  done
+  for side in 'break' 'exit 0' '{ sleep 5; exit 0; }' 'sleep 5 && exit 0' 'exec true'; do
+    run_case "retry_wait: push && exit 0 || $side fails" 1 "$(loop_wf "  git pull --rebase origin master
+  git push origin HEAD:master && exit 0 || $side")"
+    h_contains "retry_wait: $side names the rule" "$out" "swallowed"
+  done
+  run_case "retry_wait: leaving an outer loop fails" 1 "$(push_wf 'for a in 1 2; do
+  for b in 1 2 3; do
+    git pull --rebase origin master
+    git push origin HEAD:master && exit 0 || continue 2
+  done
+  exit 1
+done')"
+  serial_case "retry_wait: no loop, so the wait hides the push" 1 swallowed \
+    'git push origin HEAD:master && exit 0 || sleep 5'
+}
+
+case_quoted_hash() {
+  # A `#` line inside a quoted message is text, so the quotes around it still pair up.
+  serial_case "a hash line in two messages hides nothing" 1 swallowed 'git commit -m "a
+# b"
+git push origin HEAD:master || true
+git commit --amend -m "c
+# d"'
+  serial_case "a hash line in one message still lexes" 0 - 'git commit -m "a
+# b"
+git push origin HEAD:master'
+  serial_case "a comment line with a quote is dropped" 0 - "git commit -m a
+  # don't push twice
+git push origin HEAD:master"
+  serial_case "a comment in a heredoc is not a script line" 0 - 'cat > run.sh <<EOF
+# then git push
+EOF
+chmod +x run.sh
+git push origin HEAD:master'
+}
+
+# noted_case <label> <want> <pull line> [after-the-pull] [after-the-loop]
+noted_case() {
+  serial_case "$1" "$2" swallowed "for attempt in 1 2 3; do
+  $3
+${4:-}
+  git push origin HEAD:master && exit 0
+done
+${5:-exit 1}"
+}
+
+case_noted_failure() {
+  local pull='git pull --rebase origin master'
+  noted_case "a noted failure that nothing reads" 1 "$pull || pulled=no"
+  noted_case "a noted failure in braces that nothing reads" 1 "$pull || { echo failed; pulled=no; }"
+  noted_case "a noted failure that only an echo reads" 1 "$pull || pulled=no" '  echo "pull: $pulled"'
+  noted_case "a noted success that nothing reads" 1 "$pull && pulled=yes"
+  noted_case "both results noted and not read" 1 "$pull && pulled=yes || pulled=no"
+  noted_case "a noted failure, then another variable is read" 1 "$pull || pulled=no" \
+    '  [ "$pulled_at" != no ] || continue'
+  noted_case "an if that notes a failure nothing reads" 1 "if ! $pull; then pulled=no; fi"
+  noted_case "a noted failure that a test reads" 0 "$pull || pulled=no" '  [ "$pulled" != no ] || continue'
+  noted_case "a noted failure that braces read" 0 "$pull || pulled=no" '  [ "${pulled:-yes}" = yes ] || continue'
+  noted_case "a noted failure read after the loop" 0 "$pull || pulled=no" '' '[ "$pulled" = no ] && echo stuck
+exit 1'
+  noted_case "a noted number that arithmetic reads" 0 "$pull || bad=1" '  if (( bad )); then continue; fi'
+  noted_case "a noted failure that a later step can read" 0 "$pull || pulled=no" \
+    '  echo "pulled=$pulled" >> "$GITHUB_OUTPUT"'
+  noted_case "a noted failure that is only counted" 1 "$pull || fails=\"\${fails}x\""
+  noted_case "a noted failure that only the step summary shows" 1 "$pull || pulled=no" \
+    '  echo "pull: $pulled" >> "$GITHUB_STEP_SUMMARY"'
+  noted_case "a noted failure that a pipe reads" 0 "$pull || pulled=no" \
+    '  echo "$pulled" | grep -q no && continue'
+  noted_case "a noted failure that a here-string reads" 0 "$pull || pulled=no" \
+    '  grep -q no <<< "$pulled" && continue'
+  noted_case "a noted failure that another assignment reads" 0 "$pull || pulled=no" '  state="$pulled"
+  [ "$state" != no ] || continue'
+  noted_case "a noted failure that a case reads" 0 "$pull || pulled=no" \
+    '  case "$pulled" in no) continue ;; esac'
+  noted_case "a noted success that a test reads" 0 "$pull && pulled=yes" '  [ "$pulled" = yes ] || continue'
+  noted_case "both results noted and read" 0 "$pull && pulled=yes || pulled=no" '  [ "$pulled" = yes ] || continue'
+  noted_case "an if that notes a failure a test reads" 0 "if ! $pull; then pulled=no; fi" \
+    '  [ "$pulled" != no ] || continue'
+  noted_case "a noted failure that moves on" 0 "$pull || pulled=no && continue"
+  noted_case "a noted failure in braces that moves on" 0 "$pull || { pulled=no; continue; }"
+}
+
+case_deletion() {
+  local spec
+  for spec in '--delete "$BRANCH"' '-d "$BRANCH"' '-qd "$BRANCH"' '":$BRANCH"'; do
+    run_case "a deleted branch: $spec" 0 "$(push_wf "git push origin $spec")"
+  done
+  for spec in '-q "HEAD:$BRANCH"' '-od "HEAD:$BRANCH"' '":$BRANCH" HEAD:master' ':' 'HEAD:heads/master'; do
+    run_case "not only a deletion: $spec" 1 "$(push_wf "git push origin $spec")"
+  done
+}
+
+# env_case <label> <want> <value> [run-body] [on] [job env value] [workflow env value]
+env_case() {
+  wf="$TMP/env/$ran-$((env_n += 1)).yml"
+  mkdir -p "$TMP/env"
+  {
+    printf 'name: t\non: %s\n' "${5:-pull_request}"
+    [ -z "${7:-}" ] || printf 'env:\n  TARGET: %s\n' "$7"
+    printf 'jobs:\n  build:\n    runs-on: ubuntu-26.04\n'
+    [ -z "${6:-}" ] || printf '    env:\n      TARGET: %s\n' "$6"
+    printf '    steps:\n      - uses: actions/checkout@v7\n      - name: push\n'
+    [ -z "$3" ] || printf '        env:\n          OTHER: 1\n          TARGET: %s\n' "$3"
+    printf '        run: |\n'
+    while IFS= read -r line; do printf '          %s\n' "$line"; done <<< "${4:-git push origin "HEAD:\$TARGET"}"
+  } > "$wf"
+  run_case "env: $1" "$2" "$wf"
+}
+
+case_env_assigned() {
+  local line env_n=0 push='git push origin "HEAD:$TARGET"'
+  env_case "a conditional assignment keeps the value" 1 master "if [ -n \"\$PREVIEW\" ]; then TARGET=preview; fi
+$push"
+  env_case "two fixed branches" 0 bot/a "if [ -n \"\$PREVIEW\" ]; then TARGET=bot/b; fi
+$push"
+  env_case "an assignment that always runs" 0 master "TARGET=bot/b
+$push"
+  env_case "a chained assignment can be skipped" 1 master "[ -z \"\$PREVIEW\" ] || TARGET=bot/b
+$push"
+  env_case "an appended value" 1 bot/a "if [ -n \"\$PREVIEW\" ]; then TARGET=bot/b; fi
+TARGET+=x
+$push"
+  # Another step's assignment ends with that step.
+  wf="$(env_two_steps master)"
+  run_case "env: an earlier step's assignment does not hide the value" 1 "$wf"
+  wf="$(env_two_steps bot/a)"
+  run_case "env: an earlier step's assignment beside a fixed branch" 0 "$wf"
+}
+
+# env_two_steps <value>: one step sets TARGET itself, the next takes it from `env:` and pushes.
+env_two_steps() {
+  write_wf "name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          TARGET=bot/preview
+          echo \"\$TARGET\"
+      - env:
+          TARGET: $1
+        run: |
+          git commit -am x
+          git push origin \"HEAD:\$TARGET\""
+}
+
+case_env_values() {
+  local head='${{ github.head_ref }}' line env_n=0
+  env_case "the head branch of a pull request" 0 "$head"
+  env_case "the head branch under refs/heads" 0 "$head" 'git push origin "HEAD:refs/heads/${TARGET}"'
+  env_case "the head branch, on a push" 1 "$head" '' push
+  env_case "the head branch, with a comment" 0 "$head # the pull request"
+  env_case "a fixed branch" 0 "'bot/update'" '' push
+  env_case "a quoted master" 1 '"master"'
+  env_case "the base branch" 1 '${{ github.base_ref }}'
+  env_case "an alias" 1 '*target'
+  env_case "a set value wins over the workflow value" 1 master '' '' '' bot/update
+  env_case "a job value" 0 '' '' '' "$head"
+  env_case "a workflow value" 0 '' '' '' '' "$head"
+  env_case "a job value hides the workflow value" 1 '' '' '' master bot/update
+  env_case "a step value hides the job value" 0 bot/update '' '' master
+  env_case "a job value that a step can change" 1 '' 'echo "TARGET=master" >> "$GITHUB_ENV"
+git push origin "HEAD:$TARGET"' '' bot/update
+  env_case "a value that printf changes" 1 bot/update 'printf -v TARGET %s master
+git push origin "HEAD:$TARGET"'
+  env_case "no value" 1 ''
+  # The printed hint works: the same step passes on a push once it carries the condition.
+  wf="$(push_wf 'git push origin "HEAD:$TARGET"' '' "        if: github.event_name == 'pull_request'
+        env:
+          TARGET: \${{ github.head_ref }}")"
+  run_case "env: the condition from the hint" 0 "$wf"
+}
+
+# try_loop <label> <want> <loop header> <loop body> [before the loop]: no line after the loop.
+try_loop() {
+  local wf
+  wf="$(push_wf "${5:+$5
+}$3; do
+$4
+done")"
+  run_case "try forms: $1" "$2" "$wf"
+}
+
+# The last-attempt test in the other shapes that bash accepts.
+case_try_forms() {
+  local five='for i in 1 2 3 4 5' max='for i in $(seq 1 $MAX)'
+  local at_max='  git push && exit 0
+  if [ "$i" -eq "$MAX" ]; then exit 1; fi
+  git pull --rebase'
+  # arms <last>: the push and the test are arms of one if.
+  arms() {
+    printf '  if git push; then\n    exit 0\n  elif [ "$i" -eq %s ]; then\n    exit 1\n  fi\n  git pull --rebase' "$1"
+  }
+  # nested <last>: the test sits under the else of the push.
+  nested() {
+    printf '  if git push; then\n    exit 0\n  else\n    if [ "$i" -eq %s ]; then exit 1; fi\n  fi\n  git pull --rebase' "$1"
+  }
+  # after_push <test line>: the push, the test, then the pull.
+  after_push() {
+    printf '  git push && exit 0\n%s\n  git pull --rebase' "$1"
+  }
+  try_loop "an elif" 0 "$five" "$(arms 5)"
+  try_loop "an elif on a number no attempt has" 1 "$five" "$(arms 6)"
+  try_loop "a nested else" 0 "$five" "$(nested 5)"
+  try_loop "a nested else on a number no attempt has" 1 "$five" "$(nested 6)"
+  try_loop "an elif after a second condition" 1 "$five" '  if git push; then
+    exit 0
+  elif [ -n "$STRICT" ]; then
+    echo strict
+  elif [ "$i" -eq 5 ]; then
+    exit 1
+  fi
+  git pull --rebase'
+  try_loop "an elif after a push that cannot fail" 1 "$five" '  if git push || true; then
+    echo tried
+  elif [ "$i" -eq 5 ]; then
+    exit 1
+  fi
+  git pull --rebase'
+  try_loop "an arithmetic test" 0 "$five" "$(after_push '  if (( i == 5 )); then exit 1; fi')"
+  try_loop "an arithmetic test with >=" 0 "$five" "$(after_push '  (( i >= 5 )) && exit 1')"
+  try_loop "an arithmetic number no attempt has" 1 "$five" \
+    "$(after_push '  if (( i == 6 )); then exit 1; fi')"
+  try_loop "an arithmetic test and a second condition" 1 "$five" \
+    "$(after_push '  [ -n "$STRICT" ] && (( i == 5 )) && exit 1')"
+  try_loop "an arithmetic test of another variable" 1 "$five" \
+    "$(after_push '  if (( j == 5 )); then exit 1; fi')"
+  try_loop "a C-style loop" 0 'for ((i=1;i<=5;i++))' \
+    "$(after_push '  if [ "$i" -eq 5 ]; then exit 1; fi')"
+  try_loop "a spaced C-style loop" 0 'for (( i = 1; i <= 5; i++ ))' \
+    "$(after_push '  if (( i == 5 )); then exit 1; fi')"
+  try_loop "a C-style loop that stops short" 1 'for ((i=1;i<5;i++))' \
+    "$(after_push '  if [ "$i" -eq 5 ]; then exit 1; fi')"
+  try_loop "a seq up to a variable" 0 "$max" "$at_max" 'MAX=3'
+  try_loop "a seq up to a variable that the body changes" 1 "$max" "  MAX=9
+$at_max" 'MAX=3'
+  try_loop "a seq up to another variable" 1 'for i in $(seq 1 $TRIES)' "$at_max" 'TRIES=2
+MAX=3'
+}
+
+# A flag of the push that arithmetic reads after the loop.
+case_arithmetic_flag() {
+  local after body='  git push && pushed=1 && break
+  git pull --rebase'
+  flag_case() { # label want after-the-loop
+    run_case "arithmetic flag: $1" "$2" "$(push_wf "pushed=0
+for attempt in 1 2 3; do
+$body
+done
+$3")"
+  }
+  for after in 'if (( pushed == 0 )); then exit 1; fi' '(( pushed )) || exit 1' \
+    'if ! (( pushed )); then exit 1; fi' '(( pushed == 1 )) || exit 1'; do
+    flag_case "$after" 0 "$after"
+  done
+  flag_case "a flag of something else" 1 '(( other )) || exit 1'
+  flag_case "a test that never fails the step" 1 'if (( pushed == 0 )); then echo no; fi'
+}
+
+# An `exit 1` after the loop counts only when it can run after every push was refused.
+case_dead_guard() {
+  guard_case() { # want before-the-loop value-on-success after-the-loop
+    run_case "guard after the loop: ${2:-unset}, then $4" "$1" "$(push_wf "$2
+for attempt in 1 2 3; do
+  git pull --rebase || { git rebase --abort; continue; }
+  if git push; then $3; break; fi
+done
+$4")"
+  }
+  guard_case 1 'pushed=false' 'pushed=true' '[ "$pushed" ] || exit 1'
+  guard_case 1 'pushed="false"' 'pushed=true' 'if [ -z "$pushed" ]; then exit 1; fi'
+  guard_case 1 'ok=0' 'ok=1' 'if [ $ok = 1 ]; then exit 1; fi'
+  guard_case 1 'ok=0' 'ok=1' '[ "$ok" -eq 1 ] && exit 1'
+  guard_case 1 'ok=0' 'ok=1' 'if (( ok )); then exit 1; fi'
+  guard_case 1 'ok=true' 'ok=true' '$ok || exit 1'
+  guard_case 1 'ok=0' 'ok=1' 'if [ "$ok" = 0 ]; then echo no; else exit 1; fi'
+  guard_case 1 'result=failed' 'result=ok' '[ "$result" = fail ] && exit 1'
+  guard_case 1 'ok=0' 'ok=1' 'if [ "$ok" = 0 ]; then exit 0; fi; exit 1'
+  guard_case 0 'pushed=false' 'pushed=true' '[ "$pushed" = true ] || exit 1'
+  guard_case 0 'pushed=false' 'pushed=true' 'if ! $pushed; then exit 1; fi'
+  guard_case 0 'ok=0' 'ok=1' '(( ok == 0 )) && exit 1'
+  guard_case 0 'ok=0' 'ok=1' 'if [ "$ok" = 1 ]; then echo yes; else exit 1; fi'
+  guard_case 0 '' 'ok=1' '[ "${ok:-0}" = 1 ] || exit 1'
+  guard_case 0 'result=failed' 'result=ok' 'if [ "$result" = failed ]; then exit 1; fi'
+  guard_case 0 'ok=1; ok=0' 'ok=1' '[ "$ok" = 1 ] || exit 1'
+  # The gate cannot read these values, so the guard keeps the benefit of the doubt.
+  guard_case 0 'ok=$(bin/start)' 'ok=1' 'if [ "$ok" = 1 ]; then exit 1; fi'
+  guard_case 0 'read -r ok < state' 'ok=1' 'if [ "$ok" = 1 ]; then exit 1; fi'
+  guard_case 0 'ok=0' 'ok=1' 'if [ "$ok" = 0 ] && [ "$other" = 1 ]; then exit 1; fi'
+}
+
+# `git commit || exit 0` in an attempt: green only when master already holds the change.
+case_nothing_to_commit() {
+  local reset='  git fetch origin master
+  git reset --hard origin/master' make='  bin/gen
+  git add f
+  git commit -m x || exit 0
+  git push && exit 0'
+  # commit_case <label> <want> <loop body> [before the loop]
+  commit_case() {
+    run_case "nothing to commit: $1" "$2" "$(push_wf "${4:+$4
+}for attempt in 1 2 3; do
+$3
+done
+exit 1")"
+    [ "$2" -eq 0 ] || h_contains "nothing to commit: $1: rule id" "$out" ": silent-exit:"
+  }
+  commit_case "an attempt that starts from master" 0 "$reset
+$make"
+  commit_case "no reset" 1 "  git pull --rebase origin master
+$make"
+  commit_case "a commit after the reset" 1 "$reset
+  git commit --allow-empty -m first
+$make"
+  commit_case "a cherry-pick after the reset" 1 "$reset
+  git cherry-pick \"\$FIX\"
+$make"
+  commit_case "a guarded reset" 1 "  git fetch origin master
+  if [ -n \"\$CLEAN\" ]; then git reset --hard origin/master; fi
+$make"
+  commit_case "a commit before the loop" 1 "$reset
+$make" 'git commit -am first'
+}
+
+# An exit after a test that finds nothing to commit is as safe as one after `git diff --quiet`.
+case_empty_diff() {
+  local reset='  git fetch origin master
+  git reset --hard origin/master
+  bin/gen' push='  git commit -am x
+  git push && exit 0' test
+  while IFS= read -r test; do
+    run_case "empty diff: $test" 0 "$(loop_wf "$reset
+  $test
+$push")"
+  done <<'TESTS'
+git diff --quiet && exit 0
+git diff --exit-code && exit 0
+if git diff --exit-code; then exit 0; fi
+if ! git diff --exit-code; then echo changed; else exit 0; fi
+if [ -z "$(git status --porcelain)" ]; then exit 0; fi
+if [[ -z $(git status -s) ]]; then exit 0; fi
+if test -z "`git status --short`"; then exit 0; fi
+[ -z "$(git diff --name-only)" ] && exit 0
+[ -n "$(git status --porcelain -- f)" ] || exit 0
+[ -n "$(git status --porcelain)" ] || { echo same; exit 0; }
+if [ -n "$(git status --porcelain)" ]; then echo changed; else exit 0; fi
+if ! [ -n "$(git status --porcelain)" ]; then exit 0; fi
+TESTS
+  while IFS= read -r test; do
+    run_case "not an empty diff: $test" 1 "$(loop_wf "$reset
+  $test
+$push")"
+    h_contains "not an empty diff: $test: rule id" "$out" ": silent-exit:"
+  done <<'TESTS'
+if [ -n "$(git status --porcelain)" ]; then exit 0; fi
+[ -n "$(git status --porcelain)" ] && exit 0
+[ -z "$(git status --porcelain)" ] || exit 0
+[ -n "$(git status --porcelain)" ] || echo same && exit 0
+if [ -z "$(git status --porcelain | grep f)" ]; then exit 0; fi
+if [ -z "$(git diff --quiet)" ]; then exit 0; fi
+if [ -z "$(git diff --name-only --diff-filter=U)" ]; then exit 0; fi
+if [ -z "$(git log -1)" ]; then exit 0; fi
+if [ -z "$SKIP" ]; then exit 0; fi
+if ! git diff --exit-code; then exit 0; fi
+TESTS
+  # The tree is clean right after the commit, so the test says nothing about the push.
+  for test in 'git diff --exit-code && exit 0' "[ -z \"\$(git status --porcelain)\" ] && exit 0" \
+    "[ -z \"\$(git status --porcelain f)\" ] && exit 0"; do
+    run_case "clean after the commit: $test" 1 "$(push_wf "git commit -am x
+$test
+for attempt in 1 2 3; do
+  git pull --rebase origin master
+  git push && exit 0
+done
+exit 1")"
+    h_contains "clean after the commit: $test: rule id" "$out" ": silent-exit:"
+  done
+  run_case "a commit as the last command" 1 "$(push_wf 'for attempt in 1 2 3; do
+  git push && exit 0
+  git pull --rebase origin master
+  git commit -am x
+done')"
+}
+
+# checkout_case <name> <want> <steps before the push> [push-step keys] [on]
+checkout_case() {
+  run_case "maybe a checkout: $1" "$2" "$(write_wf "name: t
+on: ${5:-[push, schedule]}
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+$3
+      - name: push
+${4:-}
+        run: |
+          git commit -am x
+          git push")"
+  [ "$2" -ne 1 ] || h_contains "maybe a checkout: $1: rule id" "$out" ": no-retry:"
+}
+
+# checkout_at <ref> [if]: one checkout step.
+checkout_at() {
+  printf '      - uses: actions/checkout@v7\n'
+  [ -z "${2:-}" ] || printf '        if: %s\n' "$2"
+  [ -z "$1" ] || printf '        with:\n          ref: %s\n' "$1"
+}
+
+case_maybe_checkout() {
+  local cron="github.event_name == 'schedule'" pr="github.event_name == 'pull_request'" plain
+  plain="$(checkout_at '')"
+  checkout_case "one that may be skipped" 1 "$plain
+$(checkout_at gh-pages "$cron")"
+  checkout_case "one that always runs" 0 "$plain
+$(checkout_at gh-pages)"
+  checkout_case "one behind always()" 0 "$plain
+$(checkout_at gh-pages 'always()')"
+  checkout_case "the push has the same if" 0 "$plain
+$(checkout_at gh-pages "$cron")" "        if: $cron"
+  checkout_case "the push has a narrower if" 0 "$plain
+$(checkout_at gh-pages "$cron")" "        if: $cron && env.GO == '1'"
+  checkout_case "the push has another if" 1 "$plain
+$(checkout_at gh-pages "$cron")" "        if: github.event_name == 'push'"
+  checkout_case "an if with an or" 1 "$plain
+$(checkout_at gh-pages "$cron || env.GO == '1'")"
+  checkout_case "a checkout that always runs comes last" 0 "$plain
+$(checkout_at master "$cron")
+$(checkout_at gh-pages)"
+  checkout_case "only one, to another branch" 0 "$(checkout_at gh-pages "$cron")"
+  checkout_case "master or another branch" 1 "$(checkout_at gh-pages)
+$(checkout_at master "$cron")"
+  checkout_case "back to master after a switch" 1 "$plain
+      - run: git switch -c bot/x
+$(checkout_at master "$cron")"
+  checkout_case "a pull request head on pull requests only" 0 "$plain
+$(checkout_at "\${{ github.head_ref }}" "$pr")" "" pull_request
+}
+
+# A rejected push means the remote has a newer commit, and a bare `git pull` stops there.
+case_pull_mode() {
+  local wf
+  mode_case() { # name want pull-command [lines-before-the-loop] [step-lines]
+    wf="$(push_wf "${4:-:}
+git commit -am x
+for attempt in 1 2 3; do
+$3
+git push origin master && exit 0
+done
+exit 1" "" "${5:-}")"
+    run_case "pull mode: $1" "$2" "$wf"
+    [ "$2" -eq 0 ] || h_contains "pull mode: $1: message" "$out" "cannot join the run's commit"
+  }
+  mode_case "a bare pull" 1 'git pull'
+  mode_case "a bare pull of a named branch" 1 'git pull origin master'
+  mode_case "only a fast-forward" 1 'git pull --ff-only'
+  mode_case "a rebase that must fast-forward" 1 'git pull --rebase --ff-only'
+  mode_case "a setting that allows only a fast-forward" 1 'git -c pull.ff=only pull'
+  mode_case "an unrelated setting" 1 'git -c user.name=bot pull'
+  mode_case "--rebase" 0 'git pull --rebase'
+  mode_case "-r after another short option" 0 'git pull -qr origin master'
+  mode_case "--no-rebase" 0 'git pull --no-rebase'
+  mode_case "--no-ff" 0 'git pull --no-ff'
+  mode_case "options in a variable" 0 'git pull $PULL_OPTS origin master'
+  mode_case "a setting on the command" 0 'git -c pull.rebase=true pull'
+  mode_case "a setting made before" 0 'git pull' 'git config pull.rebase true'
+  mode_case "a global setting made before" 0 'git pull' 'git config --global pull.ff false'
+  mode_case "a branch setting made before" 0 'git pull' 'git config branch.master.rebase true'
+  mode_case "a setting that is only read" 1 'git pull' 'git config --get pull.rebase || true'
+  wf="$(push_wf 'git commit -am x
+for attempt in 1 2 3; do
+git pull
+git push origin master && exit 0
+done
+exit 1')"
+  mutate "$wf" "$wf.set" "      - name: push" "      - run: git config --global pull.rebase true
+      - name: push"
+  run_case "pull mode: a setting made in an earlier step" 0 "$wf.set"
+  wf="$(loop_wf 'git reset --hard HEAD~1
+git pull
+date > stamp
+git commit -am x
+git push origin master && exit 0')"
+  run_case "pull mode: the loop drops its own commit first" 0 "$wf"
+}
+
+case_push_in_text() {
+  local wf
+  text_case() { # name want yaml-lines-of-one-step
+    wf="$(write_wf "name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+$3")"
+    run_case "push in text: $1" "$2" "$wf"
+  }
+  text_case "a prompt block" 0 '      - uses: a/b@v1
+        with:
+          prompt: |
+            Fix the test.
+
+            Then run git push origin master.
+          model: x'
+  text_case "a prompt on one line" 0 '      - uses: a/b@v1
+        with:
+          system_prompt: never run git push yourself'
+  text_case "a folded name" 0 '      - name: >-
+          Commit and
+          git push
+        run: make'
+  text_case "an env value that mentions one" 0 '      - run: make
+        env:
+          HINT: run git push after fixing this'
+  text_case "a command after a prompt block" 3 '      - uses: a/b@v1
+        with:
+          prompt: |
+            Fix the test.
+          command: git push origin master'
+  text_case "an env value that is a command" 3 '      - run: $CMD
+        env:
+          CMD: git push origin master'
+  text_case "an env value with a command after another" 3 '      - run: sh -c "$CMD"
+        env:
+          CMD: make && git push origin master'
+  text_case "an env value from an expression" 3 "      - run: \$CMD
+        env:
+          CMD: \${{ github.ref == 'x' && 'git push origin master' || 'true' }}"
+  text_case "a script input" 3 '      - uses: a/b@v1
+        with:
+          script: |
+            git push origin master'
+  wf="$(write_wf 'name: t
+on: push
+jobs:
+  message:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: a/b@v1
+        with:
+          command: git push origin master')"
+  run_case "push in text: a job called message is still read" 3 "$wf"
+}
+
+case_plain_run() {
+  local wf
+  plain_case() { # name want run-lines
+    wf="$(write_wf "name: t
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+$SERIAL
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ github.ref_name }}
+$3")"
+    run_case "plain run: $1" "$2" "$wf"
+  }
+  plain_case "a push on the next line" 0 '      - run: make stamp &&
+          git push origin master
+        env:
+          A: b'
+  plain_case "the whole command on the next line" 0 '      - run:
+          git push
+          origin master'
+  plain_case "a hidden result on the next line" 1 '      - run: git push origin master
+          || true'
+  h_contains "plain run: a hidden result: message" "$out" "the push result is hidden"
+  plain_case "a force option on the next line" 1 '      - run: "git push
+          --force origin master"'
+  plain_case "a blank line ends the command" 0 '      - run: git push origin master
+
+          echo --force || true'
+  plain_case "a comment after a quoted value" 0 '      - run: "git push
+          origin master"   # || true'
+}
+
+case_checkout_ref() {
+  local ref wf env='    env:
+      TARGET: master
+      START: ${{ github.sha }}
+      PREP: ${{ needs.prep.outputs.sha }}'
+  ref_case() { # name want ref [job-keys]
+    wf="$(push_wf 'git commit -am x
+git push origin HEAD:master' "$SERIAL${4:+
+$4}")"
+    mutate "$wf" "$wf.ref" 'ref: ${{ github.ref_name }}' "ref: $3"
+    run_case "checkout ref: $1" "$2" "$wf.ref"
+  }
+  for ref in needs.prep.outputs.sha steps.prep.outputs.sha inputs.sha env.UNSET env.START env.PREP \
+    "github.ref_name || needs.prep.outputs.sha"; do
+    ref_case "$ref may be a commit" 1 "\${{ $ref }}" "$env"
+    h_contains "checkout ref: $ref: rule id" "$out" ": no-retry:"
+    h_contains "checkout ref: $ref: message" "$out" 'is not known to be a branch'
+  done
+  ref_case "a literal commit" 1 0123456789abcdef0123456789abcdef01234567
+  ref_case "github.sha" 1 '${{ github.sha }}'
+  h_contains "checkout ref: github.sha: message" "$out" "builds on the commit that started the run"
+  for ref in github.ref github.event.repository.default_branch env.TARGET "github.head_ref || github.ref_name" \
+    "github.event_name == 'push' && github.ref_name || 'master'" "format('refs/heads/{0}', github.ref_name)"; do
+    ref_case "$ref names a branch" 0 "\${{ $ref }}" "$env"
+  done
+  ref_case "a literal branch" 0 master
+  # A step that writes GITHUB_ENV can replace the job's value.
+  mutate "$(push_wf 'echo "TARGET=$X" >> "$GITHUB_ENV"
+git commit -am x
+git push origin HEAD:master' "$SERIAL
+$env")" "$TMP/ref-env.yml" 'ref: ${{ github.ref_name }}' 'ref: ${{ env.TARGET }}'
+  run_case "checkout ref: an env name that a step can change" 1 "$TMP/ref-env.yml"
+}
+
+case_waiver_hint() {
+  local wf on hint="add \`if: github.event_name == 'pull_request'\`"
+  wf="$(push_wf 'git push origin HEAD:master')"
+  for on in push workflow_dispatch '[push, workflow_dispatch]' '
+  schedule:
+    - cron: "0 5 * * *"'; do
+    mutate "$wf" "$wf.on" 'on: push' "on: $on"
+    run_case "hint: on ${on//$'\n'/ } fails" 1 "$wf.on"
+    h_not_contains "hint: on ${on//$'\n'/ }: no if that switches the job off" "$out" "$hint"
+    h_contains "hint: on ${on//$'\n'/ }: names the marker" "$out" 'never pushes master: add `# bot-push-race-ok: <reason>`'
+  done
+  mutate "$wf" "$wf.on" 'on: push' 'on: [push, pull_request]'
+  run_case "hint: a workflow with pull requests fails" 1 "$wf.on"
+  h_contains "hint: a workflow with pull requests gets the if" "$out" "$hint"
+  wf="$(push_wf 'git push origin HEAD:master' "    if: github.event_name == 'schedule'")"
+  mutate "$wf" "$wf.on" 'on: push' 'on: [schedule, pull_request]'
+  run_case "hint: a job kept off pull requests fails" 1 "$wf.on"
+  h_not_contains "hint: a job kept off pull requests: no if" "$out" "$hint"
+}
+
+case_failed_branch() {
+  local commit=$'git add x\ngit commit -m x\n'
+  # After the commit the tree is clean, so a rejected push always reaches the quiet exit.
+  reads_case "failed branch: a clean tree in if ! push" 1 \
+    "${commit}if ! git push; then git diff --quiet && exit 0; exit 1; fi" swallowed
+  reads_case "failed branch: a clean tree in the else" 1 \
+    "${commit}if git push; then echo ok; else git diff --quiet && exit 0; exit 1; fi" swallowed
+  reads_case "failed branch: a clean tree in || { }" 1 \
+    "${commit}git push || { git diff --quiet && exit 0; exit 1; }" swallowed
+  reads_case "failed branch: a test after the if" 0 \
+    "${commit}if ! git push; then exit 1; fi"$'\ngit diff --quiet && exit 0\nexit 1'
+  reads_case "failed branch: a test after a plain push" 0 \
+    "${commit}"$'git push\ngit diff --quiet && exit 0\nexit 1'
+  reads_case "failed branch: a compare with the fetched master" 0 \
+    "${commit}git push || { git fetch origin master; git diff --quiet origin/master && exit 0; exit 1; }"
+  reads_case "failed branch: a loud group" 0 "${commit}git push || { echo rejected; exit 1; }"
+}
+
+case_exit_status() {
+  local loop='for i in 1 2 3; do git pull --rebase && git push && exit 0; done;'
+  # An exit in a subshell, a pipe or a background job ends only that process.
+  reads_case "exit status: ( ) || true" 1 "( $loop exit 1 ) || true" swallowed
+  reads_case "exit status: nested ( ) || true" 1 "( ( $loop exit 1 ) ) || true" swallowed
+  reads_case "exit status: a piped exit" 1 "$loop exit 1 | cat" swallowed
+  reads_case "exit status: a background exit" 1 "$loop exit 1 &" swallowed
+  reads_case "exit status: { } | tee" 1 "$loop { exit 1; } | tee log" swallowed
+  reads_case "exit status: ! ( )" 1 "! ( $loop exit 1 )" swallowed
+  reads_case "exit status: ( ) under set +e" 1 $'set +e\n'"( $loop exit 1 )"$'\necho done' swallowed
+  reads_case "exit status: ( ) && echo, not last" 1 "( $loop exit 1 ) && echo ok"$'\necho end' swallowed
+  reads_case "exit status: if ! ( ) that only prints" 1 "if ! ( $loop exit 1 ); then echo no; fi" swallowed
+  reads_case "exit status: if ! ( ) that fails" 0 "if ! ( $loop exit 1 ); then exit 1; fi"
+  reads_case "exit status: { } || true still ends the step" 0 "$loop { exit 1; } || true"
+  reads_case "exit status: ( ) as the last command" 0 "( $loop exit 1 )"
+  reads_case "exit status: ( ) with errexit on" 0 "( $loop exit 1 )"$'\necho done'
+  reads_case "exit status: ( ) || exit 1" 0 "( $loop exit 1 ) || exit 1"
+}
+
+case_flow_with() {
+  local wf value name
+  wf="$(push_wf $'git commit -m x\ngit push' "$SERIAL")"
+  while IFS='|' read -r name want value; do
+    python3 - "$wf" "$wf.flow" "$value" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+out, count = re.subn(r"with:\n( +)ref: .*", lambda m: "with: " + sys.argv[3].replace("~", "\n" + m.group(1)), text)
+assert count == 1, count
+open(sys.argv[2], "w").write(out)
+PY
+    run_case "flow with: $name" "$want" "$wf.flow"
+    if [ "$want" = 1 ]; then h_contains "flow with: $name: rule id" "$out" 'no-retry:'; fi
+  done <<'ROWS'
+a branch|0|{ ref: master }
+quotes and a second key|0|{ fetch-depth: 0, ref: 'master' }
+an expression|0|{ ref: "${{ github.ref_name }}" }
+a comment|0|{ ref: master } # the tip
+two lines|0|{ ref: master,~fetch-depth: 0 }
+a path|1|{ ref: master, path: other }
+no ref|1|{ fetch-depth: 0 }
+a ref the gate cannot read|1|{ ref: [master] }
+ROWS
+}
+
+case_guarded_landed() {
+  local arm
+  # A failed push always leaves for the next attempt, so the `exit 0` follows a landed push.
+  for arm in 'if ! git push; then git pull --rebase; continue; fi' \
+             'git push || { git pull --rebase; continue; }' \
+             'if git push; then echo ok; else git pull --rebase; sleep 5; continue; fi'; do
+    run_case "guarded_landed: $arm passes" 0 "$(loop_wf "  $arm
+  exit 0")"
+  done
+  for arm in 'if ! git push; then git pull --rebase; [ -s a ] && continue; fi' \
+             'if ! git push; then git pull --rebase; fi' \
+             'if git push; then git pull --rebase; continue; fi' \
+             'git push || { git pull --rebase || continue; }' \
+             'git push || { [ -s a ] && exit 0; git pull --rebase; continue; }' \
+             '[ -s a ] || git push || { git pull --rebase; continue; }' \
+             'if [ -s a ]; then git push || { git pull --rebase; continue; }; fi' \
+             'if ! git push; then git pull --rebase; continue; fi; git commit -am y'; do
+    run_case "guarded_landed: $arm fails" 1 "$(loop_wf "  $arm
+  exit 0")"
+    h_contains "guarded_landed: $arm: rule id" "$out" 'silent-exit'
+  done
+}
+
+case_exit_variable() {
+  local want init body end
+  # `rc` is 1 until a push lands, so `exit "$rc"` fails the step when none did.
+  while IFS='|' read -r want init body end; do
+    run_case "exit_variable: $init $body $end" "$want" "$(push_wf "$init
+for i in 1 2 3; do
+  $body
+  git pull --rebase
+done
+$end")"
+    [ "$want" -eq 0 ] || h_contains "exit_variable: $init $body $end: rule id" "$out" 'no-retry'
+  done <<'ROWS'
+0|rc=1|git push && { rc=0; break; }|exit "$rc"
+0|rc=1|if git push; then rc=0; break; fi|exit ${rc}
+1|rc=0|git push && { rc=0; break; }|exit "$rc"
+1|rc=256|git push && { rc=0; break; }|exit "$rc"
+1|true|git push && { rc=0; break; }|exit "$rc"
+1|rc=1|rc=0; git push && break|exit "$rc"
+1|rc=1|git push && { rc=0; break; }|rc=0; exit "$rc"
+1|rc=1|git push && { rc=0; break; }|( exit "$rc" ) || true
+1|rc=1|git push && { rc=0; break; }|[ -s a ] && exit "$rc"
+ROWS
+}
+
+case_bit_shift() {
+  local line
+  # The `<<` in arithmetic is a shift, not the start of a heredoc that hides the push.
+  for line in 'delay=$((1 << n))' 'sleep "$((1 << n))"' '(( delay = 1 << n ))' 'sleep $(( $(cat f) << n ))'; do
+    run_case "bit_shift: $line passes" 0 "$(loop_wf "  $line
+  git push && exit 0
+  git pull --rebase")"
+  done
+  run_case "bit_shift: a real heredoc after it" 3 "$(loop_wf '  echo $((1 << n)); bash <<EOF
+  git push
+  EOF')"
+}
+
+case_mentioned_push() {
+  local line
+  while IFS= read -r line; do
+    run_case "mentioned push: $line passes" 0 "$(push_wf "$line
+git commit -am x
+git push origin HEAD:master" "$SERIAL")"
+  done <<'LINES'
+MSG="Retry the git push by hand"; echo "$MSG"
+MSG="Retry the git push by hand"; echo "::error::${MSG}"
+MSG="Retry the git push by hand"; gh issue create --title "$MSG"
+if grep -q 'git push' file.sh; then echo found; fi
+curl -d 'text=git push failed' "$URL"
+[[ $LOG == *"git push"* ]] && echo found
+echo 'the git push failed' | grep -c push
+echo 'the git push failed' | tee -a run.log
+echo 'the git push failed' >> "$GITHUB_STEP_SUMMARY"
+LINES
+  while IFS= read -r line; do
+    run_case "mentioned push: $line is unreadable" 3 "$(push_wf "$line" "$SERIAL")"
+  done <<'LINES'
+bash -c 'git push origin master'
+retry git push origin master
+sudo git push origin master
+CMD="git push origin master"; $CMD
+CMD="git push origin master"; eval "$CMD"
+CMD="git push origin master"; echo "$CMD"; bash -c "$CMD"
+CMD="git push origin master"; echo "$CMD" | bash
+CMD="git push origin master"; echo "$(eval "$CMD")"
+echo 'git push origin master' | bash
+printf -v CMD 'git push origin master'
+export CMD="git push origin master"
+CMD="git push origin master" ./run.sh
+CMD="git push origin master"
+LINES
+}
+
+case_grouped_push() {
+  run_case "grouped push: && after the braces tests it" 0 "$(loop_wf '  { git pull --rebase && git push; } && exit 0')"
+  run_case "grouped push: && after a subshell tests it" 0 "$(loop_wf '  ( git pull --rebase && git push ) && exit 0')"
+  run_case "grouped push: nested braces" 0 "$(loop_wf '  { { git pull --rebase && git push; }; } && exit 0')"
+  run_case "grouped push: an echo after the push hides it" 1 "$(loop_wf '  { git pull --rebase && git push; echo done; } && exit 0')"
+  run_case "grouped push: || true after the braces" 1 "$(push_wf '{ git pull --rebase && git push; } || true' "$SERIAL")"
+  h_contains "grouped push: || true: rule id" "$out" ": swallowed:"
+  run_case "grouped push: || exit 1 after the braces" 0 "$(push_wf 'git pull --rebase
+{ git push; } || exit 1' "$SERIAL")"
+}
+
+case_other_tree() {
+  run_case "other tree: a branch switched there leaves the main checkout on master" 1 \
+    "$(push_wf 'git -C site checkout -B gh-pages
+git push origin HEAD')"
+  h_contains "other tree: rule id" "$out" ": no-retry:"
+  run_case "other tree: a push there goes to its own branch" 0 \
+    "$(push_wf 'git -C site checkout -B gh-pages
+git -C site push origin HEAD')"
+  run_case "other tree: a pull there is no retry" 1 "$(loop_wf '  git push && exit 0
+  git -C tools pull --rebase')"
+  h_contains "other tree: a pull there: rule id" "$out" ": no-retry:"
+  run_case "other tree: a pull and a push in one tree retry" 0 "$(loop_wf '  git -C site push origin HEAD:master && exit 0
+  git -C site pull --rebase origin master')"
+  for tree in . ./ '"$GITHUB_WORKSPACE"' '${{ github.workspace }}'; do
+    run_case "other tree: $tree is the main checkout" 0 "$(loop_wf "  git push && exit 0
+  git -C $tree pull --rebase")"
+  done
+}
+
+case_tip_files() {
+  local cmd wf
+  tip_case() { # name want command
+    wf="$(push_wf "git fetch origin master
+$3
+git commit -am x
+git push origin HEAD:master" "$SERIAL")"
+    mutate "$wf" "$wf.ref" 'ref: ${{ github.ref_name }}' 'ref: ${{ inputs.sha }}'
+    run_case "tip files: $1" "$2" "$wf.ref"
+  }
+  for cmd in 'git checkout origin/master -- VERSION' 'git checkout origin/master VERSION' \
+    'git reset origin/master -- VERSION'; do
+    tip_case "$cmd leaves HEAD in place" 1 "$cmd"
+    h_contains "tip files: $cmd: rule id" "$out" ": no-retry:"
+  done
+  tip_case "a whole checkout moves HEAD" 0 'git checkout origin/master'
+  tip_case "a new branch on the tip moves HEAD" 0 'git checkout -B master origin/master'
+  tip_case "a hard reset moves HEAD" 0 'git reset --hard origin/master'
+}
+
+case_escaped_hash() {
+  run_case "escaped hash: \\(# starts no comment" 1 "$(push_wf 'echo \(#1\); git push origin master')"
+  h_contains "escaped hash: rule id" "$out" ": no-retry:"
+}
+
+GROUPS_ALL="occurrence_1 occurrence_2 current_jobs pins ownership sides group_key
+loop_shape swallowed force_push destination trigger near_miss unreadable marker cli reader
+compound lost_work skipped_push strategy ignored_sync negated_group guarded_exit yaml_comments
+substitution case_arms empty_fields loud_break failed_rebase noted_failure deletion env_values env_assigned last_try step_shell
+early_rebase early_step retry_wait quoted_hash try_forms arithmetic_flag dead_guard
+nothing_to_commit empty_diff maybe_checkout pull_mode push_in_text plain_run
+checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift
+mentioned_push grouped_push other_tree tip_files escaped_hash"
+
+only="${1:-}"
+ran=0
+for group in $GROUPS_ALL; do
+  [[ -z $only || $group == *"$only"* ]] || continue
+  "case_$group"
+  ran=$((ran + 1))
+done
+if [ "$ran" -eq 0 ]; then
+  printf 'no such case group: %s\n' "$only" >&2
+  exit 2
+fi
+h_done

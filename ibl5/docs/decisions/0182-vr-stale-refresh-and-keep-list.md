@@ -1,6 +1,6 @@
 ---
 description: A daily and on-demand workflow republishes stale visual-review galleries through a workflow_call entry into e2e-tests.yml, and gh-pages retention keeps every dir an open PR links to.
-last_verified: 2026-12-08
+last_verified: 2026-12-26
 ---
 
 # ADR-0182: VR stale-gallery refresh and open-PR keep-list
@@ -50,3 +50,7 @@ Decisions 2 and 4 keyed every gallery by a 40-hex SHA, because every sticky comm
 Refresh selection now identifies a gallery by its dir relative to the gh-pages root: `<sha>` for a legacy link, `pr/<N>/visual-review` for a PR-keyed one. `<N>` must be a positive integer with no leading zero. `linkedGallerySha` became `linkedGalleryDir`, and the select-mode JSON field `gallery_sha` became `gallery_dir`. `bin/vr-refresh-targets` ages a PR-keyed gallery with `git log -- pr/<N>/visual-review`. Both shapes are accepted, so the tool works before and after PR #2943 merges and while old per-SHA dirs age out.
 
 The keep-list is unchanged and stays SHA-only. `bin/prune-vr-galleries` only considers top-level 40-hex dirs, so `pr/<N>/` dirs never need a keep entry.
+
+## Addendum: the keep-list reads trusted authors' comments only (2026-12-26)
+
+Decision 4 says retention keeps every SHA found in any comment of an open PR. That now holds only for a comment by a trusted author, as `isTrustedMarkerComment` in `ibl5/tests/e2e/vr-refresh.ts` defines it (ADR-0365). A gallery linked only from another user's comment can be pruned. The PR body is read without an author test, and each open PR head SHA is still kept.

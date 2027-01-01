@@ -230,7 +230,10 @@ make_tree() {
     mkdir -p "$TT/bin/lib"
     cp "$REPO_ROOT/bin/burndown-loop" "$TT/bin/burndown-loop"
     cp "$REPO_ROOT/bin/lib/usage-gate.sh" "$REPO_ROOT/bin/lib/usage-fetch.sh" \
-       "$REPO_ROOT/bin/lib/claim-file.sh" "$REPO_ROOT/bin/lib/branch-base.sh" "$TT/bin/lib/"
+       "$REPO_ROOT/bin/lib/claim-file.sh" "$REPO_ROOT/bin/lib/branch-base.sh" \
+       "$REPO_ROOT/bin/lib/worktree-lock.sh" "$TT/bin/lib/"
+    # The unblock check lists the tree's worktrees, so the tree must be a repo.
+    git init -q "$TT"
     chmod +x "$TT/bin/burndown-loop"
 }
 
@@ -1732,6 +1735,72 @@ test_unblock_inflight_excluded() {
     run_loop run
     assert_contains unblock_inflight:decision "$OUT" "prs=5:red"
     assert_not_contains unblock_inflight:no-3 "$OUT" "3:conflict"
+}
+
+# lock_b3 <pid|none>: a scratch repo with branch b3 (PR 3) in a worktree that holds a
+# post-plan-now lock for <pid>. The git stub answers the loop's `worktree list` from it.
+lock_b3() {
+    local real gd
+    real=$(command -v git)
+    "$real" init -q -b master "$T/repo"
+    "$real" -C "$T/repo" -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m init
+    "$real" -C "$T/repo" worktree add -q -b b3 "$T/wt-b3" 2>/dev/null
+    gd=$("$real" -C "$T/wt-b3" rev-parse --absolute-git-dir)
+    if [ "$1" != none ]; then
+        mkdir "$gd/post-plan-now.lock"
+        echo "$1" > "$gd/post-plan-now.lock/pid"
+    fi
+    cat > "$STUB/git" <<GIT_EOF
+#!/bin/sh
+if [ "\$3 \$4" = "worktree list" ]; then
+    [ -f "$T/git.fail" ] && exit 128
+    exec "$real" -C "$T/repo" worktree list --porcelain
+fi
+exec "$real" "\$@"
+GIT_EOF
+    chmod +x "$STUB/git"
+}
+
+# unblock_run: one capped loop pass over the two broken fixture PRs, 3:conflict and 5:red.
+unblock_run() {
+    local fix
+    seed_usage 0 1
+    fix=$(ceiling_fix)
+    gh_reply 0 "$fix"
+    gh_reply 0 "$fix"
+    queue unblock-none
+    stop_on_sleep
+    run_loop run
+}
+
+# bin/cloud-build runs post-plan with --foreground: a live lock and no launchd label.
+test_unblock_live_lock_excluded() {
+    capped_env
+    lock_b3 "$$"
+    unblock_run
+    assert_contains unblock_live_lock:decision "$OUT" "prs=5:red"
+    assert_not_contains unblock_live_lock:no-3 "$OUT" "3:conflict"
+}
+
+# A lock whose holder is dead must not block the PR forever.
+test_unblock_stale_lock_kept() {
+    capped_env
+    local dead
+    sleep 0 & dead=$!
+    wait "$dead" || true
+    lock_b3 "$dead"
+    unblock_run
+    assert_contains unblock_stale_lock:decision "$OUT" "prs=3:conflict,5:red"
+}
+
+# A failed worktree list cannot rule a run out, so no PR is handed to a session.
+test_unblock_git_failure_skips() {
+    capped_env
+    lock_b3 none
+    touch "$T/git.fail"
+    unblock_run
+    assert_not_contains unblock_git_fail:no-3 "$OUT" "3:conflict"
+    assert_not_contains unblock_git_fail:no-5 "$OUT" "5:red"
 }
 
 test_unblock_cooldown_suppresses() {

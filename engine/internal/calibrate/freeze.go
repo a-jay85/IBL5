@@ -409,7 +409,7 @@ func loadSeasonBundle(zipPath string) (bundle.Bundle, *Skip) {
 			_ = f.Close()
 		}
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Depth: depth, StrategyAdj: staff})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Depth: depth, Staff: staff})
 	if err != nil {
 		return bundle.Bundle{}, &Skip{zipPath, "assemble: " + err.Error()}
 	}

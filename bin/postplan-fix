@@ -90,8 +90,10 @@ _pf_denied_tools() {
 # Sets the TMO array: the argv prefix that caps a session at <secs> of wall clock.
 _pf_timeout_argv() {  # <secs>
     TMO=()
-    if command -v timeout >/dev/null 2>&1; then TMO=(timeout "$1")
-    elif command -v gtimeout >/dev/null 2>&1; then TMO=(gtimeout "$1")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    if command -v timeout >/dev/null 2>&1; then TMO=(timeout --foreground "$1")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    elif command -v gtimeout >/dev/null 2>&1; then TMO=(gtimeout --foreground "$1")
     # Stock macOS ships neither; perl does. alarm survives exec, so SIGALRM ends claude.
     elif command -v perl >/dev/null 2>&1; then TMO=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$1")
     else echo "postplan-fix: warning: no timeout, gtimeout or perl on PATH; the session has no wall-clock cap" >&2; fi
@@ -247,8 +249,19 @@ if word == "eligible" and fp == sys.argv[4]:
     # exit (a set -e failure, an unset variable) lands here and reports result=error with rc 1,
     # so bin/post-plan-fleet never sees a result-less exit. It also owns the temp-dir cleanup.
     HR_FINISHED=0 HR_TMP_MADE=0
+    # HR_ARMED is 1 from the session launch until the push lands. A stop signal in that window
+    # only sets HR_STOPPED: claude dies of the same signal, and the guards after it still run
+    # and revert. An exit nobody planned in that window reverts here.
+    HR_ARMED=0 HR_STOPPED=0 HR_GC_DONE=0
     _hr_on_exit() {
         local rc=$?
+        if [ "$HR_ARMED" = 1 ] && [ "$HR_FINISHED" != 1 ]; then
+            trap '' TERM INT HUP
+            HR_ARMED=0
+            _hr_gitcfg_restore || true
+            HR_SESSION_TIPS="$(git -C "$WT" rev-parse HEAD "refs/heads/$branch" 2>/dev/null | tr '\n' ' ')" || true
+            if [ "$DRY_RUN" != 1 ]; then _hr_revert || true; fi
+        fi
         if [ "$HR_TMP_MADE" = 1 ]; then rm -rf "$HR_TMP" || true; fi
         if [ "$HR_FINISHED" != 1 ]; then
             echo "postplan-fix: --holdrepeat stopped unexpectedly (rc $rc)" >&2
@@ -473,7 +486,7 @@ LAST line of the final message."
     HR_ARGV=(claude -p --model claude-sonnet-5-6 --max-turns "$HR_MAX_TURNS"
         --max-budget-usd "$HR_MAX_BUDGET_USD"
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
-        --disallowedTools "$DENIED") # claude-perm-ok: fix agent runs the PR's test commands in a disposable worktree, so Bash is granted and a deny list blocks push, gh, nested claude and worktree edits
+        --disallowedTools "$DENIED") # claude-perm-ok(--permission-prompts,--allowedTools,--tools): fix agent runs the PR's test commands in a disposable worktree, so Bash is granted and a deny list blocks push, gh, nested claude and worktree edits
     _pf_timeout_argv "$HR_TIMEOUT_SECS"
     if [ "$DRY_RUN" = 1 ]; then
         echo "postplan-fix: dry-run fingerprint=$HR_FP"
@@ -493,6 +506,10 @@ LAST line of the final message."
     . "$SELF_ROOT/bin/post-plan-now"
     HR_LIVE="$(postplan_inflight_label "$safe")"
     if [ -n "$HR_LIVE" ]; then _hr_finish "$HR_RC_SKIP" skip-live-postplan-now; fi
+    # A --foreground run has no label, only the worktree lock. rc 2 (unreadable) skips too.
+    HR_LOCK_RC=0
+    wtlock_wt_live "$WT" >/dev/null || HR_LOCK_RC=$?
+    if [ "$HR_LOCK_RC" != 1 ]; then _hr_finish "$HR_RC_SKIP" skip-live-postplan-now; fi
     # 4. Clean tree, synced with its remote. The push guard compares against this HEAD.
     if [ -n "$(git -C "$WT" status --porcelain)" ]; then _hr_finish "$HR_RC_SKIP" skip-dirty-worktree; fi
     git -C "$WT" fetch -q origin "$branch" master >/dev/null 2>&1 || _hr_finish "$HR_RC_SKIP" skip-not-synced
@@ -576,35 +593,45 @@ LAST line of the final message."
     cp -p "$HR_GC_COMMON/config" "$HR_GC/common.copy"
     _hr_cfg_norm "$HR_GC_COMMON/config" > "$HR_GC/common.norm"
 
+    HR_GITCFGBAD=""
+    # Runs once. The exit trap calls it too, for an exit before the call below.
+    _hr_gitcfg_restore() {
+        [ "$HR_GC_DONE" = 0 ] || return 0
+        local hr_gi=0 p l
+        for p in "${HR_GC_PATHS[@]}"; do
+            hr_gi=$((hr_gi + 1))
+            if [ "$(_hr_state "$p")" != "$(cat "$HR_GC/$hr_gi.state")" ]; then
+                HR_GITCFGBAD+="$p changed; "
+                rm -rf "$p"
+                if [ -e "$HR_GC/$hr_gi.copy" ] || [ -L "$HR_GC/$hr_gi.copy" ]; then cp -RP "$HR_GC/$hr_gi.copy" "$p"; fi
+            fi
+        done
+        if [ "$(_hr_cfg_norm "$HR_GC_COMMON/config")" != "$(cat "$HR_GC/common.norm")" ]; then
+            HR_GITCFGBAD+="$HR_GC_COMMON/config changed; "
+            HR_GC_KEEP="$( (cd / && git config --file "$HR_GC_COMMON/config" --list) 2>/dev/null | grep -E '^branch\.' || true)"
+            rm -f "$HR_GC_COMMON/config"; cp -p "$HR_GC/common.copy" "$HR_GC_COMMON/config"
+            HR_GC_HAVE="$( (cd / && git config --file "$HR_GC_COMMON/config" --list) 2>/dev/null || true)"
+            while IFS= read -r l; do
+                [ -n "$l" ] || continue
+                case "$l" in "branch.$branch."*) continue ;; esac
+                grep -qxF -- "$l" <<< "$HR_GC_HAVE" || (cd / && git config --file "$HR_GC_COMMON/config" --add "${l%%=*}" "${l#*=}") || true
+            done <<< "$HR_GC_KEEP"
+        fi
+        HR_GC_DONE=1
+    }
+
     # 3e. The prompt goes on stdin: the tool flags are variadic, so a trailing positional
     # prompt could be read as one more tool name.
     cd "$WT"
+    REPLY=""
+    HR_ARMED=1
+    trap 'HR_STOPPED=1' TERM INT HUP
     # PYTHONDONTWRITEBYTECODE: a session that runs pytest writes no harness .pyc files.
-    REPLY="$(printf '%s\n' "$HR_PROMPT" | CLAUDE_HEADLESS=1 PYTHONDONTWRITEBYTECODE=1 ${TMO[@]+"${TMO[@]}"} "${HR_ARGV[@]}" 2>"$HR_TMP/stderr")" || true
+    [ "$HR_STOPPED" = 1 ] || REPLY="$(printf '%s\n' "$HR_PROMPT" | CLAUDE_HEADLESS=1 PYTHONDONTWRITEBYTECODE=1 ${TMO[@]+"${TMO[@]}"} "${HR_ARGV[@]}" 2>"$HR_TMP/stderr")" || true
     # backlog#1879 gap C: put back the git config, hooks and gitdir pointers before any git call
     # below, rev-parse included (a rewritten .git pointer redirects it) and _hr_revert's
     # ls-remote, push and checkout included. The verdict waits until the session tips are read.
-    HR_GITCFGBAD=""
-    hr_gi=0
-    for p in "${HR_GC_PATHS[@]}"; do
-        hr_gi=$((hr_gi + 1))
-        if [ "$(_hr_state "$p")" != "$(cat "$HR_GC/$hr_gi.state")" ]; then
-            HR_GITCFGBAD+="$p changed; "
-            rm -rf "$p"
-            if [ -e "$HR_GC/$hr_gi.copy" ] || [ -L "$HR_GC/$hr_gi.copy" ]; then cp -RP "$HR_GC/$hr_gi.copy" "$p"; fi
-        fi
-    done
-    if [ "$(_hr_cfg_norm "$HR_GC_COMMON/config")" != "$(cat "$HR_GC/common.norm")" ]; then
-        HR_GITCFGBAD+="$HR_GC_COMMON/config changed; "
-        HR_GC_KEEP="$( (cd / && git config --file "$HR_GC_COMMON/config" --list) 2>/dev/null | grep -E '^branch\.' || true)"
-        rm -f "$HR_GC_COMMON/config"; cp -p "$HR_GC/common.copy" "$HR_GC_COMMON/config"
-        HR_GC_HAVE="$( (cd / && git config --file "$HR_GC_COMMON/config" --list) 2>/dev/null || true)"
-        while IFS= read -r l; do
-            [ -n "$l" ] || continue
-            case "$l" in "branch.$branch."*) continue ;; esac
-            grep -qxF -- "$l" <<< "$HR_GC_HAVE" || (cd / && git config --file "$HR_GC_COMMON/config" --add "${l%%=*}" "${l#*=}") || true
-        done <<< "$HR_GC_KEEP"
-    fi
+    _hr_gitcfg_restore
     # The commits the session made, read before any restore: _hr_revert rewrites origin only
     # when its tip is one of these.
     HR_SESSION_TIPS="$(git -C "$WT" rev-parse HEAD "refs/heads/$branch" 2>/dev/null | tr '\n' ' ')" || true
@@ -621,6 +648,8 @@ LAST line of the final message."
         HR_KIND="${BASH_REMATCH[1]}"
         HR_DETAIL="${BASH_REMATCH[2]# }"
     fi
+    # A stopped session's work is never shipped, whatever its last line says.
+    if [ "$HR_STOPPED" = 1 ]; then HR_KIND="blocked" HR_DETAIL="the job was stopped during the session"; fi
     HR_DETAIL="$(printf '%s' "$HR_DETAIL" | tr -cd '[:print:]' | cut -c1-200)"
     # 4a. The launcher re-checks every outcome, not only "fixed": a session that ended blocked
     # may still have retitled the PR or edited a gate. Each guard runs before any push, and the
@@ -861,7 +890,8 @@ LAST line of the final message."
         _hr_finish "$HR_RC_GAVEUP" gave-up-nothing-to-fix
     fi
 
-    # 4c. Ship. All guards passed.
+    # 4c. Ship. All guards passed. A stop after the session ended lands here or just before the push.
+    if [ "$HR_STOPPED" = 1 ]; then _hr_reject stopped "the job was stopped before the commit"; fi
     # 2. Commit, when the tree changed.
     HR_COMMITTED=0
     if [ "$HR_TREE_CHANGED" = 1 ]; then
@@ -870,11 +900,14 @@ LAST line of the final message."
         fi
         HR_COMMITTED=1
     fi
+    if [ "$HR_STOPPED" = 1 ]; then _hr_reject stopped "the job was stopped before the push"; fi
     # 3. Push: fast-forward only, no force of any kind. Step 4 above proved HEAD0 == origin/$branch.
     if [ "$HR_COMMITTED" = 1 ]; then
         if ! git -C "$WT" push -q origin "HEAD:refs/heads/$branch" >/dev/null 2>"$HR_TMP/push.err"; then
             _hr_reject push "$(tr '\n' ' ' < "$HR_TMP/push.err" | cut -c1-200)"
         fi
+        # The commit is public now, so a later stop must not revert it.
+        HR_ARMED=0
         git -C "$WT" fetch -q origin "$branch" >/dev/null 2>&1 || true
         if [ "$(git -C "$WT" rev-parse HEAD)" != "$(git -C "$WT" rev-parse "origin/$branch" 2>/dev/null || true)" ]; then
             # The commit is already public here, so this does not revert.
@@ -882,6 +915,15 @@ LAST line of the final message."
             _hr_record push-mismatch
             _hr_finish "$HR_RC_GAVEUP" gave-up-push-mismatch
         fi
+    fi
+    HR_ARMED=0
+    trap - TERM INT HUP
+    if [ "$HR_STOPPED" = 1 ]; then
+        if [ "$HR_COMMITTED" = 0 ]; then _hr_reject stopped "the job was stopped before the plan comment"; fi
+        cp "$HR_TMP/plan.before" "$HR_PLAN" || true
+        _hr_dm "the job was stopped after the push; post-plan was not run again"
+        _hr_record stopped-after-push
+        _hr_finish "$HR_RC_GAVEUP" gave-up-stopped
     fi
     # 4. The plan comment goes after the push, so a failed commit or push never leaves a comment
     # for reverted edits. A comment failure stops the re-fire (see below).
@@ -953,7 +995,7 @@ if [ "$HEADLESS" = 1 ]; then
     PROMPT+="End your final message with a line SUMMARY: <one line>, then a last line that is exactly RESOLVED or exactly FAILED."
     ARGV=(claude -p --model claude-sonnet-5-6 --max-turns 100 --max-budget-usd 5
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
-        --disallowedTools "$DENIED") # claude-perm-ok: fix agent runs the PR's test commands in a disposable worktree, so Bash is granted and a deny list blocks push, gh, nested claude and worktree edits
+        --disallowedTools "$DENIED") # claude-perm-ok(--permission-prompts,--allowedTools,--tools): fix agent runs the PR's test commands in a disposable worktree, so Bash is granted and a deny list blocks push, gh, nested claude and worktree edits
     # The prompt goes on stdin: the tool flags above are variadic, so a trailing positional
     # prompt could be read as one more tool name. FIX_TIMEOUT mirrors harness conflict_fix.
     FIX_TIMEOUT=1500
@@ -1059,6 +1101,24 @@ except (premerge.PremergeError, OSError) as exc:
         fi
     }
     CARRIED0="$(_pf_flag_carried)"
+    # A stop signal (a removed launchd job, a timeout) would otherwise leave the worktree on a
+    # detached HEAD mid-rebase, and every later run would skip the PR. The worktree was clean at
+    # HEAD0 on entry, so go back there. Own refs first, as after a session that moved them.
+    REFS0=""
+    _pf_stop() {
+        trap '' TERM INT HUP
+        echo "postplan-fix: stopped; restoring $branch to $HEAD0" >&2
+        if [ -n "$REFS0" ]; then
+            REFS1="$(git -C "$WT" for-each-ref --format='%(refname) %(objectname)' "${OWN_REFS[@]}" 2>/dev/null)" || REFS1="$REFS0"
+            [ "$DRY_RUN" = 1 ] || _pf_restore_own_refs
+        fi
+        git -C "$WT" rebase --abort >/dev/null 2>&1 || true
+        git -C "$WT" checkout -q -f "$branch" >/dev/null 2>&1 || true
+        git -C "$WT" reset -q --hard "$HEAD0" >/dev/null 2>&1 || true
+        echo "postplan-fix: headless result=gave-up-stopped"
+        exit 143
+    }
+    trap _pf_stop TERM INT HUP
     # A range holding a merge commit is squashed first, as the harness does: a plain
     # replay drops the merge and any edit made inside it, and still reports clean.
     if [ "$(git -C "$WT" rev-list --merges --count "$UPSTREAM..$HEAD0")" != 0 ]; then
@@ -1070,6 +1130,7 @@ except (premerge.PremergeError, OSError) as exc:
         fi
     fi
     if git -C "$WT" rebase --onto "$BASE_REF" "$UPSTREAM"; then
+        trap '' TERM INT HUP   # the replay is done: let the short records below finish
         branch_base_record_onto "$WT" "$branch" "$BASE_SHA" || echo "postplan-fix: could not record the new parent tip of $branch" >&2
         _pf_rebind_carried_flag
         _pf_rebind_manifest
@@ -1087,6 +1148,7 @@ except (premerge.PremergeError, OSError) as exc:
         exit 1
     fi
     if git -C "$WT" rebase --onto "$BASE_REF" "$UPSTREAM"; then
+        trap '' TERM INT HUP   # the replay is done: let the short records below finish
         branch_base_record_onto "$WT" "$branch" "$BASE_SHA" || echo "postplan-fix: could not record the new parent tip of $branch" >&2
         # The squashed replay is clean (the multi-commit conflict cancelled out), the same
         # case the harness accepts. Nothing for a session.
@@ -1174,6 +1236,7 @@ except (premerge.PremergeError, OSError) as exc:
         echo "postplan-fix: rebase --continue refused; the rebase is still in progress with your staged resolution. Finish by hand in $WT" >&2
         exit 1
     fi
+    trap '' TERM INT HUP   # the replay is done: let the short records below finish
     _cf_list="$(mktemp /tmp/postplan-fix-conflicted.XXXXXX)"
     printf '%s\n' "$CONFLICTED0" > "$_cf_list"
     _pm_rc=0

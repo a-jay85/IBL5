@@ -1,6 +1,6 @@
 ---
 description: wt-gc-tick gains six kill-switched reap steps (old EMPTY worktrees, merged worktrees with master-identical dirt, aged refs, tmp_pack files, Docker image and build cache) plus a stale-worktree list for the morning digest.
-last_verified: 2026-12-23
+last_verified: 2026-12-28
 ---
 
 # ADR-0212: wt-gc-tick reaps stale junk and surfaces stuck worktrees
@@ -62,7 +62,7 @@ The Decision says STALLED and UNPUSHED worktrees are only listed. The stale-list
 - Positive: every reaped branch and ref tip is recorded in a dated tips file, so a mistaken delete is recoverable with `git update-ref`.
 - Positive: stuck STALLED and UNPUSHED worktrees reach the operator each morning.
 - Negative: a persistent step failure (for example a Docker prune error) exits 1 every idle hour until fixed. The health check stays loud on purpose.
-- Negative: any slug-less `plan-now` or `pr-cycle` launchd job defers every worktree reap for that sweep.
+- Negative: until 2026-12-28, any slug-less `plan-now` or `pr-cycle` launchd job deferred every worktree reap for that sweep. Such a job now keeps only the worktrees it may use (ADR-0165, addendum 2026-12-28).
 
 ## Lineage
 

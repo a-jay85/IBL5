@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from . import public_cut
 from .adapters.llm import run_bounded
 from .state import SUBPROCESS_TIMEOUT, HarnessError
 
@@ -47,7 +48,7 @@ class MutationReport:
 def _first_line(text: str) -> str:
     for line in (text or "").splitlines():
         if line.strip():
-            return line.strip()[:300]
+            return public_cut.cut(line.strip(), 300)
     return ""
 
 
@@ -74,7 +75,7 @@ def _collect(lines) -> tuple[list[MutationResult], list[str]]:
             if res.kind != "TRIPPED":
                 holding.append(f"row {res.row} {res.kind} — {res.detail}")
         elif line.startswith(NO_TIMEOUT_PREFIX) or line.startswith("PARSE-FAILED"):
-            holding.append(f"executor-unavailable: {line.strip()[:300]}")
+            holding.append(f"executor-unavailable: {public_cut.cut(line.strip(), 300)}")
     return results, holding
 
 

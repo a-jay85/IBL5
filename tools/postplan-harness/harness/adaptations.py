@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+from . import public_cut
+
 # A reviewer confirms each adapted line in a later phase; 50 is the most one read-only
 # call can judge line by line.
 MAX_ADAPTED_LINES = 50
@@ -273,7 +275,7 @@ class Justification:
 
 
 def _violation(line: str, why: str) -> str:
-    return f"{why}: {line}"[:200]
+    return public_cut.cut(f"{why}: {line}", 200)
 
 
 def parse_justifications(
@@ -528,7 +530,7 @@ def accept_adapted_proof(
     except Exception as exc:
         if getattr(exc, "kind", "") == "llm-refusal":
             raise
-        return False, f"adaptation check raised {type(exc).__name__}: {exc}"[:300], ()
+        return False, public_cut.cut(f"adaptation check raised {type(exc).__name__}: {exc}", 300), ()
 
 
 def audit_lines_for_adaptations(adapted) -> tuple[str, ...]:

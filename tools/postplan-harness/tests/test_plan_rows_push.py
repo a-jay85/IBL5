@@ -65,6 +65,7 @@ def _live_git(monkeypatch, push_out):
     monkeypatch.setattr(git, "head", lambda: "a" * 40)
     monkeypatch.setattr(git, "_run", lambda *a, check=True: "c" * 40)
     monkeypatch.setattr(git, "_remote_tip_is_head", lambda *a: False)
+    monkeypatch.setattr(git, "_commits_push_would_drop", lambda *a: [])
     monkeypatch.setattr(git, "_run_out", lambda *a: (1, push_out))
     return git
 

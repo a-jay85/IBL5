@@ -31,10 +31,10 @@ _rule auto-commit prose-style.md
 _rule work-triage work-triage-detail.md
 _rule workflow-continuity worktree-hostname.md linear-history-squash-merge.md workflow-continuity-detail.md
 
-# _run: run the gate in the fixture; sets OUT and RC.
+# _run [subdir]: run the gate in the fixture, from its root or <subdir>; sets OUT and RC.
 _run() {
-    OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF "$GATE" 2>&1)"
+    OUT="$(cd "$REPO/${1:-}" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF "$GATE" 2>&1)"
     RC=$?
 }
 _skill_of() { head -c "$1" /dev/zero | tr '\0' x > "$REPO/$SKILL"; }
@@ -82,7 +82,7 @@ chmod +x "$REPO/bin/check-docs"
 _hook() {
     git -C "$REPO" add .claude
     OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF bin/pre-commit-hook 2>&1)"
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF bin/pre-commit-hook 2>&1)"
     RC=$?
 }
 RULE_ADVICE="Trim the rule(s) above"
@@ -131,6 +131,13 @@ _dead_rule() { printf '%s\n' '---' 'paths: "no/such/dir/**"' '---' '# dead' > "$
 _dead_rule
 _other "dead glob" "paths: glob matches no tracked file: no/such/dir/**" "$DEAD_ADVICE"
 
+# Check 3 must see the changed set from a subdirectory too, not only from the root.
+mkdir -p "$REPO/ibl5"
+_run ibl5
+h_eq "dead glob from a subdirectory: gate fails" 1 "$RC"
+h_contains "dead glob from a subdirectory: gate prints its FAIL line" "$OUT" \
+    "paths: glob matches no tracked file: no/such/dir/**"
+
 _rule auto-commit
 _hook
 h_contains "dead glob and stub: hook names the glob action" "$OUT" "$DEAD_ADVICE"
@@ -145,6 +152,15 @@ _other "unlisted rule" "rule NOT in allowlist" "Scope the unlisted rule(s) above
 rm "$REPO/.claude/rules/zz-extra.md"
 git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-extra.md
 
+# A path-scoped rule that newly names a changed file its globs miss (Check 3b).
+printf 'new\n' > "$REPO/zz-changed.txt"
+printf '%s\n' '---' 'paths: ".claude/rules/agent-tiering.md"' '---' '# cov' '`zz-changed.txt`' \
+    > "$REPO/.claude/rules/zz-cov.md"
+_other "uncovered named file" "now names zz-changed.txt, which this change also edits" \
+    "Add each changed file named above"
+rm "$REPO/.claude/rules/zz-cov.md" "$REPO/zz-changed.txt"
+git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-cov.md
+
 printf '%s\n' '---' 'paths: "bin/**"' '---' '# scoped' prose-style.md > "$REPO/.claude/rules/auto-commit.md"
 git -C "$REPO" add bin
 _other "allowlisted rule newly scoped" "allowlisted always-loaded rule missing" \
@@ -158,5 +174,18 @@ cat "$REPO/gate.tmp" > "$REPO/bin/check-rules-byte-budget"
 _other "deleted referrer" "auto-commit.md no longer names it: that file is missing" "$STUB_ADVICE"
 h_contains "deleted referrer: hook names the STUB_REFS rows" "$OUT" "STUB_REFS rows"
 h_not_contains "deleted referrer: the rule is off ALLOWLIST" "$OUT" "allowlisted always-loaded rule missing"
+
+# A referrer that gains paths: and leaves ALLOWLIST still names the file, but no
+# longer loads in every session.
+printf '%s\n' '---' 'paths: "bin/**"' '---' '# scoped' prose-style.md > "$REPO/.claude/rules/auto-commit.md"
+_other "path-scoped referrer" \
+    "FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no longer names it in every session: .claude/rules/auto-commit.md is now path-scoped, so the pointer is not visible to every session" \
+    "$STUB_ADVICE"
+h_not_contains "path-scoped referrer: the rule is off ALLOWLIST" "$OUT" "allowlisted always-loaded rule missing"
+
+# A resident referrer passes: a paths: line in its body is not frontmatter.
+_rule auto-commit prose-style.md 'paths: "bin/**"'
+_run
+h_eq "resident referrer passes" 0 "$RC"
 
 h_done

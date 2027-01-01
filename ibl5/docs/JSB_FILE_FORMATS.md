@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-12-18
+last_verified: 2026-12-31
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -876,9 +876,20 @@ The `.fro` file holds one record per coach. The `.lge` file holds the league opt
 
 - Records are 1000 bytes. Corpus files hold 600 records.
 - Team N reads record 200+N-1 (zero-based).
-- The transition setting sits at record offset 124, 2 ASCII bytes, space padded.
+- Each setting is 2 ASCII bytes, space padded.
 
-| Value | Break-roll threshold adjust |
+| Record offset | Moves |
+|---|---|
+| 118 | Ball handler's outside offense |
+| 120 | Ball handler's drive offense |
+| 122 | Ball handler's post offense |
+| 124 | Break-roll threshold of the offense |
+| 126 | Defender's outside defense |
+| 128 | Defender's drive defense |
+| 130 | Defender's post defense |
+| 132 | Defender's transition defense |
+
+| Value | Adjust |
 |---|---|
 | 5 | +1 |
 | 4 | +1 when the possession coin is 1 |
@@ -887,7 +898,9 @@ The `.fro` file holds one record per coach. The `.lge` file holds the league opt
 | 1 | -1 |
 | other | 0 |
 
-The raw value travels in the bundle as `teams[].strategy_adj`. All-star games (game types 5 and 6) take no adjust.
+The value at offset 124 travels in the bundle as `teams[].strategy_adj`. The other seven travel as `teams[].staff`. All-star games (game types 5 and 6) take no adjust.
+
+The offense settings come from the offense's own record on the first trip of a possession. After an offensive rebound JSB reads them from the defense's record, and the engine does the same.
 
 ### Open point
 

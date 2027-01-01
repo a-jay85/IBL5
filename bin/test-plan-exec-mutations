@@ -190,6 +190,13 @@ tc_match_bad_flag() {
     chk "--rev with no value prints usage" has "$OUT" "Usage:"
     OUT=$("$LIB" run --root "$R" --rev HEAD "$R.plan.md" 2>&1); RC=$?
     chk "--rev with run exits 2 (got $RC)" eq "$RC" 2
+    local v
+    # A scale of 0 or 00 makes every time limit 0, which means no limit.
+    for v in 0 00 08; do
+        OUT=$("$LIB" run --root "$R" --scale "$v" "$R.plan.md" 2>&1); RC=$?
+        chk "--scale $v exits 2 (got $RC)" eq "$RC" 2
+        chk "--scale $v prints usage" has "$OUT" "Usage:"
+    done
     end_case
 }
 

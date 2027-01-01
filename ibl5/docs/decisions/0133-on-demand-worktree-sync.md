@@ -1,6 +1,6 @@
 ---
 description: On-demand single-worktree sync via --only flag on bin/wt-sync-tick, bypassing idle and in-use gates.
-last_verified: 2026-11-28
+last_verified: 2026-12-27
 ---
 
 # ADR-0133: On-Demand Worktree Sync via `--only`
@@ -63,3 +63,9 @@ One implementation of the ahead/behind analysis, the env seams, and the test har
 - `bin/test-wt-sync-tick`: regression harness covering both modes
 - `ibl5/docs/decisions/0106-local-worktree-sync-fast-forward.md`: the fleet-mode ADR this extends
 - `ibl5/docs/decisions/0046-worktrees-outside-repo.md`: worktree layout
+
+## Addendum 2026-12-27: post-plan stops on remote commits the worktree lacks
+
+A stacked child can merge into the branch while an uncommitted edit touches the same file. The head sync then declines and `bin/wt-sync-tick` reports `BEHIND-DIRTY`. `bin/post-plan-now` stops with exit 1 when `origin/<branch>` holds commits that HEAD lacks. Commit the edits, run `git rebase origin/<branch>`, and fire again. A branch that is only behind master still launches. `bin/automouse/run` moves such a plan to `skipped/` after one try and keeps the worktree, because a retry cannot commit the edits.
+
+The harness has a second check in `LiveGit.push()`. It refuses with `remote-head-diverged` when the push would erase a commit that the local branch never held. A merge commit counts when it has its own edits, such as a resolved conflict. Rebases, amends, squashes and clean update-branch merges pass, because the branch reflog or an equal patch accounts for the old commits. A remote tip with the same files as an earlier tip of the local branch also passes, for example after a squash on the remote. Commits already on master or on the declared parent branch also pass. An expired reflog makes the check stricter.

@@ -306,9 +306,9 @@ fi
 # or an error exit (procps rejects BSD-only flags with exit 2), reads as ALIVE — so a slot is
 # never freed, and a live session is never killed, on the strength of a broken probe.
 # Two patterns cover the chain: (1) the runner bash (blocks while its child runs), (2) the
-# timeout child (argv contains "post-plan-now --pr <pr>"). Both are checked because a SIGTERM
-# sent to the runner bash does not propagate to timeout's subtree; the child pattern proves
-# the run is still live after the runner exits but timeout has not yet.
+# timeout child (argv contains "post-plan-now --pr <pr>"). Both are checked because a SIGKILL
+# of the runner bash skips its stop relay and leaves timeout's subtree running; the child
+# pattern proves the run is still live after the runner exits but timeout has not yet.
 _label_alive() {
     local label="$1"
     local pr="${label#com.ibl5.post-plan-fleet-}"
@@ -385,7 +385,7 @@ _fleet_auth_probe() {
     local _out _rc
     set +e
     # Same isolated probe as bin/pr-cycle's _auth_probe (see the comment there).
-    _out="$(cd /tmp && timeout 90 claude -p 'Reply with the single word OK.' \
+    _out="$(cd /tmp && timeout --foreground 90 claude -p 'Reply with the single word OK.' \
         --model claude-haiku-5-5 --tools "" --setting-sources "" \
         --strict-mcp-config --system-prompt 'You reply with exactly the word OK.' 2>/dev/null)"
     _rc=$?
@@ -849,9 +849,56 @@ fi
 if ljob_dm_ready post-plan-fleet >/dev/null; then
     export POSTPLAN_FAILDM_OWNER=post-plan-fleet
 fi
-# The timeout line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
+# stop-relay:begin
+# launchd signals this shell and its process group. timeout puts its command in another
+# group, and the post-plan harness puts claude in another session, so the trap stops the
+# whole tree. bash holds a trap back until a foreground child ends, hence the wait.
+# The harness's own TERM cleanup (rebase abort, then up to 90 s of red-CI rescue cleanup)
+# outlasts the 5 s launchd gives this shell. So a helper in its own process group waits for
+# the tree and force-kills only what is left after FLEET_STOP_CLEANUP_SECS.
+_run_tree() { # <pid>: prints the pid and every live descendant
+    ps -axo pid=,ppid= | awk -v root="$1" '
+        { kid[$2] = kid[$2] " " $1 }
+        END {
+            n = 1; q[1] = root
+            for (i = 1; i <= n; i++) {
+                print q[i]
+                m = split(kid[q[i]], k, " ")
+                for (j = 1; j <= m; j++) q[++n] = k[j]
+            }
+        }'
+}
+_stop_runs() {
+    trap '' TERM INT HUP
+    local p n left tree=""
+    for p in $(jobs -p); do tree="$tree $(_run_tree "$p")"; done
+    for p in $(jobs -p); do kill -TERM "$p" 2>/dev/null || true; done
+    set -m   # job control gives the helper its own process group
+    (
+        for ((n = 0; n < ${FLEET_STOP_CLEANUP_SECS:-150}; n++)); do
+            left=""   # drop each dead pid at once, so a reused pid is never killed later
+            for p in $tree; do if kill -0 "$p" 2>/dev/null; then left="$left $p"; fi; done
+            tree="$left"
+            [ -n "$tree" ] || break
+            sleep 1
+        done
+        for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
+    ) </dev/null >/dev/null 2>&1 &
+    wait "$!" || true
+    exit 143
+}
+trap _stop_runs TERM INT HUP
+run_timed() { # <secs> <cmd...>: timeout(1) that a stop signal can interrupt
+    local rc=0 _rt_pid
+    timeout "$@" &
+    _rt_pid=$!
+    wait "$_rt_pid" || rc=$?
+    return "$rc"
+}
+# stop-relay:end
+# The run_timed line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
 if [ -z "$HOLDREPEAT_FIX_ARG" ]; then
-POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?
+POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" run_timed "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?
 else
     : > "$LOG"
 fi
@@ -877,7 +924,7 @@ fi
 if [ "$_hr_run" = 1 ]; then
     _hr_log="$LOG.holdrepeat-fix"
     _hr_rc=0
-    timeout "$HR_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --holdrepeat "$PR" > "$_hr_log" 2>&1 || _hr_rc=$?
+    run_timed "$HR_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --holdrepeat "$PR" > "$_hr_log" 2>&1 || _hr_rc=$?
     _hr_word=$(grep '^postplan-fix: holdrepeat result=' "$_hr_log" 2>/dev/null | tail -n 1 | sed 's/.*result=//')
     [ -n "$_hr_word" ] || _hr_word="no-result-rc=$_hr_rc"
     if [ "$_hr_rc" = 0 ] && [ "$_hr_word" = fixed ]; then
@@ -1036,7 +1083,7 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 _cf_word=skip-record-failed
             else
             _cf_ran=1
-            timeout "$CF_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --headless "$PR" \
+            run_timed "$CF_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --headless "$PR" \
                 > "$LOG.conflict-fix" 2>&1 || _cf_rc=$?
             _cf_word=$(grep '^postplan-fix: headless result=' "$LOG.conflict-fix" | tail -n 1 | sed 's/.*result=//' || true)
             _cf_head0=$(grep -m1 '^postplan-fix: headless head0=' "$LOG.conflict-fix" | sed 's/.*head0=//; s/ wt=.*//' || true)
@@ -1051,7 +1098,7 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 # --rebase-only implies) and keeps prefire-verify, which --rebase-only skips. A
                 # red-CI rescue PR re-fires the same way: its no-review path assumes an unchanged diff.
                 # A flag (not env) so prefire's child tests never inherit it and a usage-pause resume replays it.
-                POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${_cf_head0:+"--conflict-head0=$_cf_head0"} ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} ${RED_CI_RESCUE_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
+                POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" run_timed "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${_cf_head0:+"--conflict-head0=$_cf_head0"} ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} ${RED_CI_RESCUE_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
                 cp "$LOG.conflict-refire" "$LOG"
                 RC=$_cf_refire_rc
                 [ "$RC" = 124 ] && echo "post-plan-now: TIMED OUT after 90m (rc=124)" >> "$LOG"
@@ -1251,7 +1298,7 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                 *"terminal=rebased-held"*)  verdict="REBASED" ;;
                 # A presync refusal never starts the harness, so no verdict comment exists.
                 # Leave the verdict empty: the rc!=0 branch shows post-plan-now's own lines.
-                *"(presync DIVERGED-"*)     ;;
+                *"(presync DIVERGED-"*|*"(presync BEHIND-DIRTY)"*) ;;
                 *"BLOCKED"*|*"FAILED"*)      verdict="NOT READY" ;;
             esac
         fi

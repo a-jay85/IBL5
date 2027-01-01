@@ -100,13 +100,10 @@ jobs:
           # The settle workflow (all-checks-settled.yml) leaves an `Aggregate check
           # status` check-run on master HEAD. Its own state says nothing about
           # master's health, so a pending or failed run of it must not block promotion.
-          # The same holds for `recheck` (text-hold-recheck-run.yml): PR body
-          # edits dispatch it on master and cancel superseded runs. This
-          # workflow's workflow_run list does not include it, so a stuck
-          # pending or cancelled run would block the SHA for good.
-          # `recap` (sim-recap.yml) is the same case: its 10-minute cron
-          # lands on master HEAD, it tests no code, a transient prod SSH
-          # timeout fails it, and it is not in the workflow_run list either.
+          # `recap` (sim-recap.yml) must not block either: its 10-minute cron
+          # lands on master HEAD, it tests no code, and a transient prod SSH
+          # timeout fails it. This workflow's workflow_run list does not include
+          # it, so a stuck pending or cancelled run would block the SHA for good.
           # `reviewer-eval-grow` (reviewer-eval-grow.yml) is the same case: its
           # Sunday cron and its push run land on master HEAD and test no code.
           # `deploy` (pages-deploy.yml) is the same case: e2e-tests.yml and
@@ -115,8 +112,8 @@ jobs:
           # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml) are the same
           # case: the cron and the dispatched updates run on master HEAD, test no
           # code, and only the push run can start a promotion.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          IGNORE_PENDING_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          IGNORE_FAILED_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

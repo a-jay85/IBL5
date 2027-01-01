@@ -4,12 +4,14 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.gate_backtest import (ALLOWED_PLACEHOLDERS, PLAN_REPLAY_TIMEOUT, REPLAY_SPECS,
                                    HistoricalPR, ReplaySpec, _PLACEHOLDER_RE,
                                    detect_gate_changes, expand_argv, expand_env, expand_stdin,
-                                   flag_lines, parse_head_oid, placeholder_names, resolve_spec)
+                                   flag_lines, lib_dependencies, parse_head_oid, placeholder_names, resolve_spec)
 from harness.gate_backtest import _parse_header
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -46,6 +48,53 @@ def _transitive(src):
     return [c.path for c in out if c.kind == "transitive"]
 
 
+def _through_libs(path, libs, gate='source "$here/lib/top.sh"\n'):
+    out = detect_gate_changes([("M", path)], lambda p: None, {"bin/check-x": gate}, libs)
+    return [c.path for c in out if c.kind == "transitive"]
+
+
+@pytest.mark.parametrize("middle", [
+    'WALKER = os.path.join(HERE, "deep.py")\n',
+    '"$here/deep.py" "$1"\n',
+    'python3 "${HERE}/deep.py"\n',
+    'python3 "$ROOT/bin/lib/deep.py"\n',
+    "import deep\n",
+])
+def test_detect_lib_reached_through_another_lib(middle):
+    libs = {"bin/lib/top.sh": '. "$here/mid.sh"\n', "bin/lib/mid.sh": middle}
+    assert _through_libs("bin/lib/deep.py", libs) == ["bin/check-x"]
+
+
+def test_detect_lib_chain_ignores_comments_other_names_and_cycles():
+    libs = {"bin/lib/top.sh": '# "$here/deep.py"\n"$here/deep.pyc"\n"$here/not-deep.py"\n. "$here/mid.sh"\n',
+            "bin/lib/mid.sh": '. "$here/top.sh"\n'}
+    assert _through_libs("bin/lib/deep.py", libs) == []
+    assert _through_libs("bin/lib/mid.sh", libs) == ["bin/check-x"]
+
+
+def test_detect_lib_chain_does_not_pass_through_a_document():
+    libs = {"bin/lib/top.sh": 'see="$here/README.md"\n', "bin/lib/README.md": 'Run `"$here/deep.py"`.\n',
+            "bin/lib/deep.py": "x = 1\n"}
+    assert _through_libs("bin/lib/deep.py", libs) == []
+    assert _through_libs("bin/lib/README.md", libs) == ["bin/check-x"]
+    assert lib_dependencies({"bin/check-x": ". bin/lib/top.sh\n"}, libs) == ["bin/lib/top.sh", "bin/lib/README.md"]
+
+
+def test_shell_words_change_replays_the_gates_that_import_shell_gate():
+    def sources(pattern):
+        out = {}
+        for path in glob.glob(os.path.join(REPO_ROOT, pattern)):
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                out[os.path.relpath(path, REPO_ROOT)] = handle.read()
+        return out
+
+    changes = detect_gate_changes([("M", "bin/lib/shell-words.py")], lambda p: None,
+                                  sources("bin/check-*"), sources("bin/lib/*.*"))
+    out = {c.path for c in changes}
+    assert {"bin/check-gh-list-limit", "bin/check-loop-stdin-consumed-by-child",
+            "bin/check-pipe-without-pipefail"} <= out
+
+
 def test_detect_comment_only_lib_mention_is_not_transitive():
     src = '#!/usr/bin/env bash\n# feeds bin/lib/prefire-verify\n    # see bin/lib/prefire-verify\necho ok\n'
     assert _transitive(src) == []
@@ -54,6 +103,15 @@ def test_detect_comment_only_lib_mention_is_not_transitive():
 def test_detect_here_exec_form_is_transitive():
     src = 'here="$(dirname "$0")"\n"$here/lib/prefire-verify" --stage pytest\n'
     assert _transitive(src) == ["bin/check-x"]
+
+
+def test_detect_shell_scripts_lib_replays_the_loop_stdin_gate():
+    """The detector finds a lib by its `lib/<name>` path, so the gate must write it joined."""
+    gate, lib = "bin/check-loop-stdin-consumed-by-child", "bin/lib/shell-scripts.sh"
+    with open(os.path.join(REPO_ROOT, gate), encoding="utf-8") as handle:
+        source = handle.read()
+    out = _detect([("M", lib)], check_sources={gate: source})
+    assert [(c.path, c.kind) for c in out] == [(gate, "transitive")]
 
 
 def test_detect_root_bin_lib_form_is_transitive():
@@ -69,6 +127,22 @@ def test_detect_lib_superstring_is_not_transitive():
 def test_detect_trailing_comment_mention_is_not_transitive():
     src = 'echo ok   # wraps bin/lib/prefire-verify\n'
     assert _transitive(src) == []
+
+
+def _transitive_import(line):
+    sources = {"bin/check-x": f"#!/usr/bin/env python3\n{line}\n"}
+    out = _detect([("M", "bin/lib/shell_gate.py")], check_sources=sources)
+    return [(c.path, c.kind) for c in out]
+
+
+def test_detect_python_import_is_transitive():
+    for line in ("import shell_gate", "    from shell_gate import Unit"):
+        assert _transitive_import(line) == [("bin/check-x", "transitive")], line
+
+
+def test_detect_other_python_import_is_not_transitive():
+    for line in ("import shell_gate_extra", "# import shell_gate", 'print("import shell_gate")'):
+        assert _transitive_import(line) == [], line
 
 
 def test_ci_workflow_and_arming_not_replayable():
@@ -203,6 +277,15 @@ def test_registry_covers_every_check_script():
     scripts = sorted(glob.glob(os.path.join(REPO_ROOT, "bin", "check-*")))
     assert scripts, "no bin/check-* found; REPO_ROOT is wrong"
     assert _uncovered_check_scripts(REPO_ROOT) == []
+
+
+def test_manual_testing_corpus_gate_is_not_replayable():
+    """Its corpus and recorded renders are absent from older trees, so each replay exits 2."""
+    rel = "bin/check-manual-testing-gate-corpus"
+    with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as fh:
+        state, spec, reason = resolve_spec(rel, fh.read())
+    assert (state, spec) == ("not-replayable", None)
+    assert "corpus" in reason
 
 
 def _header_shadowed_registry_keys(root, specs):
@@ -781,7 +864,6 @@ def test_tally_base_flag_same_lines_is_pre_existing():
 
 # --- parent-commit credit for tree-wide gates ----------------------------------------------
 
-import pytest  # noqa: E402
 
 from harness.gate_backtest import (_PLAN, _PR_BODY, _SINCE, _TREE,  # noqa: E402
                                    _line_key, _retry_lines, is_tree_wide, lines_introduced,

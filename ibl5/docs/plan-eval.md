@@ -1,6 +1,6 @@
 ---
 description: How bin/plan-eval replays past /plan prompts in truncated clones and scores the plans, how to run it, what it costs, and how it stays isolated.
-last_verified: 2026-12-21
+last_verified: 2026-12-27
 ---
 
 # Plan eval
@@ -72,7 +72,11 @@ The selection rule picks 5 default, 2 Sonnet and 3 xhigh cases with 2 to 12 expe
 
 ## The plan surface
 
-`PLAN_SURFACE_ENTRIES` in `tools/postplan-harness/harness/plan_eval.py` lists the files and prefixes copied into each clone: the `/plan` skill directory, the three architect agent defs, the shared plan-verification docs in `.claude/review-shared/`, and `bin/check-plan`, `bin/check-plan-staleness` and `bin/plan-tier-hint` with their `bin/lib/` helpers. The same list drives the `v` hash. Add an entry when the skill or `bin/check-plan` starts loading a new file. The `validate` overlay probe runs both gates on a canned plan inside a clone and fails loudly when a needed file is missing.
+`PLAN_SURFACE_ENTRIES` in `tools/postplan-harness/harness/plan_eval.py` lists the files and prefixes copied into each clone. It holds the `/plan` skill directory, the three architect agent defs, the plan-verification docs and the engineering principles in `.claude/review-shared/`, and `bin/check-plan`, `bin/check-plan-staleness` and `bin/plan-tier-hint`. It also holds the files those scripts load: their `bin/lib/` helpers and data files, `bin/outcome-verdict` with its Python module, and the harness modules behind gate `[JCL]`. The same list drives the `v` hash, so a new entry starts a new cache folder.
+
+Add an entry when the skill or a gate starts loading a new file. `test_surface_covers_every_file_the_gates_load` in `tools/postplan-harness/tests/test_plan_eval.py` follows the paths the three scripts name, and the imports of any harness module they load. It fails when one is missing from the list. `test_surface_runs_alone_in_an_empty_repo` runs `bin/check-plan` with only the surface present.
+
+The `validate` overlay probe runs both gates on a canned plan inside a clone at the first case's base. It fails when a gate exits non-zero. It also fails when a gate prints a shell error and exits 0, because `bin/check-plan` keeps going after a failed `source`.
 
 ## Limits
 

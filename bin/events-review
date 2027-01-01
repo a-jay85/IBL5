@@ -457,6 +457,7 @@ WHERE traffic_class = 'authenticated'
 GROUP BY 2, 3;
 WITH s AS (
   SELECT session_id, IF(created_at >= @start, 'cur', 'prev') AS w, COUNT(*) AS hits,
+    TIMESTAMPDIFF(SECOND, MIN(created_at), MAX(created_at)) AS secs,
     LEFT(GROUP_CONCAT(
     CASE WHEN COALESCE(referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net/$' THEN 1 ELSE 0 END
     ORDER BY id SEPARATOR ''), 1) AS rootfirst
@@ -473,6 +474,7 @@ WITH s AS (
     WHEN COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net$' THEN 'likely-bot'
     WHEN COALESCE(s.hits, 1) = 1 AND NOT (COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net/') THEN 'likely-bot'
     WHEN COALESCE(s.hits, 1) >= 1000 THEN 'likely-bot'
+    WHEN s.hits >= 20 AND s.hits >= s.secs THEN 'likely-bot'
     WHEN s.rootfirst = '1' THEN 'likely-bot'
     ELSE 'anonymous-human' END AS k,
     CASE WHEN e.referer IS NULL OR e.referer = '' THEN 'none'
@@ -894,7 +896,8 @@ fi
 # tree so no project settings load; the prompt goes on stdin, never argv.
 TIMEOUT=()
 if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT=(timeout "$EVENTS_REVIEW_CLAUDE_TIMEOUT")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    TIMEOUT=(timeout --foreground "$EVENTS_REVIEW_CLAUDE_TIMEOUT")
 else
     log "timeout(1) not found; running claude without a time limit"
 fi

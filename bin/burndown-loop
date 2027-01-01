@@ -83,6 +83,8 @@ export IBL5_USAGE_BURN_DEADLINE_OFF=1
 . "$ROOT/bin/lib/usage-gate.sh"
 # shellcheck source=lib/branch-base.sh
 . "$ROOT/bin/lib/branch-base.sh"
+# shellcheck source=lib/worktree-lock.sh
+. "$ROOT/bin/lib/worktree-lock.sh"
 
 [ -n "${HOME:-}" ] || { echo "burndown-loop: HOME is unset" >&2; exit 2; }
 
@@ -582,7 +584,7 @@ bl_run_batch() {
         perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$timeout_secs" \
         $caff claude -p "$BL_PROMPT" --dangerously-skip-permissions \
         --model claude-sonnet-5-6 --effort high --name "burndown-loop-$ts" \
-        >"$BLOG" 2>&1 || BATCH_RC=$? # claude-perm-ok: unattended headless burndown batch run with no human to answer a prompt; edits worktrees and ships PRs
+        >"$BLOG" 2>&1 || BATCH_RC=$? # claude-perm-ok(--dangerously-skip-permissions): unattended headless burndown batch run with no human to answer a prompt; edits worktrees and ships PRs
     bl_ledgers > "$STATE/ledgers.after"
     NEW_LEDGERS=$(comm -13 "$STATE/ledgers.before" "$STATE/ledgers.after")
     EMPTY_SEEN=0
@@ -610,7 +612,7 @@ bl_run_session() {
         perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$timeout_secs" \
         $caff claude -p "$prompt" --dangerously-skip-permissions "$@" \
         --model "$model" --effort high --name "burndown-$kind-$ts" \
-        >"$SESSION_LOG" 2>&1 || SESSION_RC=$? # claude-perm-ok: unattended headless burndown session run with no human to answer a prompt; edits worktrees and ships PRs
+        >"$SESSION_LOG" 2>&1 || SESSION_RC=$? # claude-perm-ok(--dangerously-skip-permissions,argv): unattended headless burndown session run with no human to answer a prompt; edits worktrees and ships PRs
 }
 
 # bl_session_marker <log> <prefix>: the last "<prefix>: ..." line, tolerating bold,
@@ -778,12 +780,14 @@ bl_pr_snapshot() {
 # bl_unblock_candidates: reads PR_JSON and the loaded launchd labels, prints
 # N:conflict,M:red (at most BL_UNBLOCK_MAX), or nothing. Skips feat: titles, drafts,
 # armed PRs, mergeable=UNKNOWN, and PRs with a post-plan run or fleet rescue in flight.
+# bin/cloud-build runs post-plan with --foreground, which has no label, so a live
+# post-plan-now lock on the PR's worktree also counts as in flight.
 bl_unblock_candidates() {
-    local labels
+    local labels rows item branch out="" n=0
     labels=$(launchctl list 2>/dev/null | awk '{print $3}' || true)
-    jq -r --arg labels "$labels" --argjson max "$BL_UNBLOCK_MAX" '
+    rows=$(jq -r --arg labels "$labels" '
       ($labels | split("\n")) as $L
-      | [ .[]
+      | .[]
           | select((.title | test("^feat[(!:]")) | not)
           | select(.isDraft | not)
           | select(.autoMergeRequest == null)
@@ -796,8 +800,15 @@ bl_unblock_candidates() {
                    | any(. == "FAILURE" or . == "ERROR" or . == "TIMED_OUT"
                          or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE"))
              then "red" else empty end) as $why
-          | "\($n):\($why)" ]
-      | .[:$max] | join(",")' <<< "$PR_JSON"
+          | "\($n):\($why)\t\($b)"' <<< "$PR_JSON") || return 1
+    while IFS=$'\t' read -r item branch; do
+        [ -n "$item" ] || continue
+        [ "$n" -lt "$BL_UNBLOCK_MAX" ] || break
+        wtlock_branch_live "$branch" "$ROOT" >/dev/null && continue
+        out="${out:+$out,}$item"
+        n=$((n + 1))
+    done <<< "$rows"
+    printf '%s\n' "$out"
 }
 
 # bl_work_gate: prints exactly one line and always returns 0 (it runs inside $(...)).

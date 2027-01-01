@@ -12,7 +12,8 @@ import tempfile
 from pathlib import PurePosixPath
 from typing import Callable
 
-from .planfile import NO_DIFF_MIN_REASON
+from . import public_cut
+from .planfile import NO_DIFF_MIN_REASON, _UNDO_PLACEHOLDER_TOKEN
 from .classify import is_shell_path
 from .state import PhaseInfo, PlanInfo
 
@@ -20,12 +21,13 @@ _MATRIX_ASSERTIONS_SCRIPT = str(
     PurePosixPath(os.path.abspath(__file__)).parents[3] / "bin" / "lib" / "plan-matrix-assertions")
 _HARNESS_REPO_ROOT = str(PurePosixPath(os.path.abspath(__file__)).parents[3])
 
-# Tier 3 of _resolve: a plan-named migration or ADR whose number shifted at
-# implementation time because a parallel branch claimed the same number first
-# (backlog#937 for migrations, backlog#1169 for ADRs). The directory prefix is part
-# of each pattern on purpose — the tolerance is for `ibl5/migrations/NNN_<suffix>`
-# and `ibl5/docs/decisions/NNNN-<suffix>` only, never for any other numbered
-# filename. The two prefixes are disjoint, so a token matches at most one pattern.
+# Tier 3 of _resolve: a plan-named migration, ADR or undo script whose number shifted
+# at implementation time because a parallel branch claimed the same number first
+# (backlog#937 for migrations, backlog#1169 for ADRs, backlog#2796 for undo scripts).
+# The directory prefix is part of each pattern on purpose: the tolerance is for
+# `ibl5/migrations/NNN_<suffix>`, `ibl5/docs/decisions/NNNN-<suffix>` and
+# `ibl5/scripts/undo/NNN_<suffix>` only. Any other numbered filename gets none. The three
+# prefixes are disjoint, so a token matches at most one pattern.
 _MIGRATION_RENUMBER = re.compile(r"^ibl5/migrations/\d+_(?P<suffix>.+)$")
 # Exactly four digits: `bin/next-adr` emits `printf "%04d"` and `bin/check-numbering`
 # greps `^[0-9]{4}-`. A 3- or 5-digit prefix is not an ADR filename and gets no tolerance.
@@ -48,6 +50,11 @@ _ADR_TOKEN = re.compile(r"^ibl5/docs/decisions/(?:\d{4}|NNNN)-(?P<suffix>.+)$")
 # MISSING-FILE is the arming gate, phase omission is a note, and the gate takes the
 # literal the contract prescribes and nothing wider.
 _MIGRATION_TOKEN = re.compile(r"^ibl5/migrations/(?:\d+|NNN)_(?P<suffix>.+)$")
+# An undo script carries its migration's number, so it shifts with the migration. The
+# token side takes `\d+` or the exact literal `NNN`. The changed-file side takes `\d+`
+# only, so a committed placeholder file never satisfies a numbered token.
+_UNDO_RENUMBER = re.compile(r"^ibl5/scripts/undo/\d+_(?P<suffix>.+)$")
+_UNDO_TOKEN = re.compile(r"^ibl5/scripts/undo/(?:\d+|NNN)_(?P<suffix>.+)$")
 # Phase-omission only (never _resolve): a plan phase that CREATES a migration or ADR writes
 # the contract placeholder (`NNN_`/`NNNN-`), so the deliverable token can never equal the
 # numbered file in the diff. These match the token side; the changed-file side reuses
@@ -121,6 +128,21 @@ def _renumbered_migration(tok: str, changed_files: list[str]) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def _renumbered_undo(tok: str, changed_files: list[str]) -> str | None:
+    """The single changed undo script sharing `tok`'s suffix under a different number.
+
+    Same rule as `_renumbered_migration`, inside `ibl5/scripts/undo/` only. A migration
+    with the same suffix never counts. Two hits are ambiguous and return None, so a
+    MISSING-FILE still fires.
+    """
+    m = _UNDO_TOKEN.match(tok)
+    if not m:
+        return None
+    undo_hits = [f for f in changed_files
+                 if (n := _UNDO_RENUMBER.match(f)) and n.group("suffix") == m.group("suffix")]
+    return undo_hits[0] if len(undo_hits) == 1 else None
+
+
 def _renumbered_adr(tok: str, changed_files: list[str]) -> str | None:
     """The single changed ADR sharing `tok`'s suffix under a different number.
 
@@ -179,7 +201,9 @@ def _resolve(tok: str, changed_files: list[str]) -> str | None:
     `ibl5/docs/decisions/MMMM-<suffix>` (the token's number may be four digits or
     the literal placeholder `NNNN`). Both are the shape a plan-authorized
     renumber produces when `bin/next-migration` or `bin/next-adr` prints a
-    different number than the plan quoted. Migration is checked first, then ADR;
+    different number than the plan quoted. A token `ibl5/scripts/undo/NNN_<suffix>`
+    resolves the same way inside its own directory, because an undo script carries
+    its migration's number. Migration is checked first, then ADR, then undo;
     the prefixes are disjoint so order never changes the result. Zero or 2+
     same-suffix paths still return None.
 
@@ -238,7 +262,8 @@ def _resolve(tok: str, changed_files: list[str]) -> str | None:
         return cands.pop()
     if cands:
         return None
-    return _renumbered_migration(tok, changed_files) or _renumbered_adr(tok, changed_files)
+    return (_renumbered_migration(tok, changed_files) or _renumbered_adr(tok, changed_files)
+            or _renumbered_undo(tok, changed_files))
 
 
 def _placeholder_deliverable(evidence: list[str],
@@ -254,6 +279,9 @@ def _placeholder_deliverable(evidence: list[str],
         if not m:
             m = _ADR_PLACEHOLDER_TOKEN.match(tok)
             file_re = _ADR_RENUMBER
+        if not m:
+            m = _UNDO_PLACEHOLDER_TOKEN.match(tok)
+            file_re = _UNDO_RENUMBER
         if not m:
             continue
         suffix = m.group("suffix")
@@ -416,8 +444,9 @@ def phase_omission_items(plan: PlanInfo, changed_files: list[str],
     fidelity.build_work_list excludes them from the fixer loop.
 
     A phase citing a contract placeholder (`ibl5/migrations/NNN_<slug>.sql` or `.php`,
-    `ibl5/docs/decisions/NNNN-<slug>.md`) is cleared when a changed file in that directory
-    carries the same suffix under any number (`_placeholder_deliverable`).
+    `ibl5/docs/decisions/NNNN-<slug>.md`, `ibl5/scripts/undo/NNN_<slug>.sql`) is cleared
+    when a changed file in that directory carries the same suffix under any number
+    (`_placeholder_deliverable`).
 
     A phase that would still hold is cleared when `diff_text` is a non-empty string and a
     heading identifier (underscore-joined, 6+ chars, see `_heading_identifiers`) appears as
@@ -539,7 +568,7 @@ def _matrix_assertion_items(plan: PlanInfo, diff_body: str, pr_body: str,
         except OSError as e:
             return [f"UNREALISED-ASSERTION: matrix-assertion check unavailable ({e.__class__.__name__})"]
     if proc.returncode >= 2 or proc.returncode < 0:
-        first = (proc.stderr.strip().splitlines() or ["no stderr"])[0][:120]
+        first = public_cut.cut((proc.stderr.strip().splitlines() or ["no stderr"])[0], 120)
         return [f"UNREALISED-ASSERTION: matrix-assertion check unavailable (exit {proc.returncode}: {first})"]
     return [ln.strip() for ln in proc.stdout.splitlines()
             if ln.strip().startswith("UNREALISED-ASSERTION:")]

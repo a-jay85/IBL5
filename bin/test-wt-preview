@@ -7,6 +7,8 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
 
 FAILS=0
 CASES=0
@@ -71,6 +73,10 @@ STUB
   cat > "$T/bin/wt-down" <<'STUB'
 #!/usr/bin/env bash
 echo "wt-down $*" >> "$STATE/calls"
+if [ "${STUB_WT_DOWN_RC:-0}" != 0 ]; then
+  echo "${STUB_WT_DOWN_ERR:-}" >&2
+  exit "$STUB_WT_DOWN_RC"
+fi
 s=$(head -n 1 "$WT_PREVIEW_PARENT/$1/.wt-slug")
 echo stopped > "$STATE/st-$s"
 exit 0
@@ -83,6 +89,17 @@ cat "$STATE/pr-$3"
 STUB
   cat > "$T/stub/git" <<'STUB'
 #!/usr/bin/env bash
+# git -C <wt> [-c <setting>] diff ...: the paths in $STATE/diff-<name>, NUL-separated;
+# none by default. git -C <wt> ls-files: nothing untracked.
+cmd="${3:-}"
+[ "$cmd" = -c ] && cmd="${5:-}"
+[ "$cmd" = ls-files ] && exit 0
+# bin/lib/worktree-lock.sh runs plain `git -C <wt> rev-parse --absolute-git-dir`.
+[ "$cmd" = rev-parse ] && { echo "$2/.gitdir"; exit 0; }
+if [ "$cmd" = diff ]; then
+  [ -f "$STATE/diff-${2##*/}" ] && tr '\n' '\0' < "$STATE/diff-${2##*/}"
+  exit "${STUB_GIT_DIFF_RC:-0}"
+fi
 cat "$STATE/worktrees" 2>/dev/null
 exit 0
 STUB
@@ -94,11 +111,14 @@ reset_case() {
   CASES=$((CASES + 1))
   rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
   mkdir -p "$T/state" "$T/home/queue" "$T/wts"
-  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL
+  unset STUB_START_RC STUB_WT_DOWN_RC STUB_WT_DOWN_ERR STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL STUB_GIT_DIFF_RC
   write_stubs
   cp "$REPO/bin/wt-preview" "$T/bin/wt-preview"
   cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
   chmod +x "$T/bin/wt-preview" "$T/bin/wt-stack"
+  mkdir -p "$T/bin/lib"
+  cp "$REPO/bin/lib/git-helpers.sh" "$REPO/bin/lib/worktree-lock.sh" "$REPO/bin/lib/claim-file.sh" "$T/bin/lib/"
+  cp "$REPO/bin/website-affecting" "$T/bin/website-affecting"
 }
 
 # add_wt <name> [slug] [state]: a worktree dir; with a state, its stack exists.
@@ -145,6 +165,29 @@ case_switch_resumes_target() {
   expect_eq switch "b state" "$(state_of b)" running
 }
 
+case_refused_stop_kept() {
+  reset_case
+  add_wt a a running
+  add_wt b b stopped
+  export STUB_WT_DOWN_RC=3 STUB_WT_DOWN_ERR="REFUSED: a (stack a): started by /other/clone. Nothing was stopped or removed."
+  run_wp b
+  expect_eq refused "exit" "$RC" 0
+  want refused "kept with the reason" "$OUT" "kept    a: $STUB_WT_DOWN_ERR"
+  expect_eq refused "no warning" "$ERR" ""
+  want refused "b resumed" "$OUT" "resumed b (same DB)"
+}
+
+case_failed_stop_warns() {
+  reset_case
+  add_wt a a running
+  add_wt b b stopped
+  export STUB_WT_DOWN_RC=1
+  run_wp b
+  expect_eq failed-stop "exit" "$RC" 0
+  want failed-stop "warning" "$ERR" "WARNING: could not stop a; run bin/wt-down a --stop"
+  want failed-stop "b resumed" "$OUT" "resumed b (same DB)"
+}
+
 case_agent_marker_kept() {
   reset_case
   add_wt a a running
@@ -185,6 +228,27 @@ case_queue_and_launchd_kept() {
   want queue-launchd "launchd kept" "$OUT" "kept    c: launchd job com.ibl5.post-plan-pr-7"
   expect_eq queue-launchd "a state" "$(state_of a)" running
   expect_eq queue-launchd "pr-7 state" "$(state_of pr-7)" running
+}
+
+# A --foreground post-plan run has only its worktree lock. A cloud-build job has its own label shape.
+case_postplan_lock_and_cloud_build_kept() {
+  reset_case
+  add_wt a a running
+  add_wt c c running
+  add_wt d d running
+  add_wt b b running
+  mkdir -p "$T/wts/a/.gitdir/post-plan-now.lock" "$T/wts/d/.gitdir/post-plan-now.lock"
+  echo "$$" > "$T/wts/a/.gitdir/post-plan-now.lock/pid"
+  sleep 0 & local dead=$!
+  wait "$dead"
+  echo "$dead" > "$T/wts/d/.gitdir/post-plan-now.lock/pid"
+  printf '%s\t%s\t%s\n' 123 0 com.ibl5.cloud-build-c-20261229120000 > "$T/state/launchctl"
+  run_wp b
+  want postplan-lock "lock kept" "$OUT" "kept    a: post-plan-now run (pid $$)"
+  want postplan-lock "cloud-build kept" "$OUT" "kept    c: launchd job com.ibl5.cloud-build-c-20261229120000"
+  expect_eq postplan-lock "a state" "$(state_of a)" running
+  expect_eq postplan-lock "c state" "$(state_of c)" running
+  expect_eq postplan-lock "d (stale lock) state" "$(state_of d)" stopped
 }
 
 case_never_built_runs_wt_up() {
@@ -281,7 +345,7 @@ case_worktrees_folder_resolved() {
   local dir="$T/checkouts/IBL5"
   mkdir -p "$dir/.git" "$dir/bin/lib" "$T/checkouts/IBL5-worktrees/b"
   cp "$T/bin/wt-preview" "$T/bin/wt-stack" "$dir/bin/"
-  cp "$REPO/bin/lib/git-helpers.sh" "$dir/bin/lib/"
+  cp "$REPO/bin/lib/git-helpers.sh" "$REPO/bin/lib/worktree-lock.sh" "$REPO/bin/lib/claim-file.sh" "$dir/bin/lib/"
   echo b > "$T/checkouts/IBL5-worktrees/b/.wt-slug"
   echo running > "$T/state/st-b"
   RC=0
@@ -344,6 +408,76 @@ case_interrupted_up_then_rerun_refused() {
   want interrupted-up-rerun "says why" "$ERR" "came from a failed start"
 }
 
+# set_diff <name> <path>: the one file changed vs master in that worktree.
+set_diff() { echo "$2" > "$T/state/diff-$1"; }
+
+# wt-up would build nothing for b, so the running preview must survive.
+case_skip_keeps_others_running() {
+  reset_case
+  add_wt a a running
+  add_wt b
+  set_diff b docs/note.md
+  STUB_WT_UP_SKIP=1 run_wp b
+  expect_eq skip-keeps "exit" "$RC" 0
+  expect_eq skip-keeps "a state" "$(state_of a)" running
+  expect_eq skip-keeps "calls" "$(calls)" "wt-up b"
+  # --fresh and wt-up args go to wt-up past existing containers, and skip the same way.
+  local flag
+  for flag in --fresh --seed; do
+    reset_case
+    add_wt a a running
+    add_wt b b stopped
+    set_diff b docs/note.md
+    STUB_WT_UP_SKIP=1 run_wp b "$flag"
+    expect_eq "skip-keeps$flag" "a state" "$(state_of a)" running
+  done
+}
+
+case_skip_force_stops_others() {
+  reset_case
+  add_wt a a running
+  add_wt b
+  set_diff b docs/note.md
+  run_wp b --force
+  expect_eq skip-force "exit" "$RC" 0
+  expect_eq skip-force "a state" "$(state_of a)" stopped
+  want skip-force "wt-up got --force" "$(calls)" "wt-up b --force"
+}
+
+# A running or resumable target never reaches wt-up, so the skip rule does not apply.
+case_docs_only_existing_stack_stops_others() {
+  local st
+  for st in running stopped; do
+    reset_case
+    add_wt a a running
+    add_wt b b "$st"
+    set_diff b docs/note.md
+    run_wp b
+    expect_eq "docs-only-$st" "exit" "$RC" 0
+    expect_eq "docs-only-$st" "a state" "$(state_of a)" stopped
+    expect_eq "docs-only-$st" "b state" "$(state_of b)" running
+  done
+}
+
+# Anything but a clean "not website-affecting" answer means wt-up builds: stop the others.
+case_skip_rule_fails_toward_building() {
+  local why
+  for why in website-diff predicate-error predicate-missing git-error; do
+    reset_case
+    add_wt a a running
+    add_wt b
+    set_diff b docs/note.md
+    case "$why" in
+      website-diff) set_diff b ibl5/index.php ;;
+      predicate-error) printf '#!/usr/bin/env bash\nexit 2\n' > "$T/bin/website-affecting" ;;
+      predicate-missing) rm "$T/bin/website-affecting" ;;
+      git-error) export STUB_GIT_DIFF_RC=128 ;;
+    esac
+    run_wp b
+    expect_eq "$why" "a state" "$(state_of a)" stopped
+  done
+}
+
 # Runs the real bin/wt-up on a docs-only branch, so both sides of the skip signal are
 # covered. wt-up finds worktrees in <root>/../IBL5-worktrees; the docker stub stays
 # on PATH, so a build attempt fails without touching a real container.
@@ -373,8 +507,13 @@ case_wt_up_skip_not_reported_started() {
       "$root/bin/wt-preview" b "$@" 2>"$T/err") || RC=$?
     ERR=$(cat "$T/err")
   }
+  mkdir -p "$wts/a"
+  echo a > "$wts/a/.wt-slug"
+  echo running > "$T/state/st-a"
   run_real
   expect_eq wt-up-skip "exit" "$RC" 0
+  # $root/bin has no wt-down, so any attempt to stop a shows as a warning.
+  ! grep -qF 'could not stop' <<< "$ERR" || fail wt-up-skip "tried to stop a: $ERR"
   want wt-up-skip "wt-up skipped" "$ERR" "skipping preview"
   want wt-up-skip "says nothing built" "$OUT" "nothing built for b"
   want wt-up-skip "names --force" "$OUT" "bin/wt-preview b --force"
@@ -383,6 +522,33 @@ case_wt_up_skip_not_reported_started() {
   run_real --seed --pr
   expect_eq wt-up-skip "exit with flags" "$RC" 0
   want wt-up-skip "hint keeps the caller's flags" "$OUT" "bin/wt-preview b --seed --pr --force"
+
+  # Uncommitted website work counts too, in wt-up and wt-preview alike.
+  skips() { (. "$root/bin/lib/git-helpers.sh"; HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 wt_build_skippable "$wt" "$root"); }
+  skips || fail wt-up-skip "a clean docs-only branch is not skippable"
+  echo more >> "$wt/docs/note.md"
+  skips || fail wt-up-skip "an uncommitted docs edit is not skippable"
+  mkdir -p "$wt/ibl5/classes"
+  echo a > "$wt/ibl5/classes/A.php"
+  ! skips || fail wt-up-skip "skipped with an untracked website file"
+  run_real
+  ! grep -qF 'skipping preview' <<< "$ERR" || fail wt-up-skip "wt-up skipped with an untracked website file"
+  want wt-up-skip "other preview stopped for uncommitted work" "$ERR" "could not stop a"
+  "${g[@]}" add ibl5/classes/A.php
+  ! skips || fail wt-up-skip "skipped with a staged website file"
+  # On master the file is tracked, and the branch moves it out of the website.
+  "${g[@]}" commit -q -am website
+  "${g[@]}" branch -f master
+  mkdir -p "$wt/ibl5/tests"
+  "${g[@]}" mv ibl5/classes/A.php ibl5/tests/A.php
+  "${g[@]}" commit -q -m move
+  ! skips || fail wt-up-skip "skipped a move out of the website"
+  "${g[@]}" checkout -q -B edit master
+  echo x >> "$wt/docs/note.md"
+  "${g[@]}" commit -q -am docs
+  skips || fail wt-up-skip "a docs-only branch is not skippable"
+  echo b >> "$wt/ibl5/classes/A.php"
+  ! skips || fail wt-up-skip "skipped with an unstaged website edit"
 }
 
 case_usage_errors() {
@@ -433,9 +599,12 @@ case_pr_number_no_worktree() {
 case_switch_resumes_target
 case_pr_number_resolves
 case_pr_number_no_worktree
+case_refused_stop_kept
+case_failed_stop_warns
 case_agent_marker_kept
 case_stale_marker_stopped
 case_queue_and_launchd_kept
+case_postplan_lock_and_cloud_build_kept
 case_never_built_runs_wt_up
 case_fresh_and_args_run_wt_up
 case_pr_slug_and_pool
@@ -448,6 +617,10 @@ case_failed_up_stopped_refused
 case_fresh_skip_still_refused
 case_fresh_rebuild_clears
 case_bad_arg_keeps_good_stack
+case_skip_keeps_others_running
+case_skip_force_stops_others
+case_docs_only_existing_stack_stops_others
+case_skip_rule_fails_toward_building
 case_interrupted_up_then_rerun_refused
 case_wt_up_skip_not_reported_started
 case_usage_errors

@@ -6,13 +6,15 @@ Pure functions: file list + unified diff text in, Classification out.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import html
 import os
 import re
 import subprocess
 from collections.abc import Iterator
 
+from .md_scan import (_ATX_HEADING_RE, _FENCE_CLOSE_RE, _FENCE_OPEN_RE, _HTML_TO_END,
+                      _LIST_MARKER_RE, _MD_LINE_RE, _THEMATIC_BREAK_RE, scan_unfenced)
+from .plain_brackets import plain_brackets
 from .sql_comments import migration_sections
 from .state import Classification
 
@@ -325,12 +327,13 @@ def render_merge_digest(rows: list[str]) -> str:
     on its own line. The rows are the exact ones the sticky comment prints.
     """
     return "\n".join([MERGE_DIGEST_BEGIN, "## Merge digest", "",
-                      "\n\n".join(rows), MERGE_DIGEST_END])
+                      plain_brackets("\n\n".join(rows)), MERGE_DIGEST_END])
 
 
 def upsert_merge_digest(body: str, block: str) -> str:
     """Insert or replace the merge-digest block in a PR body.
 
+    A marker counts only as a whole line outside a code fence (`_marker_block_span`).
     Both markers present, BEGIN before END:
         Replace everything from BEGIN through END inclusive with ``block``;
         surrounding text is left byte-identical.
@@ -347,14 +350,32 @@ def upsert_merge_digest(body: str, block: str) -> str:
     if not body.strip():
         return block + "\n"
 
-    begin_idx = body.find(MERGE_DIGEST_BEGIN)
-    end_idx = body.find(MERGE_DIGEST_END)
-
-    if begin_idx != -1 and end_idx != -1 and begin_idx < end_idx:
-        after_end = end_idx + len(MERGE_DIGEST_END)
-        return body[:begin_idx] + block + body[after_end:]
+    found = _marker_block_span(body, MERGE_DIGEST_BEGIN, MERGE_DIGEST_END)
+    if found:
+        return body[:found[0]] + block + body[found[1]:]
 
     return block + "\n\n" + body.lstrip("\n")
+
+
+def remove_merge_digest(body: str | None) -> str:
+    """Cut the merge-digest block from a PR body. The inverse of `upsert_merge_digest`.
+
+    A marker counts only as a whole line outside a code fence, so quoted markers are
+    body text. A missing marker, or END before BEGIN, returns the body unchanged.
+    """
+    body = body or ""
+    found = _marker_block_span(body, MERGE_DIGEST_BEGIN, MERGE_DIGEST_END)
+    if found:
+        begin_idx, end_idx = found[0], found[1] - len(MERGE_DIGEST_END)
+    else:
+        begin_idx, end_idx = body.find(MERGE_DIGEST_BEGIN), -1
+    if begin_idx == -1 or end_idx == -1 or end_idx < begin_idx:
+        return body
+    head = body[:begin_idx].rstrip("\n")
+    tail = body[end_idx + len(MERGE_DIGEST_END):].lstrip("\n")
+    if head and tail:
+        return head + "\n\n" + tail
+    return head + "\n" if head else tail
 
 
 def render_residual_phases(items: list[str]) -> str:
@@ -372,7 +393,7 @@ def render_residual_phases(items: list[str]) -> str:
     for it in items:
         parts.append(f"- {it.removeprefix('MISSING-PHASE: ').strip()}")
     parts.append(RESIDUAL_PHASES_END)
-    return "\n".join(parts)
+    return plain_brackets("\n".join(parts))
 
 
 def upsert_residual_phases(body: str, block: str) -> str:
@@ -516,7 +537,7 @@ def render_scope_notes(notes: list[str], numstat: dict | None = None,
         parts += ["", SCOPE_GAP_RULE] + gaps
     parts += other
     parts.append(SCOPE_NOTES_END)
-    return "\n".join(parts)
+    return plain_brackets("\n".join(parts))
 
 
 def extract_scope_reasons(body: str) -> tuple[dict[str, str], str]:
@@ -586,7 +607,7 @@ def render_gate_fix(rec: dict) -> str:
     shown = "unknown" if cost is None else f"${cost:.2f}"
     files = ", ".join(f"`{f}`" for f in rec.get("files") or [])
     excerpt = (rec.get("gate_excerpt") or "").replace("~~~~", "~ ~ ~ ~")
-    return "\n".join([
+    return plain_brackets("\n".join([
         GATE_FIX_BEGIN,
         "## Local gate auto-fix",
         "",
@@ -604,7 +625,7 @@ def render_gate_fix(rec: dict) -> str:
         "~~~~",
         "</details>",
         GATE_FIX_END,
-    ])
+    ]))
 
 
 def upsert_gate_fix(body: str, block: str) -> str:
@@ -670,7 +691,7 @@ def _neutralize_headings(text: str) -> list[str]:
     counterfeit clearance window in the PR body (a `- [x]` inside quoted prose
     would read as the sentinel). `> ` prefixing makes every emitted line fail
     both `^#`-anchored scans. Same reason classify.strip_manual_testing_section
-    (`^#{1,6}\\s`) cannot be tricked into excising the wrong span.
+    (`^#{1,6}(?:\\s|$)`) cannot be tricked into excising the wrong span.
     """
     return [("> " + l) if l.strip() else ">" for l in text.splitlines()]
 
@@ -689,7 +710,7 @@ def render_manual_confirmation(justification: str) -> str:
     parts = [MANUAL_CONFIRMATION_BEGIN, "## Manual confirmation needed", ""]
     parts.extend(_neutralize_headings(text))
     parts.append(MANUAL_CONFIRMATION_END)
-    return "\n".join(parts)
+    return plain_brackets("\n".join(parts))
 
 
 def outcome_line_span(body: str) -> tuple[int, int] | None:
@@ -711,7 +732,7 @@ def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
     present span is replaced; else the span goes in after the first paragraph of the
     body. With all three None nothing is added or removed. Each None row is left out,
     so a None proof renders the Outcome line alone. `jsb_commit` is the plan's
-    `**jsb-native commit:**` line(s), copied as written so the jsb-native check reads
+    `**jsb-native commit:**` line(s), copied so the jsb-native check reads
     the same lines without the plan. The Proof and jsb-native lines are written even
     when the plan has no Outcome line: the check reads both, and dropping them would
     turn a held PR into `none`."""
@@ -720,7 +741,9 @@ def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
         return body
     outcome_row = f"**Outcome to prove:** {_cc_unglue_urls(line.strip())}\n" if line is not None else ""
     proof_row = f"**Proof:** {_cc_unglue_urls(proof.strip())}\n" if proof is not None else ""
-    block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
+    # the rows share one paragraph, so a backtick in one can pair with a backtick in the next
+    rows = plain_brackets(outcome_row + proof_row + jsb_row)
+    block = f"{OUTCOME_LINE_BEGIN}\n{rows}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)
     if span is not None:
@@ -782,7 +805,8 @@ _CC_URL_BEFORE_ESCAPE_RE = re.compile(
 
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
 # HTML entity matches first, so no zero-width space lands inside one. After a letter or a
-# digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
+# digit, as in `checkout@v4`, an `@` or `GH-` links nothing. GitHub makes no link from an
+# `ftp://` URL, so a ref inside one is live and `ftp` is not skipped here.
 _CC_LIVE_REF_RE = re.compile(
     r"https?://[^\s`]+|(?<![^\s*_~(])www\.[^\s`]+"
     r"|(?<!\\)\[(?:\\.|[^\\\[\]])*\]\([^\s()\\]*(?:\s+\"[^\"\\]*\")?\)"
@@ -808,7 +832,6 @@ def _cc_text(text: str) -> str:
     code span is then live, so `@name`, `#12` and `GH-12` get a zero-width space and link
     nothing.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
-    Checkboxes are neutralized the way reviewer-verification bullets are.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
@@ -826,7 +849,6 @@ def _cc_text(text: str) -> str:
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     if escape_spans:  # after the keyword pass, which needs the plain `#12`
         out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)
-    out = _neutralize_checkboxes(out)
     return out
 
 
@@ -845,11 +867,19 @@ def render_close_calls(items: list[tuple[str, str, str]]) -> str:
             f" **Other option:** {_cc_text(other)}"
             f" **Reason:** {_cc_text(reason)}")
     lines.append(CLOSE_CALLS_END)
-    return "\n".join(lines)
+    return plain_brackets("\n".join(lines))
+
+
+_CC_LEADING_BLANK_RE = re.compile(r"\A(?:[ \t]*(?:\r\n|\r|\n))+")
 
 
 def _cc_join(*parts: str) -> str:
-    kept = [p.strip() for p in parts if p.strip()]
+    """Join the non-blank parts with one blank line between them.
+
+    Only blank lines go from the top of a part. Its first text line keeps its indent,
+    because four columns of indent decide whether a fence run is code text or an open fence.
+    """
+    kept = [_CC_LEADING_BLANK_RE.sub("", p).rstrip() for p in parts if p.strip()]
     return "\n\n".join(kept) + "\n" if kept else ""
 
 
@@ -877,103 +907,9 @@ def upsert_close_calls(body: str, block: str) -> str:
     return _cc_join(body, block)
 
 
-def _scan_unfenced(body: str) -> tuple[list[tuple[int, str]], int]:
-    """(lines, append_at): the (offset, text) of each line of `body` outside a fenced
-    code block and outside an HTML block that hides text, and where to append.
-
-    Follows the CommonMark block rules (match the open containers, then open new blocks),
-    because a guess at any one of them turns body text into a fence or a fence into text.
-    `append_at` is len(body), or the start of a top-level fence or HTML block that never
-    closes: text put after that line would be hidden, on GitHub and from the next run.
-    """
-    lines: list[tuple[int, str]] = []
-    open_: list[int] = []  # open containers, outermost first: item content width, 0 a quote
-    bare = False  # the innermost item is still empty: a blank line ends it
-    para = False  # the line above is paragraph text
-    closes = None  # tells whether a line ends the open fence or HTML block
-    tag_block = False  # in an HTML block that a blank line ends; it hides nothing
-    block_at = pos = 0
-    for line in _MD_LINE_RE.findall(body):
-        raw = line.rstrip("\r\n")
-        rest = raw.expandtabs(4)
-        start, pos = pos, pos + len(line)
-        blank = not rest.strip()
-        kept = 0
-        for width in open_:
-            if width == 0:
-                quote = _QUOTE_RE.match(rest)
-                if not quote:
-                    break
-                rest = rest[quote.end():]
-            elif rest[:width].strip() or (blank and bare and kept == len(open_) - 1):
-                break
-            else:
-                rest = rest[width:]
-            kept += 1
-        same = kept == len(open_)
-        blank = not rest.strip()
-        if closes and same:
-            if closes(rest):
-                closes = None
-            continue
-        closes = None
-        tag_block = tag_block and same and not blank
-        if tag_block:
-            lines.append((start, raw))
-            continue
-
-        new: list[int] = []
-        in_para = para and same
-        leaf = False  # the line is a whole block that no paragraph text follows
-        bare = bare and same and blank
-        while not blank and not rest.startswith("    "):
-            if quote := _QUOTE_RE.match(rest):
-                new.append(0)
-                rest = rest[quote.end():]
-            elif opener := _FENCE_OPEN_RE.match(rest):
-                closes, leaf = functools.partial(_closes_fence, opener.group(1)), True
-            elif end := next((e for o, e in _HTML_TO_END if o.match(rest)), None):
-                closes, leaf = None if end.search(rest) else end.search, True
-            elif _HTML_TAG_BLOCK_RE.match(rest) or (
-                    not in_para and _HTML_LONE_TAG_RE.match(rest)):
-                tag_block = leaf = True
-            elif (_ATX_HEADING_RE.match(rest) or (in_para and _SETEXT_RE.match(rest))
-                  or _THEMATIC_BREAK_RE.match(rest)):
-                leaf = True
-            elif ((marker := _LIST_MARKER_RE.match(rest))
-                  # an empty item, or a number other than 1, cannot interrupt a paragraph
-                  and not (in_para and not (marker.group(2)
-                                            and int(marker.group(1) or 1) == 1))):
-                gap = len(marker.group(2) or "")
-                # 5+ spaces after the marker: indented code, one column in
-                new.append(marker.end() + (gap if 1 <= gap < 5 else 1))
-                rest = rest[new[-1]:]
-                bare = not gap
-            else:
-                break
-            in_para = False
-            if leaf:
-                break
-            blank = not rest.strip()
-        if not (para and not same and not new and not leaf and not blank):
-            open_[kept:] = new  # else a lazy line: it continues the paragraph above
-            code = rest.startswith("    ") and not in_para
-            para = not (leaf or blank or code)
-        if closes:
-            block_at = start
-        else:
-            lines.append((start, raw))
-    return lines, block_at if closes and not open_ else len(body)
-
-
-def _closes_fence(run: str, text: str) -> bool:
-    closer = _FENCE_CLOSE_RE.match(text)
-    return bool(closer) and closer.group(1).startswith(run)
-
-
 def _append_unfenced(body: str, block: str) -> str:
     """`block` as the last paragraph, or above a fence or HTML block that never closes."""
-    at = _scan_unfenced(body)[1]
+    at = scan_unfenced(body)[1]
     head, tail = body[:at].rstrip(), body[at:]
     return (head + "\n\n" if head else "") + block + ("\n\n" + tail if tail else "\n")
 
@@ -986,7 +922,7 @@ def _marker_block_span(body: str, begin: str, end: str) -> tuple[int, int] | Non
     nearest BEGIN above it, so an orphan BEGIN never takes the text below it along.
     """
     start = None
-    for pos, text in _scan_unfenced(body)[0]:
+    for pos, text in scan_unfenced(body)[0]:
         marker = text.rstrip(" \t").lstrip(" ")
         if marker not in (begin, end) or len(text) - len(text.lstrip(" ")) > 3:
             continue
@@ -1029,20 +965,6 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     if span:
         return body[:span[0]] + block + "\n\n" + body[span[0]:]
     return _append_unfenced(body, block)
-
-
-_CB_RE = re.compile(r"- \[( |x)\]", re.I)
-
-
-def _neutralize_checkboxes(text: str) -> str:
-    """Rewrite `- [ ]`/`- [x]` in source text to `- ( )`/`- (x)`.
-
-    Prevents reviewer-verification bullets from containing a real unchecked or
-    checked checkbox that the manual_testing_clearance scanner would count.
-    """
-    def _replace(m: re.Match) -> str:
-        return "- ( )" if m.group(1) == " " else "- (x)"
-    return _CB_RE.sub(_replace, text)
 
 
 def upsert_reviewer_verification(body: str, block: str) -> str:
@@ -1293,12 +1215,14 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
-_NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
+_NEXT_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)", re.M)
 # Section span for the body edits, never for the arming gate, which reads GitHub's
 # rendered HTML (harness/manual_html.py). Its users are the restore below, the
-# upserts that place a block by it, and the tick sentinel. It ends the `## Manual Testing` window at the next `^## ` line only; a
-# `###` line is inside the window (backlog#1188), so its end regex is this one,
-# never _NEXT_HEADING_RE. Every restored body that is posted goes through
+# upserts that place a block by it, the tick sentinel and
+# strip_manual_testing_section. It ends the `## Manual Testing` window at the next
+# `^## ` line only; a `###` line is inside the window (backlog#1188), so its end
+# regex is this one, never _NEXT_HEADING_RE, which only the strip passes. Every
+# restored body that is posted goes through
 # manual_html.guard_section, which compares the rendered section before and
 # after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
@@ -1307,26 +1231,35 @@ _NEXT_SUBHEADING_RE = re.compile(r"^#{2,6}\s*\S", re.M)
 
 
 def strip_manual_testing_section(body: str) -> tuple[str, bool]:
-    """Remove a `## Manual Testing` section from a PR body.
+    """Remove the first visible Manual Testing section from a PR body.
 
-    Scans for a heading matching `^#{2,6}\\s*Manual\\s+Testing\\b` and drops
-    from that heading up to (not including) the next heading or EOF.
-    Returns `(new_body, stripped)`. Fence-blind and unconditional — a fenced
-    example of the heading is not a case worth preserving.
+    Finds the section with `_manual_testing_span` and drops it from its heading
+    up to (not including) the next heading of any level, or EOF.
+    Returns `(new_body, stripped)`. A heading inside a fence or an HTML comment
+    neither starts nor ends the section, so a fenced example stays whole
+    (backlog#2738). Past the point where `_top_level_lines` cannot tell what is fenced,
+    any heading counts: a section left in a PR body can clear the manual-testing hold.
     """
-    m = _MANUAL_HEADING_RE.search(body)
-    if not m:
-        return body, False
-    start = m.start()
-    # find the next heading after this one
-    rest = body[m.end():]
-    next_m = _NEXT_HEADING_RE.search(rest)
-    if next_m:
-        end = m.end() + next_m.start()
-    else:
-        end = len(body)
-    new_body = body[:start] + body[end:]
-    return new_body, True
+    span = _manual_testing_span(body, _NEXT_HEADING_RE)
+    if span is None:
+        m = first_unhidden(_MANUAL_HEADING_RE, body)
+        if not m:
+            return body, False
+        n = first_unhidden(_NEXT_HEADING_RE, body, m.end())
+        span = m.start(), n.start() if n else len(body)
+    return body[:span[0]] + body[span[1]:], True
+
+
+def indent_example_manual_headings(body: str) -> str:
+    """Put one space before each Manual Testing heading that is inside a fence or HTML block.
+
+    `strip_manual_testing_section` keeps such an example. The later readers of the PR body
+    (owner_intent, body_edits, vr-manual-rows.ts, vr-pr-body.ts) go line by line and would
+    take it for the real section. They all want the `#` in column 0.
+    """
+    hidden = hidden_line_starts(body)
+    return _MANUAL_HEADING_RE.sub(
+        lambda m: (" " if m.start() in hidden else "") + m[0], body)
 
 
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
@@ -1437,37 +1370,12 @@ MANUAL_TESTING_SENTINEL_TICKED = (
     "Phase 6.7; each is covered by an automated check that passed.")
 
 
-# A backtick run whose info string holds a backtick is inline code, not a fence.
-_FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
-_FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,}) *$")
-_LIST_MARKER_RE = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])(?=( +)[^ ]| *$)")
-_THEMATIC_BREAK_RE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
-_ATX_HEADING_RE = re.compile(r" {0,3}#{1,6}(?: |$)")
-# HTML blocks that run to their own end text, through blank lines: (opener, end).
-_HTML_TO_END = tuple((re.compile(" {0,3}" + o, re.I), re.compile(e, re.I)) for o, e in (
-    (r"<!--", r"-->"), (r"<\?", r"\?>"), (r"<!\[(?-i:CDATA)\[", r"\]\]>"),
-    (r"<!(?-i:[A-Z])", r">"),
-    (r"<(?:script|pre|style|textarea)(?=[ >]|$)", r"</(?:script|pre|style|textarea)>")))
-# HTML blocks that end at a blank line: a block-level tag, or any whole tag on its own line.
-_HTML_TAG_BLOCK_RE = re.compile(
-    r" {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|"
-    r"colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
-    r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|"
-    r"noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|"
-    r"thead|title|tr|track|ul)(?=[ >]|/>|$)", re.I)
-_HTML_LONE_TAG_RE = re.compile(
-    r""" {0,3}<(?:[a-z][a-z0-9-]*(?: +[a-z_:][a-z0-9_.:-]*"""
-    r"""(?: *= *(?:[^ "'=<>`]+|'[^']*'|"[^"]*"))?)* */?|/[a-z][a-z0-9-]* *)> *$""", re.I)
-_SETEXT_RE = re.compile(r" {0,3}(?:=+|-+) *$")
-_QUOTE_RE = re.compile(r" {0,3}> ?")
 _HTML_LIKE_RE = re.compile(r" {0,3}<[A-Za-z/]")
 # Raw HTML inside list, quote and footnote markers, and complete comments and tags.
 _NESTED_HTML_RE = re.compile(r"(?:[ >]|[-*+] |\d{1,9}[.)] |\[\^[^\]]*\]:)*<[A-Za-z/!?]")
 _HTML_START_RE = re.compile(r"<[A-Za-z/!?]")
 _CLOSED_HTML_RE = re.compile(
     r"""<!--(?:-?>|.*?-->)|<(?!!--)[A-Za-z/!?](?:"[^"]*"|'[^']*'|[^'">])*>""", re.S)
-# Lines as GitHub splits them. str.splitlines also breaks on form feeds and U+2028.
-_MD_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 def _html_left_open(raw: str) -> str:
@@ -1602,18 +1510,39 @@ def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
             para = None
 
 
+def hidden_line_starts(body: str) -> set[int]:
+    """Start offsets of the lines `_top_level_lines` is sure are in a fence or HTML block."""
+    hidden: set[int] = set()
+    pos = 0
+    for line, visible in _top_level_lines(body):
+        if visible is False:
+            hidden.add(pos)
+        pos += len(line)
+    return hidden
+
+
+def first_unhidden(pattern: re.Pattern[str], body: str, pos: int = 0) -> re.Match[str] | None:
+    """The first match of a `^`-anchored heading pattern at or after `pos` that does not
+    start on a line known to be inside a fence or HTML block. A line the scanner cannot
+    judge counts, so a real heading is never missed.
+    """
+    hidden = hidden_line_starts(body)
+    return next((m for m in pattern.finditer(body, pos) if m.start() not in hidden), None)
+
+
 def _manual_testing_span(
         body: str, end_re: re.Pattern[str] = _NEXT_SECTION_RE) -> tuple[int, int] | None:
     """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
     outside a fence or HTML block, to the next such `end_re` line (`^## ` by default) or
     EOF. upsert_reviewer_verification passes its own `end_re`;
-    strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+    strip_manual_testing_section passes `_NEXT_HEADING_RE`.
 
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
     from fixer edits. None when there is no such heading, and also when
     `_top_level_lines` cannot tell what is fenced: callers then append at the end or
-    leave the body alone, so no edit splits a code block. An append after a fence that
-    never closes still lands inside that fence.
+    leave the body alone, so no edit splits a code block. The strip is the exception: it
+    falls back to `first_unhidden`. An append after a fence that never closes still lands
+    inside that fence.
     """
     start = None
     pos = 0

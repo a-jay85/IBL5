@@ -113,6 +113,8 @@ source "$SCRIPT_DIR/lib/held-prs.sh"
 source "$SCRIPT_DIR/lib/burndown-memory.sh"
 # shellcheck source=bin/lib/review-size.sh
 . "$SCRIPT_DIR/lib/review-size.sh"
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 
 usage() {
     cat <<'EOF'
@@ -353,11 +355,27 @@ else
 fi
 
 # wt_for_branch <branch> -> the worktree path checked out on that branch, or nothing.
+# A worktree in the middle of a rebase is listed as `detached`, so the rebase's own head-name
+# file names its branch (same rule as wtlock_wt_for_branch, applied to the cached listing).
 wt_for_branch() {
     [ -n "${1:-}" ] || return 0
-    printf '%s\n' "$WT_PORCELAIN" | awk -v b="refs/heads/$1" '
+    local found wt gd f head
+    found="$(printf '%s\n' "$WT_PORCELAIN" | awk -v b="refs/heads/$1" '
         /^worktree / { path = substr($0, 10) }
-        $1 == "branch" && $2 == b { print path; exit }'
+        $1 == "branch" && $2 == b { print path; exit }')"
+    if [ -n "$found" ]; then printf '%s\n' "$found"; return 0; fi
+    while IFS= read -r wt; do
+        [ -n "$wt" ] || continue
+        gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || continue
+        for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
+            [ -r "$f" ] || continue
+            head=""
+            IFS= read -r head < "$f" || [ -n "$head" ] || continue
+            if [ "$head" = "refs/heads/$1" ]; then printf '%s\n' "$wt"; return 0; fi
+        done
+    done < <(printf '%s\n' "$WT_PORCELAIN" | awk '
+        /^worktree / { path = substr($0, 10) }
+        $1 == "detached" { print path }')
 }
 
 # --- --card N: one-call decision-card data for a single PR (read-only) ---------
@@ -868,7 +886,7 @@ card_main() {
     if [ "$view_ok" = 1 ]; then
         line="$(grep -m1 -E '^\*\*Merge danger:\*\*' <<< "$body" || true)"
         if [ -n "$line" ]; then echo "merge-danger: ${line#\*\*Merge danger:\*\* }"; else echo "merge-danger: missing"; fi
-        local flat snap lc_ok=1 found="" label _p _s
+        local flat snap lc_ok=1 found="" label _p _s lock_wt holder lock_rc=1
         flat="$(printf '%s' "$branch" | tr -cs 'A-Za-z0-9._-' '-')"
         snap="$($PR_TRIAGE_LAUNCHCTL_CMD list 2>/dev/null)" || lc_ok=0
         if [ "$lc_ok" = 1 ]; then
@@ -878,7 +896,18 @@ card_main() {
                         found="${found:+$found, }$label" ;;
                 esac
             done <<< "$snap"
-            echo "live-run: ${found:-none}"
+        fi
+        # A `post-plan-now --foreground` run has no label; its worktree lock is the only sign.
+        lock_wt="$(wt_for_branch "$branch")"
+        if [ -n "$lock_wt" ]; then
+            lock_rc=0
+            holder="$(wtlock_wt_live "$lock_wt")" || lock_rc=$?
+            [ "$lock_rc" != 0 ] || found="${found:+$found, }post-plan-now.lock (pid $holder)"
+        fi
+        if [ -n "$found" ]; then
+            echo "live-run: $found"
+        elif [ "$lc_ok" = 1 ] && [ "$lock_rc" != 2 ]; then
+            echo "live-run: none"
         else
             card_unknown live-run
         fi

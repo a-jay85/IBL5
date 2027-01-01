@@ -47,6 +47,11 @@ interface CashTransactionHandlerInterface
      * @param int $seasonEndingYear Season ending year for computing season labels
      * @param int|null $tradeOfferId Trade offer ID to link (NULL for manual entries)
      * @return array{success: bool, tradeLine: string}
+     *
+     * Call this inside a transaction. A failure on the second insert leaves the
+     * first row in place until the caller rolls back.
+     *
+     * @throws \RuntimeException when a team name is unknown or a ledger insert writes no row
      */
     public function createCashTransaction(string $offeringTeamName, string $listeningTeamName, array $cashYear, int $seasonEndingYear, ?int $tradeOfferId = null): array;
 

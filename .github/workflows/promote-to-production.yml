@@ -44,6 +44,8 @@ on:
 # silent-failure bug this withholding makes impossible).
 permissions:
   contents: read
+  actions: read
+  checks: read
 
 concurrency:
   group: promote-to-production
@@ -93,7 +95,10 @@ jobs:
           # run: body — an attacker-influenced field would be evaluated as shell.
           # Every untrusted value crosses into the script through env only.
           PROMOTE_SHA: ${{ github.event.workflow_run.head_sha }}
-          GH_TOKEN: ${{ secrets.CI_PAT }}
+          # Reads use the job token, which has its own API quota. A used-up
+          # CI_PAT quota stopped a promotion (backlog#2552). The checkout step
+          # keeps CI_PAT, because that credential does the push.
+          GH_TOKEN: ${{ github.token }}
           MIN_REQUIRED_CHECKS: '3'
           MAX_WALKBACK: '0'
           SKIP_CHECKS: Promote master to production,Auto-promotion paused
@@ -112,8 +117,16 @@ jobs:
           # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml) are the same
           # case: the cron and the dispatched updates run on master HEAD, test no
           # code, and only the push run can start a promotion.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
-          IGNORE_FAILED_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          # The five human-signoff.yml jobs (`human-signoff pending`,
+          # `human-signoff evaluate`, `human-signoff status`, `needs-a-human label`,
+          # `human-approved fingerprint`) run on workflow_run, so runs for other PRs
+          # land on master HEAD. They test no master code (backlog#2666).
+          # The names after them are helper jobs from ten more workflows, such as
+          # `Keep the merge-line head current` (update-behind-prs.yml). They test no
+          # code. Part V of bin/test-promote-master-to-production lists each one
+          # with its file, and fails when a new job on master HEAD is in no list.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master
+          IGNORE_FAILED_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

@@ -359,7 +359,7 @@ func teamName(rec record) string {
 
 func TestSetTeamCareerGamesNamedRowsOnly(t *testing.T) {
 	ro := loadEndSeasonFixtureRoster(t, "pre")
-	if err := setTeamCareerGames(ro); err != nil {
+	if _, err := setTeamCareerGames(ro); err != nil {
 		t.Fatal(err)
 	}
 	for _, slot := range []int{1441, 1444, 1447, 1452, 1473} {
@@ -383,11 +383,41 @@ func TestSetTeamCareerGamesSlotBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := setTeamCareerGames(ro); err != nil {
+	if _, err := setTeamCareerGames(ro); err != nil {
 		t.Fatal(err)
 	}
 	for slot, want := range map[int]int{1440: 7, 1504: 1, 1505: 7} {
 		if got := ro.at(slot).num(offCareerGP, widthStat); got != want {
+			t.Errorf("row %d career games = %d, want %d", slot, got, want)
+		}
+	}
+}
+
+// TestEndSeasonNamesTeamRowsBeforeCareerGames checks that the career games go by
+// the names copied from the block above, not by the names in the file.
+func TestEndSeasonNamesTeamRowsBeforeCareerGames(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	setTeamName(ro.at(1473), "")
+	setTeamName(ro.at(1501), "Kings")
+	for _, slot := range []int{1473, 1501} {
+		if err := ro.at(slot).set(offCareerGP, widthStat, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := EndSeason(Files{
+		PLR: ro.bytes(),
+		LGE: readEndSeasonFixture(t, "pre.lge"),
+		SCH: readEndSeasonFixture(t, "pre.sch"),
+	}, rng.New(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := parseRoster(out.PLR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for slot, want := range map[int]int{1473: 1, 1501: 7} {
+		if got := saved.at(slot).num(offCareerGP, widthStat); got != want {
 			t.Errorf("row %d career games = %d, want %d", slot, got, want)
 		}
 	}

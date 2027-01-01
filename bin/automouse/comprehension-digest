@@ -14,6 +14,8 @@
 # Every merged PR lands in exactly one bucket, checked in this order:
 #   human-signoff  title matches feat(...): (the feat floor guarantees a human released it),
 #                  or the PR carries the human-approved label (the owner cleared the human-signoff check)
+#   stacked        merged into another PR's branch (base is not master); the PR that carries
+#                  that branch into master has the gate and the full file list
 #   auto-armed     autoMergeRequest is set (Phase 6.5 armed it unattended)
 #   direct-merge   everything else (unattributed, counted as unseen)
 # A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
@@ -151,8 +153,10 @@ LIMIT=1000
 # One classifier shared by --classify-only and the facts block, so the corpus diff
 # pins the code the brief uses. The order is the Phase 1 discriminator, exactly.
 JQ_DEFS='
+def is_stacked: (.baseRefName // "master") != "master";
 def cdd_bucket:
   if (.title | test("^feat(\\([^)]*\\))?!?:")) or any(.labels[]?; .name == "human-approved") then "human-signoff"
+  elif is_stacked then "stacked"
   elif .autoMergeRequest != null then "auto-armed"
   else "direct-merge" end;
 def gm_visible:
@@ -163,7 +167,7 @@ def gm_visible:
 RC=0
 RAW="$("$GH" pr list -R a-jay85/IBL5 --state merged --limit "$LIMIT" \
   --search "merged:${START}..${LAST}" \
-  --json number,title,body,files,changedFiles,labels,autoMergeRequest,mergedAt,url)" || RC=$?
+  --json number,title,body,files,changedFiles,labels,autoMergeRequest,mergedAt,url,baseRefName,headRefOid)" || RC=$?
 [ "$RC" -eq 0 ] || fail_loud "gh pr list failed (rc=${RC})"
 
 # The jq bound is authoritative; the gh search only narrows the fetch.

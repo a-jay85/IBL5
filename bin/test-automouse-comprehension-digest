@@ -212,6 +212,22 @@ STUB
   done
 }
 
+case_stacked_bucket() {
+  reset_case
+  jq -n 'def pr($n; $t): {number: $n, title: $t, body: "b", files: [], autoMergeRequest: null, mergedAt: "2026-09-30T00:00:00Z", url: "u"};
+    [ pr(1; "fix: a") + {baseRefName: "allstar-rename-guard-2233"},
+      pr(2; "fix: b") + {baseRefName: "allstar-rename-guard-2233", autoMergeRequest: {enabledAt: "x"}},
+      pr(3; "feat: c") + {baseRefName: "allstar-rename-guard-2233"},
+      pr(4; "fix: d") + {baseRefName: "master", headRefName: "jsb-parity-integration"},
+      pr(5; "fix: e") + {baseRefName: "master-fix"},
+      pr(6; "fix: f") ]' > "$T/prs.json"
+  local out rc=0
+  out=$(run_cdd --classify-only --date 2026-10-03 2>&1) || rc=$?
+  assert_eq "stacked: exit" 0 "$rc"
+  assert_eq "stacked: exact lines" \
+    "$(printf '1\tstacked\n2\tstacked\n3\thuman-signoff\n4\tdirect-merge\n5\tstacked\n6\tdirect-merge')" "$out"
+}
+
 case_window_edges() {
   reset_case; mk_prs_mixed
   local out
@@ -636,7 +652,7 @@ case_cron_setup() {
 }
 
 ran=0
-for c in case_classify_buckets case_pick_payload_merges case_skill_pick_block_records_merges case_window_edges case_rejected_flags case_dry_run_side_effect_free \
+for c in case_classify_buckets case_stacked_bucket case_pick_payload_merges case_skill_pick_block_records_merges case_window_edges case_rejected_flags case_dry_run_side_effect_free \
          case_success_path case_degraded_gate_denied case_degraded_claude_missing \
          case_degraded_claude_fail case_degraded_empty case_degraded_malformed \
          case_default_gate_zone case_fence_integrity case_zero_prs case_gh_failure \

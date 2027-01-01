@@ -73,9 +73,12 @@ if [ "${SKIP_CI_CHECK:-0}" != "1" ]; then
     # ignored while pending and when failed for the same reason.
     # "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored the same way.
     # "deploy" (.github/workflows/pages-deploy.yml) lands on master HEAD when e2e-tests.yml or vr-refresh.yml dispatch it with --ref master and tests no code; it is ignored the same way.
+    # The five job names of .github/workflows/human-signoff.yml are ignored the same way: it runs on workflow_run, so runs for other PRs land on master HEAD and test no master code.
+    # The names after them are helper jobs from ten more workflows. They test no
+    # code. Part V of bin/test-promote-master-to-production lists each one with its file.
     SKIP_CHECKS="Promote master to production,Auto-promotion paused" \
-    IGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \
-    IGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \
+    IGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \
+    IGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \
         "$SCRIPT_ROOT/bin/check-master-ci-green" "$MASTER_SHA" || fail "master HEAD is not green on CI (set SKIP_CI_CHECK=1 to bypass)"
 fi
 

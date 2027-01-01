@@ -15,9 +15,7 @@ class OlympicsFlatStandingsUpdater extends StandingsUpdater
 
     protected function computeAndInsertAll(array $standings, array $teamMap): void
     {
-        $month = SeasonPhaseHelper::getMonthForPhase($this->season->phase);
-        $startDate = $this->season->beginningYear . "-{$month}-01";
-        $endDate = $this->season->endingYear . "-05-30";
+        [$startDate, $endDate] = $this->gameDateWindow();
         $scheduledCounts = $this->repository->fetchScheduledGameCountsPerTeam($startDate, $endDate);
 
         foreach ($standings as $team) {

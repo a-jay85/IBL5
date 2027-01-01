@@ -554,11 +554,12 @@ class PlayerImageHelperTest extends TestCase
         $dir = $this->makePhotoDir();
         PlayerImageHelper::usePhotoDirectory($dir);
 
-        $this->assertStringStartsWith('data:image/png;base64,', PlayerImageHelper::getImageUrl(778));
+        $missing = PlayerImageHelper::getImageUrl(778);
+        $this->assertStringStartsWith('data:image/png;base64,', $missing);
 
         touch($dir . '778.jpg');
 
-        $this->assertStringStartsWith('data:image/png;base64,', PlayerImageHelper::getImageUrl(778));
+        $this->assertSame($missing, PlayerImageHelper::getImageUrl(778));
 
         PlayerImageHelper::usePhotoDirectory($dir);
 

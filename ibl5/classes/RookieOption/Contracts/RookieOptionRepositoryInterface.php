@@ -23,7 +23,8 @@ interface RookieOptionRepositoryInterface
      * @param int $playerID Player ID to update
      * @param int $draftRound Draft round (1 or 2)
      * @param int $extensionAmount Contract extension amount in thousands
-     * @return bool True if update succeeded, false on database error
+     * @return bool True if update succeeded, false when no row changed or on database error.
+     *              A waived player's row does not change and the method returns false.
      * 
      * **Database Changes:**
      * - Draft round 1: Sets salary_yr4 = extensionAmount

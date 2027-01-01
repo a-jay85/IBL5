@@ -1018,6 +1018,24 @@ assert_order "row13 remaining queue order" "plan-a.md plan-c.md"
 assert_present "row13 original plan untouched" "$PDIR/plan-b.md"
 h_pass "row13 — remove deletes the prefixed entry and its slug-keyed sidecars"
 
+# Row 13b — a requeued plan that was held for jsb-native work keeps its hold record and
+# handoff in the queue. `remove` drops both, and no other plan's.
+setup
+mkplan plan-a.md plan-b.md plan-c.md
+enq plan-a plan-b plan-c
+mkdir -p "$NDIR/skipped" "$NDIR/handoff"
+touch "$NDIR/skipped/plan-b.md.jsb-hold" "$NDIR/skipped/plan-c.md.jsb-hold"
+touch "$NDIR/handoff/plan-a.md.json" "$NDIR/handoff/plan-b.md.json" "$NDIR/handoff/plan-c.md.json"
+rq remove plan-b
+h_eq "row13b remove of a held plan exits 0" "0" "$RC"
+assert_absent "row13b hold record deleted" "$NDIR/skipped/plan-b.md.jsb-hold"
+assert_absent "row13b handoff deleted" "$NDIR/handoff/plan-b.md.json"
+assert_present "row13b other plan's hold record kept" "$NDIR/skipped/plan-c.md.jsb-hold"
+assert_present "row13b other plan's handoff kept" "$NDIR/handoff/plan-c.md.json"
+rq remove plan-a
+assert_present "row13b a plan with no hold record keeps its handoff" "$NDIR/handoff/plan-a.md.json"
+h_pass "row13b — remove drops a held plan's record and handoff"
+
 # ===========================================================================
 # dispose subcommand (matrix 14, 23)
 # ===========================================================================
@@ -1481,8 +1499,12 @@ h_pass "row44f — queue remove waits for the queue lock"
 # The sweep block is taken from bin/automouse/run by its anchors and run as is.
 # ---------------------------------------------------------------------------
 SWEEP_SH="$TMP/sweeps.sh"
+# The handoff sweep is a function that the block calls, so it comes first.
+awk '/^reap_orphan_handoffs\(\)/,/^}/' "$RUN_SRC" > "$SWEEP_SH"
 awk '/^# Clean up any leftover attempt files/,/^echo "=== Automouse session complete/' \
-    "$RUN_SRC" | sed '$d' > "$SWEEP_SH"
+    "$RUN_SRC" | sed '$d' >> "$SWEEP_SH"
+grep -qx 'reap_orphan_handoffs' "$SWEEP_SH" \
+    || h_fail "row44d sweep block calls the handoff sweep" "missing from $SWEEP_SH"
 h_eq "row44d sweep anchor is unique" "1" \
      "$(grep -c '^# Clean up any leftover attempt files' "$RUN_SRC")"
 for loop in '*.attempts' '*.failure' '*.cap-refunds' '*.json' '*.md.lock'; do
@@ -1506,6 +1528,8 @@ sidecar_paths() {
 run_sweeps() {
     (
         # shellcheck disable=SC2034  # read by the sourced sweep block
+        NIGHTLY_DIR="$NDIR"
+        # shellcheck disable=SC2034
         QUEUE_DIR="$NDIR/queue"
         # shellcheck disable=SC2034
         HANDOFF_DIR="$NDIR/handoff"

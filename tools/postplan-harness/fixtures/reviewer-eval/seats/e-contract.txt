@@ -1,0 +1,8 @@
+bin/lib/critical-files.sh:154 — the `-` in the separator class also matches a hyphen glued to "only", so `[CR]` rejects a real edit target and tells the author to write `(read-only)` — a `## Critical Files` entry `` - `a` (read only-mode toggle) `` prints `a` from `cf_spaced_readonly_entries`
+severity: nit · pre-existing: no · bug class: regex-overmatch · other instances: bin/lib/critical-files.sh:105
+↳ Deeper: ran the function with `/bin/bash` 3.2 on that line (it fired), then over 6046 `.md` files in `~/claude-plans/` (one file hit, a real `(read only)` marker). Changed: yes (kept at nit, because no local plan triggers the overmatch).
+
+Not confirmed:
+- **Full suite.** `bin/test-check-plan` did not finish: it was stopped at the 600 s background limit. The partial log had no `FAIL` lines, and every `gate-CR` case in it passed, including the new ones. The only `(read only` fixtures I found in that file are the new ones.
+- **CI.** The check-runs query for head `5f5f03eb` returned nothing, so I have no CI result.
+- **Parser tests.** `tools/postplan-harness/tests/test_planfile.py` passed (138 passed, 1 skipped).

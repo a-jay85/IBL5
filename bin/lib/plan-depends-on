@@ -29,7 +29,8 @@
 #   skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
 #   icebox/. A slug in none of these is `unmet` with no gh call. A merged PR found
 #   for a skipped plan is followed by bin/jsb-native-wt's landing check, which
-#   fetches the jsb-native repo.
+#   fetches the jsb-native repo. A plan with a .jsb-hold record is unmet: only
+#   self-heal judges the commits that record names.
 #
 # Why "always return 0": both call sites run under set -euo pipefail. A function
 # returning non-zero inside RESULT=$(plan_depends_on_status ...) aborts the entire
@@ -115,7 +116,7 @@ skipped_plan_merged_pr() {
 # archived the plan's done/ or skipped/ entry and skipped_plan_merged_pr finds its
 # merged PR. A plan that is live again (queue/, icebox/ or skipped/) never counts:
 # re-queueing leaves the old archive entry behind. A skipped.archive/ entry also
-# needs its jsb-native work landed. A done.archive/ entry is not checked again: it
+# needs its jsb-native work landed and no .jsb-hold record. A done.archive/ entry is not checked again: it
 # counts as finished, as a done/ entry does, whichever path filed it.
 archived_plan_merged() {
     local gh=$1 dir=$2 name=$3 f sub
@@ -127,6 +128,7 @@ archived_plan_merged() {
         [ -e "$dir/$sub/$name" ] || continue
         skipped_plan_merged_pr "$gh" "$dir/$sub" "$dir/handoff" "$name" >/dev/null || continue
         if [ "$sub" = skipped.archive ]; then
+            if [ -e "$dir/$sub/$name.jsb-hold" ] || [ -e "$dir/skipped/$name.jsb-hold" ]; then continue; fi
             skipped_plan_jsb_landed "$dir/handoff" "$name" >/dev/null || continue
         fi
         return 0
@@ -249,6 +251,7 @@ plan_depends_on_status() {
             # A skipped plan can still ship by hand. self-heal then moves it to
             # done/, but `run plan <slug>` never calls self-heal, so ask here too.
             if [ -e "$nightly_dir/skipped/$dep.md" ] \
+               && [ ! -e "$nightly_dir/skipped/$dep.md.jsb-hold" ] \
                && skipped_plan_merged_pr "$GH" "$nightly_dir/skipped" \
                       "$nightly_dir/handoff" "$dep.md" >/dev/null \
                && skipped_plan_jsb_landed "$nightly_dir/handoff" "$dep.md" >/dev/null; then

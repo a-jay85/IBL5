@@ -1,0 +1,23 @@
+**Agent A review of PR 4403 at `5f5f03eb`: one nit.** I skipped the DB performance and git-history sections, as instructed. The PR title wasn't provided, so I didn't run the `fix:` root-cause check.
+
+### 1. `bin/lib/critical-files.sh`, `CF_SPACED_RO_PATTERN` (about line 154 at head): a hyphenated compound counts as a separator
+
+The pattern's separator class `[-:;,.]` accepts a `-` with no space after "only".
+
+- **Failing input:** `` - `d` (read only-mode toggle: add it) `` under `## Critical Files`. This describes a real edit target.
+- **What happens:** `cf_spaced_readonly_entries` prints `d`, so gate `[CR]` raises a violation. I ran this and it fired.
+- **Why it's inconsistent:** the neighbouring `CF_BARE_LEAD_PATTERN` only treats `-` or `--` as a separator when spaces surround it, which keeps compounds clean. The new function's comment says prose never fires.
+- **Impact:** low. The phrasing is unlikely, and the author can reword it.
+
+severity: nit · pre-existing: no · bug class: over-broad-regex · other instances: none
+
+### Section summaries
+- **Architectural fitness:** detection sits in the shared lib next to `cf_bare_marker_entries`, and `bin/check-plan` only reports it. How an entry classifies is unchanged, so the pattern mirrored in `tools/postplan-harness/harness/planfile.py` needs no edit. The diff touches only the three listed files.
+- **Bug detection:** apart from the finding above, I found nothing. `nocasematch` is restored correctly, entries that are already exempt are skipped, and fenced or unbalanced input is handled as the existing `[CR]` clause handles it. My probe inputs gave the same results under the default locale and `LC_ALL=C`, including the en-dash case.
+- **Code comments:** the comments visible in the diff's context say the change is additive only, reads without reclassifying, and skips unbalanced fences. The code does all three. The only mismatch is the "prose never fires" claim covered above.
+
+### What I could not confirm
+- **Test run:** every `gate-CR-*` case printed `ok`, including the new spaced ones. The full `bin/test-check-plan` run passed the 600s limit and was still running when I finished, so I have no final exit code for it.
+- **Other test failures:** the output also showed `FAIL` lines for some `q_seed_*`, `q_novr_*` and `gateNC-*` cases (I only read the first 30 matching lines). My copy at `/tmp/pr4403head.SVC3MP` held only `bin/`, which is the likely cause, but I did not confirm it against a full checkout or master.
+- **Corpus:** I did not run the new clause against the plans in `~/claude-plans/`.
+- **Docs:** `.claude/skills/plan/_architect-contract.md` describes gate `[CR]` as rejecting a bare marker and does not mention the spaced "read only" case. I did not treat this as a finding.

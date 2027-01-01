@@ -17,7 +17,7 @@ interface NegotiationValidatorInterface
     /**
      * Validate if a player can negotiate a contract
      *
-     * Checks ownership and contract renegotiation eligibility.
+     * Checks ownership (on the team and not on waivers) and contract renegotiation eligibility.
      *
      * @param Player $player The player to check
      * @param string $userTeamName The user's team name for ownership validation

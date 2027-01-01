@@ -25,10 +25,28 @@
         'Mavericks': 'Mavs'
     };
 
+    /** Words that belong to the surname after them, as in "Van Exel". Matches RecapPlayerName::SURNAME_PARTICLES. */
+    const SURNAME_PARTICLES = [
+        'van', 'von', 'der', 'den', 'de', 'del', 'della', 'di', 'da', 'dos', 'la', 'san', 'santa', 'st', 'st.'
+    ];
+
+    /**
+     * Index where the surname starts in a suffix-free list of two or more words.
+     * Index 0 is the first name, so the surname never starts before index 1.
+     */
+    function surnameStart(parts) {
+        var start = parts.length - 1;
+        while (start > 1 && SURNAME_PARTICLES.indexOf(parts[start - 1].toLowerCase()) !== -1) {
+            start--;
+        }
+        return start;
+    }
+
     /**
      * Abbreviate a full name to initials + last name.
      * "John Paul Jones" -> "J.P. Jones"
      * "Michael Jordan" -> "M. Jordan"
+     * "Nick Van Exel" -> "N. Van Exel"
      * "Nene" -> "Nene" (unchanged)
      * "John Smith Jr." -> "J. Smith Jr."
      */
@@ -44,8 +62,9 @@
 
         if (parts.length < 2) return fullName;
 
-        var lastName = parts.pop();
-        var initials = parts.map(function(p) { return p.charAt(0) + '.'; }).join('');
+        var start = surnameStart(parts);
+        var lastName = parts.slice(start).join(' ');
+        var initials = parts.slice(0, start).map(function(p) { return p.charAt(0) + '.'; }).join('');
 
         return initials + ' ' + lastName + suffix;
     }
@@ -261,7 +280,7 @@
         while (parts.length > 1 && suffixes.indexOf(parts[parts.length - 1]) !== -1) {
             suffix = ' ' + parts.pop() + suffix;
         }
-        return parts.length >= 2 ? parts.pop() + suffix : fullName;
+        return parts.length >= 2 ? parts.slice(surnameStart(parts)).join(' ') + suffix : fullName;
     }
 
     function processLeaderRunnerNames() {

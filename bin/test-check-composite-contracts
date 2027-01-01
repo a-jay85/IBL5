@@ -107,6 +107,12 @@ put_nd() {
 # The base ("good") satisfies all P1-P12 invariants; each variant mutates exactly
 # one invariant so a failure names its own cause.
 # ${{ secrets.CI_PAT }} and "$SHA:..." are intentionally literal YAML, not expanded.
+# edit_ignore_list <sed command> <file>: the valid IGNORE_FAILED_CHECKS list with one edit. The
+# cases below edit it instead of retyping it, so a new name in the pin cannot make them stale.
+edit_ignore_list() {
+  sed "/^ *IGNORE_FAILED_CHECKS: /$1" "$2"
+}
+
 put_promote() {
   mkdir -p "$1"
   local f="$1/promote-to-production.yml"
@@ -136,8 +142,8 @@ jobs:
         env:
           MAX_WALKBACK: '0'
           SKIP_CHECKS: Promote master to production,Auto-promotion paused
-          IGNORE_PENDING_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
-          IGNORE_FAILED_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          IGNORE_PENDING_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master
+          IGNORE_FAILED_CHECKS: Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master
         run: |
           git push origin "$SHA:refs/heads/production"
   paused:
@@ -177,6 +183,16 @@ PPEOF
     p3-github-token-ref)
       tmp="$(mktemp)"
       sed 's/secrets\.CI_PAT/github.token/g' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+    p3-read-token|p3-read-token-push-swapped|p3-read-token-other-env|p3-read-token-suffix)
+      # The one allowed github.token line (backlog#2552), then one near miss each.
+      tmp="$(mktemp)"
+      awk '{print} /MAX_WALKBACK:/{print "          GH_TOKEN: ${{ github.token }}"}' "$f" > "$tmp" && mv "$tmp" "$f"
+      tmp="$(mktemp)"
+      case "$2" in
+        p3-read-token-push-swapped) sed 's/^\( *token: \).*$/\1${{ github.token }}/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+        p3-read-token-other-env) sed 's/GH_TOKEN: /PUSH_TOKEN: /' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+        p3-read-token-suffix) sed 's/^\( *GH_TOKEN: .*\)$/\1 # extra/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      esac ;;
     p4-killswitch-missing)
       tmp="$(mktemp)"
       sed "s/vars\.AUTO_PROMOTE_PAUSED != '1'/vars.SOMETHING_ELSE != '1'/g" "$f" | \
@@ -206,29 +222,36 @@ PPEOF
     p10-no-ignore-aggregate)
       # Break the name in IGNORE_FAILED_CHECKS only; the pending knob stays intact.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check statuz,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/Aggregate check status/Aggregate check statuz/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-stale-recheck)
       # The valid list plus the deleted recheck job.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,recap,/,recheck,recap,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-reviewer-near-miss)
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow-foo,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,reviewer-eval-grow,/,reviewer-eval-grow-foo,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-no-recap)
       # The valid list without recap.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,recap,/,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-recap-near-miss)
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap-foo,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,recap,/,recap-foo,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-no-deploy)
-      # The valid list without deploy (backlog#2418 added it).
+      # The current pin minus deploy (backlog#2418).
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,deploy,/,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-deploy-near-miss)
       # Capital-D Deploy is not the Pages check name; the compare is exact.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow,Deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      edit_ignore_list 's/,deploy,/,Deploy,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+    p10-no-signoff)
+      # The current pin minus the last human-signoff job name.
+      tmp="$(mktemp)"
+      edit_ignore_list 's/,human-approved fingerprint,/,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+    p10-signoff-near-miss)
+      tmp="$(mktemp)"
+      edit_ignore_list 's/,human-approved fingerprint,/,human-approved fingerprints,/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p11-unlisted)        # block branches list after paths (cache-dependencies.yml shape)
       printf 'name: Doc Freshness Audit\non:\n  push:\n    paths: [%s]\n    branches:\n      - master\n' "'**.md'" > "$1/p11-docs-stub.yml" ;;
     p11-dangling)        # listed name with no workflow (Auto-Rebase rename drift)
@@ -253,7 +276,7 @@ PPEOF
 # Writes a minimal merge-script stub whose SKIP_CHECKS matches <skip-list>.
 put_merge() {
   # shellcheck disable=SC2016
-  printf 'SKIP_CHECKS="%s" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\n    bin/check-master-ci-green "$SHA"\n' "$2" > "$1"
+  printf 'SKIP_CHECKS="%s" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\n    bin/check-master-ci-green "$SHA"\n' "$2" > "$1"
 }
 
 # put_mutation_pr <wf-dir> <variant>
@@ -489,7 +512,7 @@ fi  # unfiltered
 
 # Permanent fixtures reused across promote-to-production cases
 CLEAN_PROMOTE="$TMP/promote-clean"
-printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
+printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
 chmod +x "$CLEAN_PROMOTE"
 FORCE_PROMOTE="$TMP/promote-force"
 printf '#!/bin/bash\ngit push --force origin production\n' > "$FORCE_PROMOTE"
@@ -609,6 +632,14 @@ d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" p3-github
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "pp-p3-github-token-ref" 1 $?
 
+# pp-p3-read-token*: only the exact `GH_TOKEN: ${{ github.token }}` line is
+# allowed. It reads check-runs; the push keeps CI_PAT (backlog#2552).
+for v in read-token:0 read-token-push-swapped:1 read-token-other-env:1 read-token-suffix:1; do
+  d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" "p3-${v%:*}"
+  "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
+  expect "pp-p3-${v%:*}" "${v##*:}" $?
+done
+
 # pp-p4-killswitch-missing: no AUTO_PROMOTE_PAUSED clauses → exit 1 (P4)
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" p4-killswitch-missing
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
@@ -706,7 +737,7 @@ fi
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 merge_no_recap="$TMP/merge-no-recap"
 # shellcheck disable=SC2016
-printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
 out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_recap" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
 expect "P10 rejects a merge script whose failed list lacks recap" 1 "$rc"
 if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then
@@ -738,7 +769,7 @@ fi
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 merge_no_deploy="$TMP/merge-no-deploy"
 # shellcheck disable=SC2016
-printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_deploy"
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_deploy"
 out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_deploy" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
 expect "P10 rejects a merge script whose failed list lacks deploy" 1 "$rc"
 if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then
@@ -756,6 +787,17 @@ if grep -qF '(P10) —' <<< "$out"; then
 else
   h_fail "P10 rejects a near-miss Deploy value names P10" "output: $out"
 fi
+
+for p10_variant in p10-no-signoff p10-signoff-near-miss; do
+  d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" "$p10_variant"
+  out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+  expect "P10 rejects $p10_variant" 1 "$rc"
+  if grep -qF 'workflow:IGNORE_FAILED_CHECKS' <<< "$out"; then
+    h_pass "P10 names workflow:IGNORE_FAILED_CHECKS for $p10_variant"
+  else
+    h_fail "P10 names workflow:IGNORE_FAILED_CHECKS for $p10_variant" "output: $out"
+  fi
+done
 
 # P11: an unlisted push-to-master workflow, a listed name with no workflow, an
 # unfiltered push and an empty derived set all exit 1 and name P11.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 use Season\Season;
 use Updater\PowerRankingsUpdater;
@@ -40,6 +41,7 @@ final class PowerRankingsUpdaterTest extends DatabaseTestCase
     protected function tearDown(): void
     {
         unset($GLOBALS['authService']);
+        \Database\BaseMysqliRepository::clearSharedLeagueContext();
         parent::tearDown();
     }
 
@@ -132,6 +134,64 @@ final class PowerRankingsUpdaterTest extends DatabaseTestCase
             preg_match('#<pre id="debugContent\d+" class="debug-panel__content" hidden>(.*?)</pre>#s', $out, $m)
         );
         self::assertSame(self::EXPECTED_SOS_LOG, $m[1]);
+    }
+
+    public function testOlympicsUpdateStoresSosFromAugustGames(): void
+    {
+        $this->db->query('DELETE FROM `ibl_olympics_schedule`');
+        $this->db->query('DELETE FROM `ibl_olympics_standings`');
+        $this->db->query('DELETE FROM `ibl_olympics_power`');
+        $this->db->query(
+            "INSERT INTO `ibl_olympics_team_info` (teamid, team_name) VALUES (1, 'Eagles'), (2, 'Maple'), (3, 'Bulls')
+             ON DUPLICATE KEY UPDATE team_name = VALUES(team_name)"
+        );
+        foreach ([1 => [8, 2], 2 => [6, 4], 3 => [3, 7]] as $teamid => [$wins, $losses]) {
+            $this->insertRow('ibl_olympics_standings', [
+                'teamid' => $teamid,
+                'team_name' => "SOS T{$teamid}",
+                'wins' => $wins,
+                'losses' => $losses,
+            ]);
+            $this->insertRow('ibl_olympics_power', [
+                'teamid' => $teamid,
+                'last_win' => 0,
+                'last_loss' => 0,
+                'streak' => 0,
+                'sos' => 0.999,
+                'remaining_sos' => 0.999,
+            ]);
+        }
+        // Team 1 has played team 2 and still has team 3 to play.
+        foreach ([['2099-08-01', 90, 2, 80], ['2099-08-31', 0, 3, 0]] as [$date, $visitorScore, $home, $homeScore]) {
+            $this->insertRow('ibl_olympics_schedule', [
+                'season_year' => 2099,
+                'game_date' => $date,
+                'visitor_teamid' => 1,
+                'visitor_score' => $visitorScore,
+                'home_teamid' => $home,
+                'home_score' => $homeScore,
+            ]);
+        }
+
+        $season = new Season($this->db);
+        $season->beginningYear = 2098;
+        $season->endingYear = 2099;
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+
+        ob_start();
+        try {
+            (new PowerRankingsUpdater($this->db, $season, null, $context))->update();
+        } finally {
+            ob_end_clean();
+        }
+
+        $result = $this->db->query('SELECT sos, remaining_sos FROM `ibl_olympics_power` WHERE teamid = 1');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        self::assertIsArray($row);
+        self::assertSame(0.6, (float) $row['sos']);
+        self::assertSame(0.3, (float) $row['remaining_sos']);
     }
 
     /**

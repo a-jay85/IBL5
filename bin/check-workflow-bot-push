@@ -66,6 +66,7 @@ OWNED = re.compile(r"(?m)^\s*([A-Za-z_]\w*)=.*\$\{?GITHUB_SHA\}?\.\..*github-act
 OWNER_TESTS = ("-gt 0", "-ne 0", "-ge 1")
 SILENT = ("exit", "return", "break")
 SIDES = ("--theirs", "--ours", "-X", "--strategy-option")   # matched with startswith
+EXCLUDES = ("clean", "ls-files")   # their `-X` picks ignored files
 # Any commit SHA in the event counts, such as workflow_run.head_sha or pull_request.head.sha.
 PER_RUN = re.compile(r"github\.(?:sha|run_id|run_number|run_attempt|event\.head_commit|event\.after"
                      r"|event\.(?:\w+\.)*(?:\w+_)?sha|event\.(?:workflow_run|check_run|check_suite)\.(?:id|run_number|head_commit))\b"
@@ -173,7 +174,8 @@ class Cmd:
         self.frames = frames
         self.braces = braces
         self.groups = groups
-        self.stale = False      # a local diff while a commit waits for its push: says nothing about it
+        self.stale = False      # says nothing about master: a local diff while a commit waits for
+                                # its push, or a push that leaves master alone
         self.lost = False       # a nonzero exit whose status cannot fail the step
         self.beside = []        # what `words` leaves out: redirect targets and leading `NAME=value`
         self.after = []         # (names, stand-in command) for each assignment before the next command
@@ -804,6 +806,14 @@ def landed(c):
     return sub == "push" or (sub == "diff" and "--quiet" in args)
 
 
+def names_ref(arg):
+    """True when a word of `git diff` may name a commit other than the checked-out branch.
+
+    Without `--`, git takes a word such as `ibl5/schema.sql` for a path.
+    """
+    return not arg.startswith("-") and bool(REMOTE_REV.search(arg) or re.search(r"[$~^@]|\.\.", arg))
+
+
 def shows_landed(c):
     """True when success of `c` means the remote has the commit.
 
@@ -812,7 +822,7 @@ def shows_landed(c):
     sub, args = git_args(c.words)
     refs = args[:args.index("--")] if "--" in args else args
     return landed(c) and not c.neg and (
-        sub == "push" or any(a != "HEAD" and not a.startswith("-") for a in refs))
+        sub == "push" or any(map(names_ref, refs)))
 
 
 def loud(c):
@@ -1308,7 +1318,7 @@ def drops_status(cmds, i, last, owned):
     if push.frames and push.frames[-1][0].kind == "if" and push.frames[-1][1] == "cond":
         frame, _, clause = push.frames[-1]
         failure = (frame, "then" if push.neg else "else", clause)
-        return not always_exits(cmds, push.frames[:-1] + (failure,), i + 1, unlanded(cmds, frame, owned), owned)
+        return not always_exits(cmds, push.frames[:-1] + (failure,), i + 1, unlanded(cmds, frame, owned, failure), owned)
     j = chain_end(cmds, last)
     return j > last and j + 1 < len(cmds) and cmds[j].next != "||" and not fatal(cmds[j + 1])
 
@@ -1403,7 +1413,7 @@ def loses_status(cmds, n, step):
             if frame.kind != "if" or not frame.conds[k] or frame.conds[k][-1] is not cmds[end]:
                 return True
             failure = (frame, "then" if neg else "else", k)
-            return not always_exits(cmds, frames[:-1] + (failure,), end + 1, unlanded(cmds, frame), ())
+            return not always_exits(cmds, frames[:-1] + (failure,), end + 1, unlanded(cmds, frame, (), failure), ())
         guarded = any(x.neg or skip_over(cmds, x.end, x.next, outer[m + 1:], "|")[1] in ("&&", "||")
                       for m, x in enumerate(outer)) or any(state == "cond" for _, state, _ in frames)
         if not (chained or errexit_off or guarded):
@@ -1591,10 +1601,31 @@ def counts_to(c, name, held, bound):
 SETTERS = ("read", "mapfile", "readarray", "getopts", "export", "declare", "typeset", "local", "readonly", "unset")
 
 
-def unlanded(cmds, frame, owned=()):
+def every_time(cmds, frame, at, note):
+    """True when a loop `frame` cannot end an attempt that landed nothing without the assignment `note`.
+
+    `note` follows cmds[at - 1]. `rc=1` in the loop body counts, and so does one in
+    the arm that a failed push takes.
+    """
+    path = note.frames[[f for f, _, _ in note.frames].index(frame) + 1:]
+    tested = at - 1
+    while tested > 0 and cmds[tested].words[0] == "break" and cmds[tested].prev == "&&":
+        tested -= 1                            # in `git push && break || rc=1`, the push decides
+    if frame.kind != "loop" or note.prev == "&&" or (note.prev == "||" and not shows_landed(cmds[tested])):
+        return False
+    for f, state, k in path:
+        cond = f.conds[k] if f.kind == "if" and k == 0 else []
+        if len(cond) != 1 or state != "else" or not shows_landed(cond[0]):
+            return False
+    return not any(c.words[0] in ("break", "continue") and any(f is frame for f, _, _ in c.frames)
+                   and not safe_exit(cmds, n, ()) for n, c in enumerate(cmds[:at]))
+
+
+def unlanded(cmds, frame, owned=(), arm=None):
     """{variable: values it can hold after `frame` when no push landed}, for each one `frame` sets.
 
-    None stands for a value that the gate cannot read.
+    None stands for a value that the gate cannot read. `arm` is the (frame, state, clause)
+    that such a run takes, when the caller knows it: the other arms then set nothing.
     """
     inside = [n for n, c in enumerate(cmds) if any(f is frame for f, _, _ in c.frames)]
     outer = around(cmds[inside[0]], frame)
@@ -1606,13 +1637,17 @@ def unlanded(cmds, frame, owned=()):
             if name not in names:
                 continue
             within = note and any(f is frame for f, _, _ in note.frames)
+            if within and arm and any(f is frame and state != "cond" and (state, k) != arm[1:]
+                                      for f, state, k in note.frames):
+                continue                       # this run takes another arm
             if within and safe_exit(cmds[:at] + [note], at, owned):
                 continue                       # only a landed push sets this value
             value = None
             if note and (within or at <= inside[0]) and not any(g.kind in ("(", "function") for g in note.groups
                                                                 if g not in cmds[inside[0]].groups):
                 value = [m.group(1) for m in (re.fullmatch(r"\s*%s\s*=\s*([^$`]*?)\s*" % name, b) for b in note.beside) if m]
-            if note and not within and same_path(note.frames, outer) and note.prev not in ("&&", "||"):
+            if note and (every_time(cmds, frame, at, note) if within else
+                         same_path(note.frames, outer) and note.prev not in ("&&", "||")):
                 held = value or None           # it always replaces the value before it
             else:
                 held = held + value if held and value else None
@@ -1673,6 +1708,7 @@ def holds(c, name, value):
 def reached(gates, names):
     """Whether every gate opens when no push landed: True, False, or None when the gate cannot tell.
 
+    "some" means that it depends on which value the run ended with.
     A gate is (commands of one `&&`/`||` list, the status that leads to the exit).
     """
     def status(chain, name, value):
@@ -1697,6 +1733,8 @@ def reached(gates, names):
             runs.add(False if False in opens else None if None in opens else True)
         if len(runs) == 1 and runs != {None}:
             return runs.pop()
+        if runs == {True, False}:
+            return "some"
     return None
 
 
@@ -1740,7 +1778,7 @@ def loud_from(cmds, path, start, names, follows_push, owned):
         runs = reached(gates, names) if keyed else None
         values = exit_values(c, names)         # `rc=1`, a loop that sets `rc=0` once it landed, `exit "$rc"`
         fails = bool(values) and not c.lost and all(v.isdigit() and int(v) % 256 for v in values)
-        if (fatal(c) or fails) and (keyed and runs is not False or not guarded):
+        if (fatal(c) or fails) and (keyed and runs not in (False, "some") or not guarded):
             return True
         if not loud(c) and (runs or not keyed) and not safe_exit(cmds, n, owned):
             return False
@@ -1787,7 +1825,7 @@ def skips_push(cmds, i, owned):
                     continue                   # that push gets its own verdict
                 start = body[0] if body else 1 + max(
                     n for n, c in enumerate(cmds) if any(f is frame for f, _, _ in c.frames))
-                if not loud_from(cmds, path, start, unlanded(cmds, frame, owned), False, owned):
+                if not loud_from(cmds, path, start, unlanded(cmds, frame, owned, path[depth]), False, owned):
                     return sync
     # `git pull && git push`, then more commands: bash -e ignores the failed pull.
     end = chain_end(cmds, i)
@@ -1870,6 +1908,7 @@ def onto_remote(sub, args):
 def mark_stale(cmds, committed):
     """Mark each local diff that runs while a commit waits for its push.
 
+    It runs after the pushes that leave master alone are marked: those land nothing.
     Such a diff compares with the run's own commit, so a quiet one is no proof that
     master has the change. `committed` says that an earlier step left a commit.
     """
@@ -1896,12 +1935,12 @@ def mark_stale(cmds, committed):
                 sub, args = output_test(c)
             if sub in ("diff", "status"):
                 named = args[:args.index("--")] if "--" in args else args
-                c.stale = c.stale or (waiting and (sub == "status" or all(a.startswith("-") or a == "HEAD" for a in named)))
+                c.stale = c.stale or (waiting and (sub == "status" or not any(map(names_ref, named))))
             elif sub == "commit":
                 waiting = True
             elif from_remote(sub, args):
                 waiting = False
-            elif sub == "push":
+            elif sub == "push" and not c.stale:
                 failed = after_failure(next(n for n, x in enumerate(cmds) if x is c))
                 waiting = waiting and failed is not None
         return waiting
@@ -2389,7 +2428,8 @@ def judge_push(job, step, cmds, i, owned):
                       % " ".join(skipping.words),
                       "end that branch with `exit 1`, or retry in a loop that ends with `exit 1`"))
 
-    sided = any(w.startswith(SIDES) for n in scope if cmds[n].words[0] == "git" for w in cmds[n].words[1:]) \
+    sided = any(w.startswith(SIDES) and not (w.startswith("-X") and git_args(cmds[n].words)[0] in EXCLUDES)
+                for n in scope if cmds[n].words[0] == "git" for w in cmds[n].words[1:]) \
         or any(keeps_our_tree(*subs[n]) for n in scope)
     if sided and not any(safe_exit(cmds, n, owned) == "owner" for n in exits):
         found.append(("picks-a-side", "a conflict is settled for one side with no ownership exit",
@@ -2513,6 +2553,14 @@ def judge_step(job, step, text, values):
         raise Unreadable("a `git push` is wrapped in a shape the gate cannot parse")
     owned = set(OWNED.findall(text))
     leave_groups(cmds)
+    lands_on_master = {}
+    for i, c in enumerate(cmds):
+        sub, args = git_args(c.words)
+        if sub == "push":
+            tree = tree_of(c.words)
+            moved = branch_at(in_tree(cmds, tree)[:i], c.frames, step.moved_there if tree else step.moved, values)
+            lands_on_master[i] = reaches_master(job, step, args, values, moved)
+            c.stale = not lands_on_master[i]
     mark_stale(cmds, step.committed)
     mark_lost(cmds, step)
     # The gate does not follow a value from outside the step, so None stands for any.
@@ -2521,19 +2569,13 @@ def judge_step(job, step, text, values):
         cmds[0].before[:0] = [(set().union(*outside), None)]
         cmds[0].open_env = job.writes_env or None in (job.wf_env, job.env, step.env)
     for i, c in enumerate(cmds):
-        sub, args = git_args(c.words)
-        if sub != "push":
-            continue
-        tree = tree_of(c.words)
-        near = in_tree(cmds, tree)
-        moved = branch_at(near[:i], c.frames, step.moved_there if tree else step.moved, values)
-        if reaches_master(job, step, args, values, moved):
+        if lands_on_master.get(i):
             if any(g.kind == "function" for g in c.groups):
                 raise Unreadable("a function holds a `git push`; push from the step itself")
             entry = (job.no_group, "job-level `concurrency:` has no readable group")
             if job.no_group and entry not in job.unreadable:
                 job.unreadable.append(entry)
-            judge_push(job, step, near, i, owned)
+            judge_push(job, step, in_tree(cmds, tree_of(c.words)), i, owned)
 
 
 # ---- workflow scan ----------------------------------------------------------

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# bin/test-db-query-routing — regression harness for ibl5/bin/db-query target routing.
+# bin/test-db-query-routing — regression harness for ibl5/bin/db-query target routing and
+# for seed imports: db_exec_stdin_stream and its callers bin/wt-up and bin/db-test-up.
 # Runs with no Docker, no MariaDB and no PHP: php/mariadb/docker are stubbed on PATH.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -53,6 +54,15 @@ case "$1" in
         printf '%s\n' "${STUB_DOCKER_RUNNING:-true}"
         exit 0 ;;
     exec)
+        # Import mode: read the SQL on stdin and fail only when it holds the marker text.
+        if [ -n "${STUB_DOCKER_IMPORT_FAIL_ON:-}" ] && [ "$2" = "-i" ]; then
+            echo "mariadb: [Warning] Using a password on the command line interface can be insecure." >&2
+            if grep -qF -- "$STUB_DOCKER_IMPORT_FAIL_ON"; then
+                echo "ERROR 1064 (42000) at line 1: stubbed import failure" >&2
+                exit "${STUB_DOCKER_IMPORT_RC:-1}"
+            fi
+            exit 0
+        fi
         [ "${STUB_DOCKER_EXEC_RC:-0}" -ne 0 ] && { echo "Error: No such container"; exit "${STUB_DOCKER_EXEC_RC}"; }
         printf '+-------+\n| c     |\n+-------+\n| 4242  |\n+-------+\n' ;;
     *) exit 0 ;;
@@ -93,7 +103,7 @@ run_dbq() {  # <cwd> <script-path> <sql> ; sets OUT / ERR / RC
 argv_mariadb() { cat "$STUB_ARGV_LOG".mariadb 2>/dev/null || true; }
 argv_docker()  { cat "$STUB_ARGV_LOG".docker  2>/dev/null || true; }
 reset_stubs() {
-    unset STUB_DOCKER_RUNNING STUB_DOCKER_INSPECT_RC STUB_DOCKER_EXEC_RC \
+    unset STUB_DOCKER_RUNNING STUB_DOCKER_INSPECT_RC STUB_DOCKER_EXEC_RC STUB_DOCKER_IMPORT_FAIL_ON STUB_DOCKER_IMPORT_RC \
           STUB_MARIADB_RC STUB_MARIADB_STDERR DB_QUERY_TARGET
 }
 reset_stubs
@@ -337,6 +347,122 @@ mv "$TMP/db-helpers-n8.bak" "$WT/bin/lib/db-helpers.sh"
 assert_eq     "N8 exit code 0" "0" "$RC"
 assert_match  "N8 mariadb -h 127.0.0.1 on degraded route" "-h 127.0.0.1" "$(argv_mariadb)"
 assert_match  "N8 degraded banner on stderr" "defaulting to the main stack" "$ERR"
+
+# ── Seed imports: db_exec_stdin_stream ───────────────────────────────────────
+# stream_rc <set-options> <sql>: call the real helper in a fresh bash; OUT ends in rc=N.
+stream_rc() {
+    OUT="$(printf '%s\n' "$2" | bash -c "$1"'; . "$0"; rc=0; db_exec_stdin_stream c mariadb || rc=$?; echo "rc=$rc"' \
+        "$MAIN/bin/lib/db-helpers.sh" 2>&1)"
+}
+for opts in "set -euo pipefail" "set -u"; do
+    reset_stubs
+    export STUB_DOCKER_IMPORT_FAIL_ON=SELEC_BAD
+    stream_rc "$opts" "SELEC_BAD 1;"
+    assert_match  "S1 [$opts] failed import returns docker's status" "rc=1" "$OUT"
+    assert_match  "S1 [$opts] SQL error stays visible" "ERROR 1064" "$OUT"
+    assert_absent "S1 [$opts] password warning is filtered" "[Warning]" "$OUT"
+    export STUB_DOCKER_IMPORT_RC=137
+    stream_rc "$opts" "SELEC_BAD 1;"
+    assert_match  "S2 [$opts] killed container status passes through" "rc=137" "$OUT"
+    unset STUB_DOCKER_IMPORT_RC
+    # Only the warning is printed, so the filter prints nothing and grep exits 1.
+    stream_rc "$opts" "SELECT 1;"
+    assert_eq     "S3 [$opts] good import with no output returns 0" "rc=0" "$OUT"
+done
+
+# ── Seed imports: bin/wt-up --seed ───────────────────────────────────────────
+# Run wt-up's own lines from the seed step through the ready banner. The lines above
+# them start real containers, so the whole script cannot run here. The retry-flag lines
+# run first because the seed step prints them.
+WTUP="$REPO_ROOT/bin/wt-up"
+SLICE="$TMP/wt-up-seed.sh"
+SLICE_FROM='# Optionally seed with CI test data (after migrations so renamed columns exist)'
+SLICE_TO='echo "  Worktree environment ready!"'
+assert_eq "W0 slice start line is unique" "1" "$(grep -cxF -- "$SLICE_FROM" "$WTUP")"
+assert_eq "W0 slice end line is unique" "1" "$(grep -cxF -- "$SLICE_TO" "$WTUP")"
+{
+    printf '%s\n' 'set -euo pipefail' '. "$HELPERS"'
+    awk '$0 == "RETRY_FLAGS=\"\"" {on=1} on && $0 == "" {exit} on {print}' "$WTUP"
+    awk -v from="$SLICE_FROM" -v to="$SLICE_TO" '$0 == from {on=1} on {print} $0 == to {exit}' "$WTUP"
+} > "$SLICE"
+assert_eq "W0 slice holds the retry flags once" "1" "$(grep -cxF 'RETRY_FLAGS=""' "$SLICE")"
+assert_match  "W0 slice holds the seed import" 'db_exec_stdin_stream' "$(cat "$SLICE")"
+assert_absent "W0 slice leaves out the volume purge" 'Purging DB volume' "$(cat "$SLICE")"
+
+mkdir -p "$WT/ibl5/tests/e2e/fixtures"
+echo 'SELECT 1 AS ci_seed_marker;' > "$WT/ibl5/tests/e2e/fixtures/ci-seed.sql"
+echo 'DEV_AUTO_LOGIN=devgm' > "$WT/ibl5/.env.test"
+run_wtup_seed() {  # [VAR=value ...]; sets OUT / ERR / RC
+    OUT="$(env SEED_DB=true FORCE=false USE_PR=false "$@" SLUG="$SLUG" WORKTREE_NAME="$SLUG" WORKTREE_PATH="$WT" \
+        DB_CONTAINER="ibl5-db-$SLUG" DB_CMD="mariadb -u root -proot iblhoops_ibl5" \
+        HELPERS="$MAIN/bin/lib/db-helpers.sh" bash "$SLICE" 2>"$TMP/w.err")"; RC=$?
+    ERR="$(cat "$TMP/w.err")"
+}
+
+# W1: the ci-seed.sql import fails
+reset_stubs
+export STUB_DOCKER_IMPORT_FAIL_ON=ci_seed_marker
+run_wtup_seed
+assert_eq     "W1 exit code 1" "1" "$RC"
+assert_match  "W1 names the failed import" "importing ci-seed.sql into ibl5-db-fixture-wt failed" "$ERR"
+assert_match  "W1 gives the retry command" "bin/wt-up fixture-wt --seed" "$ERR"
+assert_match  "W1 SQL error stays visible" "ERROR 1064" "$OUT"
+assert_absent "W1 no ready banner" "Worktree environment ready!" "$OUT"
+
+# The retry command repeats the flags the caller gave.
+run_wtup_seed FORCE=true USE_PR=true
+assert_match  "W1 retry command keeps --force and --pr" "bin/wt-up fixture-wt --seed --force --pr" "$ERR"
+
+# W2: the seed loads and the dev login user import fails
+export STUB_DOCKER_IMPORT_FAIL_ON='INSERT IGNORE INTO auth_users'
+run_wtup_seed
+assert_eq     "W2 exit code 1" "1" "$RC"
+assert_match  "W2 names the failed step" "creating dev login user devgm" "$ERR"
+assert_absent "W2 no ready banner" "Worktree environment ready!" "$OUT"
+
+# W3: both imports succeed
+export STUB_DOCKER_IMPORT_FAIL_ON=no_such_marker
+run_wtup_seed
+assert_eq     "W3 exit code 0" "0" "$RC"
+assert_match  "W3 ready banner printed" "Worktree environment ready!" "$OUT"
+
+# W4: --seed was asked for and the seed file is missing
+rm "$WT/ibl5/tests/e2e/fixtures/ci-seed.sql"
+run_wtup_seed
+assert_eq     "W4 exit code 1" "1" "$RC"
+assert_match  "W4 names the missing file" "Error: ci-seed.sql not found at" "$ERR"
+assert_absent "W4 no ready banner" "Worktree environment ready!" "$OUT"
+
+# ── Seed imports: bin/db-test-up ─────────────────────────────────────────────
+cp "$REPO_ROOT"/bin/lib/*.sh "$MAIN/bin/lib/"
+cp "$REPO_ROOT/bin/db-test-up" "$MAIN/bin/db-test-up"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$MAIN/bin/db-migrate"
+chmod +x "$MAIN/bin/db-migrate"
+mkdir -p "$MAIN/ibl5/tests/DatabaseIntegration/Fixtures"
+echo 'SELECT 1 AS db_seed_marker;' > "$MAIN/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
+run_dbtestup() {  # [args...] ; sets OUT / ERR / RC
+    rm -f "$STUB_ARGV_LOG".docker
+    OUT="$(cd "$MAIN" && env DB_SYNC_LOCK_DIR="$TMP/sync.lock" bash "$MAIN/bin/db-test-up" "$@" 2>"$TMP/d.err")"; RC=$?
+    ERR="$(cat "$TMP/d.err")"
+}
+
+# D1: the import fails; the test run must not start and the sync lock must be released
+reset_stubs
+export STUB_DOCKER_IMPORT_FAIL_ON=db_seed_marker
+run_dbtestup
+assert_eq     "D1 exit code 1" "1" "$RC"
+assert_match  "D1 names the failed import" "importing db-seed.sql into ibl5_test" "$ERR"
+assert_match  "D1 gives the retry command" "re-run: bin/db-test-up" "$ERR"
+assert_absent "D1 no ready line" "database ready" "$OUT"
+assert_absent "D1 test run not started" "--group database" "$(argv_docker)"
+assert_eq     "D1 sync lock released" "gone" "$([ -e "$TMP/sync.lock" ] && echo held || echo gone)"
+
+# D2: the import succeeds
+export STUB_DOCKER_IMPORT_FAIL_ON=no_such_marker
+run_dbtestup --no-run
+assert_eq     "D2 exit code 0" "0" "$RC"
+assert_match  "D2 ready line printed" "=== ibl5_test database ready ===" "$OUT"
+reset_stubs
 
 
 h_done

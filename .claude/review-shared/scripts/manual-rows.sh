@@ -4,6 +4,9 @@ set -euo pipefail
 [ -z "${2:-}" ] && { echo "STOP: arg2 (worktree slug) required — was the site rewritten with the literal?"; exit 1; }
 WT="/Users/ajaynicolas/GitHub/IBL5-worktrees/$2"
 [ -d "$WT" ] || { echo "STOP: worktree $WT does not exist — wrong slug?"; exit 1; }
+# Resolve before the cd, since $0 can be a relative path.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+MAIN_HARNESS="/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness"
 cd "$WT"
 
 SLUG="$2"
@@ -16,15 +19,52 @@ emit_row() {
   echo "$1" >> "$TMPFILE"
 }
 
+# Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
+# GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
+# The harness does the parsing, so this script and pending_rows hide the same lines.
+# The harness sets both variables to its own copy. With no POSTPLAN_HARNESS_DIR, use the copy
+# in this script's own tree, then the main checkout, then origin/master. The last one covers a
+# script loaded from origin/master into /tmp while the main checkout is still behind.
+# Returns 3 when none of them has the module.
+mark_hidden_lines() {
+  (
+    dir="${POSTPLAN_HARNESS_DIR:-}"
+    if [ -z "$dir" ]; then
+      tmp=$(mktemp -d) || exit 1
+      trap 'rm -rf "$tmp"' EXIT
+      for dir in "$SCRIPT_DIR/../../../tools/postplan-harness" "$MAIN_HARNESS" "$tmp/tools/postplan-harness"; do
+        [ "$dir" != "$tmp/tools/postplan-harness" ] ||
+          git archive origin/master tools/postplan-harness/harness 2>/dev/null | tar -xf - -C "$tmp" 2>/dev/null || true
+        [ ! -f "$dir/harness/hidden_lines.py" ] || break
+      done
+      [ -f "$dir/harness/hidden_lines.py" ] || exit 3
+    fi
+    cd "$dir" && "${POSTPLAN_PYTHON:-python3}" -m harness.hidden_lines
+  )
+}
+
+# Say why the body could not be read, and stop. Never treat every line as a real row instead.
+stop_unmarked() {
+  if [ "$1" -eq 3 ]; then
+    echo "STOP: found no harness/hidden_lines.py, so example rows look like real ones. The main checkout is behind. Update /Users/ajaynicolas/GitHub/IBL5 to origin/master, then run this again."
+  else
+    echo "STOP: could not tell example rows from real ones"
+  fi
+  exit 1
+}
+
 # Fetch body fresh
 BODY=$(gh pr view "$1" --json body --jq '.body') || { echo "STOP: gh pr view failed for PR #$1"; exit 1; }
 
-# Extract Manual Testing section (range includes the closing ## heading; checkbox grep filters it)
-SECTION=$(printf '%s\n' "$BODY" | sed -n '/^## Manual Testing/,/^## /p')
+# Extract the Manual Testing section. The next other ## heading ends it for good, as in pending_rows.
+MARKED=$(printf '%s\n' "$BODY" | mark_hidden_lines) || stop_unmarked $?
+SECTION=$(printf '%s\n' "$MARKED" | sed -n 's/^V//p' | awk '
+  /^## / { if (/^## Manual Testing/ && !ended) inside = 1; else if (inside) { ended = 1; inside = 0 }; next }
+  inside')
 
 while IFS= read -r row; do
   # Only process checkbox rows (both unticked and already-ticked)
-  printf '%s' "$row" | grep -qE '^\- \[[ x]\] \*\*' || continue
+  grep -qE '^\- \[[ x]\] \*\*' <<< "$row" || continue
 
   # Clear body buffer for this iteration
   : > "$CURL_BODY"
@@ -34,34 +74,34 @@ while IFS= read -r row; do
   text=$(printf '%s' "$row" | sed 's/^- \[.\] \*\*[^*]*\*\* — //')
 
   # Branch 1: already ticked
-  if printf '%s' "$row" | grep -q '^\- \[x\]'; then
+  if grep -q '^\- \[x\]' <<< "$row"; then
     emit_row "ROW ${id} SKIP-DONE"
     continue
   fi
 
   # Branch 2: human-perception keywords win immediately
-  if printf '%s' "$text" | grep -qiE 'look|feel|visual|spacing|layout|align|colou?r|readable|intuitive|confusing|aesthetic|ux|design'; then
+  if grep -qiE 'look|feel|visual|spacing|layout|align|colou?r|readable|intuitive|confusing|aesthetic|ux|design' <<< "$text"; then
     emit_row "ROW ${id} SKIP-HUMAN"
     continue
   fi
 
   # Branch 3: no /ibl5/... or *.php token in the text
-  if ! printf '%s' "$text" | grep -qE '/ibl5/|[a-zA-Z0-9_-]+\.php'; then
+  if ! grep -qE '/ibl5/|[a-zA-Z0-9_-]+\.php' <<< "$text"; then
     emit_row "ROW ${id} SKIP-NOURL"
     continue
   fi
 
   # Branch 4: no assertion keyword — unclassifiable rows are human-perception
-  if ! printf '%s' "$text" | grep -qiE 'loads|returns|renders|shows|404|500|no PHP error'; then
+  if ! grep -qiE 'loads|returns|renders|shows|404|500|no PHP error' <<< "$text"; then
     emit_row "ROW ${id} SKIP-HUMAN"
     continue
   fi
 
   # Extract URL — cover the same token set branch 3 accepted
   url=""
-  if printf '%s' "$text" | grep -qE 'https?://'; then
+  if grep -qE 'https?://' <<< "$text"; then
     url=$(printf '%s' "$text" | grep -oE 'https?://[^ ]+' | head -1) || url=""
-  elif printf '%s' "$text" | grep -qE '/ibl5/'; then
+  elif grep -qE '/ibl5/' <<< "$text"; then
     url=$(printf '%s' "$text" | grep -oE '/ibl5/[^ ]+' | head -1) || url=""
   else
     # bare *.php token
@@ -69,9 +109,9 @@ while IFS= read -r row; do
   fi
 
   # Build full URL
-  if printf '%s' "$url" | grep -qE '^https?://'; then
+  if grep -qE '^https?://' <<< "$url"; then
     full_url="$url"
-  elif printf '%s' "$url" | grep -q '^/'; then
+  elif grep -q '^/' <<< "$url"; then
     full_url="http://${SLUG}.localhost${url}"
   else
     # bare *.php — relative to /ibl5/
@@ -80,8 +120,8 @@ while IFS= read -r row; do
 
   # Determine asserted HTTP status (avoid \b — not reliable on Darwin BSD grep)
   expected="200"
-  if printf '%s' "$text" | grep -qE '(^|[^0-9])404([^0-9]|$)'; then expected="404"; fi
-  if printf '%s' "$text" | grep -qE '(^|[^0-9])500([^0-9]|$)'; then expected="500"; fi
+  if grep -qE '(^|[^0-9])404([^0-9]|$)' <<< "$text"; then expected="404"; fi
+  if grep -qE '(^|[^0-9])500([^0-9]|$)' <<< "$text"; then expected="500"; fi
 
   # Curl WITHOUT -L: redirects must stay visible, not masquerade as passes
   curl_out=$(curl -sS -o "$CURL_BODY" -w '%{http_code} %{redirect_url}' --max-time 15 "$full_url" 2>/dev/null) || curl_out="000 "
@@ -89,8 +129,8 @@ while IFS= read -r row; do
   redirect_url="${curl_out#* }"
 
   # Branch 5: 30x redirect whose Location names a login page
-  if printf '%s' "$http_code" | grep -qE '^3'; then
-    if printf '%s' "$redirect_url" | grep -qiE 'login|signin'; then
+  if grep -qE '^3' <<< "$http_code"; then
+    if grep -qiE 'login|signin' <<< "$redirect_url"; then
       emit_row "ROW ${id} SKIP-AUTH"
       continue
     fi

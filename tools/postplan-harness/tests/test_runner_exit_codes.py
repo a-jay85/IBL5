@@ -49,7 +49,7 @@ def test_other_typed_failure_exits_1():          # negative path: not everything
 
 _EXIT_CODE_TABLE = (
     [(TerminalState.FAILED, k, 3) for k in (
-        "rebase-conflict", "local-gate", "remote-head-diverged",
+        "rebase-conflict", "local-gate", "remote-head-diverged", "unchecked-remote-head",
         "llm-usage-limit", "llm-auth-expired", "usage-pause-unconfirmed", "usage-pause-dirty",
         "base-resolve", "subprocess-timeout")]
     + [(TerminalState.FAILED, "usage-pause", 75)]

@@ -5,12 +5,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import threading
 import uuid
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from harness.adapters.llm import reap_live_groups, run_bounded
 from harness.adapters.gitad import LiveGit, _OPEN_CLOSE_MARKER_RE, _SEPARATOR_MARKER_RE
 from harness.state import HarnessError
 
@@ -687,6 +690,33 @@ def test_autoresolve_llm_proof_failure_rc0():
         _cleanup_full(key, branch, d)
 
 
+@pytest.mark.parametrize("site", ["ladder", "adaptation-review"])
+def test_autoresolve_refusal_keeps_its_kind(monkeypatch, site):
+    """A refused model call after the replay restores the branch and stays llm-refusal."""
+    d, parent_tip, master_sha, key, branch = _make_modify_conflict_repo(
+        lostwork_script=_LOSTWORK_DIVERGED
+    )
+
+    def refused(*a, **k):
+        raise HarnessError("llm-refusal", "refused")
+
+    live = LiveGit(d, llm=_WritingLlm(d, "feature.txt", content="merged content\n"))
+    if site == "ladder":
+        monkeypatch.setattr("harness.conflict_ladder.make_opus_rung",
+                            lambda: ("opus", refused))
+    else:
+        monkeypatch.setattr(live, "_prove_with_adaptations", refused)
+    try:
+        pre_head = _rev(d, "HEAD")
+        with pytest.raises(HarnessError) as exc:
+            live.autoresolve_stacked_rebase()
+        assert exc.value.kind == "llm-refusal"
+        assert _rev(d, "HEAD") == pre_head
+        assert not os.path.exists(os.path.join(d, ".git", "rebase-merge"))
+    finally:
+        _cleanup_full(key, branch, d)
+
+
 def test_autoresolve_llm_round_cap():
     """Scenario 3: stub leaves markers every round; after MAX_RESOLVE_ROUNDS calls, abort+restore."""
     from harness.conflict import MAX_RESOLVE_ROUNDS
@@ -1107,6 +1137,83 @@ def test_emergency_abort_restores_stopped_rebase():
         assert not _rebase_in_progress(d)
         assert _sh(d, "symbolic-ref", "--short", "HEAD").stdout.strip() == branch
         assert _rev(d, "HEAD") == pre
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _kill_git_child_holding_lock(d, tmp_path):
+    """Run a stand-in `git -C d rebase` that takes index.lock and hangs, then reap it
+    the way the SIGTERM handler does. Returns reap_live_groups()'s result."""
+    lock = os.path.join(d, ".git", "index.lock")
+    ready = tmp_path / "ready"
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    # exec leaves one process to kill: a SIGKILL during a fork can miss the new child.
+    # The sleep keeps the lock's mtime clear of the coarse filesystem clock at start.
+    fake.write_text(f"#!/bin/sh\nsleep 0.2\n[ -e {lock} ] || : > {lock}\n: > {ready}\nexec sleep 300\n")
+    fake.chmod(0o755)
+    argv = ["git", "-C", d, "rebase", "--continue"]
+    env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
+    t = threading.Thread(
+        target=lambda: run_bounded(argv, step="git rebase", timeout=60, env=env), daemon=True)
+    t.start()
+    deadline = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready.exists()
+    killed = reap_live_groups()
+    t.join(10)
+    assert [a for a, _ in killed] == [argv]
+    return killed
+
+
+def test_emergency_abort_clears_the_killed_childs_index_lock(tmp_path):
+    d, branch, pre = _stopped_rebase_repo()
+    try:
+        killed = _kill_git_child_holding_lock(d, tmp_path)
+        lock = os.path.join(d, ".git", "index.lock")
+        assert os.path.exists(lock)
+        g = LiveGit(d)
+        g._pre_rebase_sha = pre
+        g.killed_children = killed
+        g.emergency_abort()
+        assert not os.path.exists(lock)
+        assert not _rebase_in_progress(d)
+        assert _rev(d, "HEAD") == pre
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_emergency_abort_keeps_a_lock_older_than_the_killed_child(tmp_path):
+    d, _branch, pre = _stopped_rebase_repo()
+    try:
+        lock = os.path.join(d, ".git", "index.lock")
+        open(lock, "w").close()
+        os.utime(lock, (time.time() - 60,) * 2)
+        killed = _kill_git_child_holding_lock(d, tmp_path)
+        g = LiveGit(d)
+        g._pre_rebase_sha = pre
+        g.killed_children = killed
+        g.emergency_abort()
+        assert os.path.exists(lock)
+        assert _rebase_in_progress(d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.mark.parametrize("sub", [["rev-parse", "HEAD"], ["show", "HEAD"], ["fetch", "origin"],
+                                 ["grep", "-l", "x"], ["ls-tree", "-z", "HEAD"], ["config", "--get", "x.y"],
+                                 ["update-ref", "HEAD", "HEAD"]])
+def test_emergency_abort_keeps_a_lock_a_killed_reader_cannot_have_taken(sub):
+    d, _branch, pre = _stopped_rebase_repo()
+    try:
+        lock = os.path.join(d, ".git", "index.lock")
+        open(lock, "w").close()
+        g = LiveGit(d)
+        g._pre_rebase_sha = pre
+        g.killed_children = [(["git", "-C", d, *sub], time.time() - 60)]
+        g.emergency_abort()
+        assert os.path.exists(lock)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

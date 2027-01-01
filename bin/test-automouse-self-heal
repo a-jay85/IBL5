@@ -6,6 +6,8 @@
 set -u
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# run_heal sets these per command; drop a value the caller exported.
+unset AUTOMOUSE_JSB_NATIVE_WT AUTOMOUSE_CLAIMS_REPO
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$SCRIPT_DIR/automouse/self-heal"
@@ -87,6 +89,8 @@ run_heal() {
         AUTOMOUSE_CHECK_PLAN=/usr/bin/true \
         AUTOMOUSE_ORPHAN_ARGV_RE="${HB_ARGV_RE:-__no_process_argv_matches_this__}" \
         AUTOMOUSE_ORPHAN_PPID="${HB_ORPHAN_PPID:-1}" \
+        AUTOMOUSE_JSB_NATIVE_WT="$TMP/stub-jsb" WORKTREES_ROOT="$TMP/wts" \
+        AUTOMOUSE_CLAIMS_REPO="$TMP/claims" \
         AUTOMOUSE_GH="$TMP/stub-gh" "$SCRIPT" "$@"
 }
 
@@ -109,6 +113,22 @@ esac
 exit 0
 GH_EOF
 chmod +x "$TMP/stub-gh"
+
+# Stub bin/jsb-native-wt: logs its arguments, and reports unmerged work (exit 1)
+# when the branch or worktree name contains "jsbheld".
+cat > "$TMP/stub-jsb" <<'JSB_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_JSB_LOG:-/dev/null}"
+case "$2" in
+  *jsbmixed*) printf 'jsb-native merged: no nested checkout\njsb-native unmerged: branch y holds commits\nabc123\n'; exit 1 ;;
+  *jsbheld*) printf 'jsb-native unmerged: branch x holds commits\nabc123\n'; exit 1 ;;
+esac
+echo "jsb-native merged: no branch"
+JSB_EOF
+chmod +x "$TMP/stub-jsb"
+
+# The branch-claim records live in git config. A repo of its own keeps this checkout's out.
+git init -q "$TMP/claims"
 
 # Create fixture plans carrying a valid impl_model:, which bin/automouse/queue add
 # now requires. Use for plans the heal path is expected to requeue successfully.
@@ -340,6 +360,59 @@ ln -s "$PDIR/plan-oldmerged.md" "$NDIR/skipped/plan-oldmerged.md"
 run_heal >/dev/null 2>&1
 assert_present "row15 older merged PR stays in skipped/" "$NDIR/skipped/plan-oldmerged.md"
 assert_gone "row15 not in done/" "$NDIR/done/plan-oldmerged.md"
+
+# Row 16: merged IBL5 PR, but the plan's jsb-native branch is unmerged → stays held,
+# even when the staleness guard would requeue it.
+setup
+mkplan plan-merged-jsbheld.md
+ln -s "$PDIR/plan-merged-jsbheld.md" "$NDIR/skipped/plan-merged-jsbheld.md"
+touch "$NDIR/skipped/plan-merged-jsbheld.md.staleness"
+rm -f "$TMP/jsb.log"
+out=$(STUB_JSB_LOG="$TMP/jsb.log" run_heal 2>&1)
+assert_present "row16 jsb-native hold stays in skipped/" "$NDIR/skipped/plan-merged-jsbheld.md"
+assert_gone "row16 not in done/" "$NDIR/done/plan-merged-jsbheld.md"
+assert_not_queued "row16 not requeued" plan-merged-jsbheld
+h_contains "row16 says why" "$out" "held in skipped/: plan-merged-jsbheld.md (merged PR https://example.invalid/pull/9, but jsb-native unmerged: branch x holds commits)"
+h_eq "row16 no worktree: checks the branch" "--check-branch plan-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+mkdir -p "$TMP/wts/plan-merged-jsbheld"
+rm -f "$TMP/jsb.log"
+STUB_JSB_LOG="$TMP/jsb.log" run_heal >/dev/null 2>&1
+h_eq "row16 worktree left: checks the worktree" "--check-merged $TMP/wts/plan-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+assert_present "row16 worktree hold stays in skipped/" "$NDIR/skipped/plan-merged-jsbheld.md"
+
+# Row 17: the handoff names another branch, so that branch is the one judged.
+setup
+mkplan plan-otherbranch.md
+ln -s "$PDIR/plan-otherbranch.md" "$NDIR/skipped/plan-otherbranch.md"
+mkdir -p "$NDIR/handoff"
+printf '{"branch":"title-merged-jsbheld"}\n' > "$NDIR/handoff/plan-otherbranch.md.json"
+rm -f "$TMP/jsb.log"
+STUB_JSB_LOG="$TMP/jsb.log" run_heal >/dev/null 2>&1
+h_eq "row17 judges the handoff branch" "--check-branch title-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+assert_present "row17 stays in skipped/" "$NDIR/skipped/plan-otherbranch.md"
+assert_gone "row17 not in done/" "$NDIR/done/plan-otherbranch.md"
+
+# Row 18: a "merged" line for the nested checkout comes first → the hold names the reason.
+setup
+mkplan plan-merged-jsbmixed.md
+ln -s "$PDIR/plan-merged-jsbmixed.md" "$NDIR/skipped/plan-merged-jsbmixed.md"
+out=$(run_heal 2>&1)
+h_contains "row18 names the unmerged part" "$out" "but jsb-native unmerged: branch y holds commits)"
+assert_present "row18 stays in skipped/" "$NDIR/skipped/plan-merged-jsbmixed.md"
+
+# Row 19: no handoff, and the plan claimed a branch not named after it → that
+# branch is judged too, so its unmerged work holds the plan.
+setup
+mkplan plan-merged-claimed.md
+ln -s "$PDIR/plan-merged-claimed.md" "$NDIR/skipped/plan-merged-claimed.md"
+git -C "$TMP/claims" config automouseclaim.title-jsbheld.plan plan-merged-claimed
+out=$(run_heal 2>&1)
+h_contains "row19 says why" "$out" "but jsb-native unmerged: branch x holds commits)"
+assert_present "row19 stays in skipped/" "$NDIR/skipped/plan-merged-claimed.md"
+assert_gone "row19 not in done/" "$NDIR/done/plan-merged-claimed.md"
+git -C "$TMP/claims" config --unset automouseclaim.title-jsbheld.plan
+run_heal >/dev/null 2>&1
+assert_gone "row19 no claim: leaves skipped/" "$NDIR/skipped/plan-merged-claimed.md"
 
 # Row 14: no merged PR → no move; tombstone is reaped without a gh call.
 setup

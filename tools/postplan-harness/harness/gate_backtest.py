@@ -17,6 +17,8 @@ import shlex
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .plain_brackets import plain_brackets
+
 ALLOWED_PLACEHOLDERS = frozenset({"base", "head", "diff_file", "plan_file", "body_file", "tree", "pr_head"})
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 HEADER_SCAN_LINES = 40
@@ -167,6 +169,7 @@ REPLAY_SPECS: dict[str, ReplaySpec | str] = {
     "bin/check-e2e-fixture-drift": "needs a snapshot outfile and a live database",
     "bin/check-old-code-compat": "needs --old-tree and a live database",
     "bin/check-orphan-css": "crawls a running app",
+    "bin/check-manual-testing-gate-corpus": "needs the corpus and recorded renders, which older trees lack",
     "bin/check-missing-style": "needs a PR base ref and a built stylesheet",
     # Exit 0 means "ran"; flags come from stdout lines. Exit 2 lands in the error bucket.
     "bin/lib/plan-matrix-assertions": ReplaySpec(
@@ -182,6 +185,9 @@ _ARMING_PATHS = (
     "tools/postplan-harness/harness/armable.py",
     # Both clearance readers decide the Manual Testing verdict through this module.
     "tools/postplan-harness/harness/manual_html.py",
+    # The writers pass copied text through this so it opens no box in the verdict above.
+    "tools/postplan-harness/harness/plain_brackets.py",
+    "tools/postplan-harness/harness/md_scan.py",
     "bin/lib/pr-armable.sh",
     "tools/postplan-harness/harness/owner_intent.py",
     "tools/postplan-harness/harness/fidelity.py",
@@ -209,17 +215,13 @@ _ARMING_PATHS = (
     # segment clears.
     "tools/postplan-harness/harness/arming_replay.py",
     "tools/postplan-harness/harness/gate_backtest.py",
-    # The re-arm path. It turns auto-merge back on with CI_PAT after a body edit clears a
-    # text hold.
-    "bin/text-hold-recheck",
-    "bin/lib/text-hold-recheck.sh",
-    ".github/workflows/text-hold-recheck.yml",
-    ".github/workflows/text-hold-recheck-run.yml",
     # The plan architects read this file, so an edit to it is held like an arming-rule edit.
     ".claude/review-shared/_engineering-principles.md",
     # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).
     ".claude/agents/pr-slim-reviewer.md",
     "tools/postplan-harness/harness/slim_review.py",
+    # This decides whether a run may skip the seat and reuse an earlier clean review.
+    "tools/postplan-harness/harness/slim_reuse.py",
     # These decide which plans need a Proof line. A looser path classifier lets a behavior
     # PR skip its outcome line (ADR-0351).
     "tools/postplan-harness/harness/outcome_verdict.py",
@@ -232,7 +234,7 @@ _ARMING_PATHS = (
 # closed when the file's diff section cannot be read. A line that hides these names
 # (string-built attribute names, say) still gets past this; it is a tripwire, not a proof.
 _SEAT_FEED_PATH = "tools/postplan-harness/runner.py"
-_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold|hold_trigger")
+_SEAT_FEED_RE = re.compile(r"slim_review|slim_reuse|_slim_hold")
 
 
 # --- Spec resolution -------------------------------------------------------------------------
@@ -371,17 +373,67 @@ def _references_lib(text: str, needle: str) -> bool:
     Comment text never counts. The match covers `source "$here/lib/x"`, `. "$ROOT/bin/lib/x"`,
     an exec or call site such as `"$here/lib/x" --flag`, and a bare `bin/lib/x` argument.
     A longer name (`lib/x-extra`, `lib/x.sh`) and a prefixed name (`mylib/x`) do not match.
+    A Python gate names `lib/x.py` through `import x` or `from x import`, with no path.
     """
     code = _COMMENT_TAIL.sub("", text)
+    if needle.endswith(".py"):
+        module = re.escape(needle[len("lib/"):-len(".py")])
+        if re.search(rf"^[ \t]*(?:import|from)[ \t]+{module}(?![\w.])", code, re.M):
+            return True
     return re.search(_REF_BEFORE + re.escape(needle) + _REF_AFTER, code) is not None
 
 
-def detect_gate_changes(changed, read_candidate, check_sources) -> list[GateChange]:
+def _names_sibling(text: str, name: str) -> bool:
+    """True when a `bin/lib/` file's code names `name`, a file beside it, with no `lib/` path.
+
+    The match covers `os.path.join(HERE, "x.py")`, `"$here/x.sh"` and `${HERE}/x.sh`.
+    """
+    code = _COMMENT_TAIL.sub("", text)
+    return re.search(r"""(?:["']|\$\w+/|\$\{\w+\}/)""" + re.escape(name) + _REF_AFTER, code) is not None
+
+
+def _is_prose(path: str) -> bool:
+    """A document names files without loading them, so no dependency passes through it."""
+    return path.endswith((".md", ".txt"))
+
+
+def _lib_dependents(path: str, lib_sources) -> list[str]:
+    """`path` and every `bin/lib/` file that reaches it through other `bin/lib/` files."""
+    found = [path]
+    for target in found:  # grows while it is read
+        needle, name = target[len("bin/"):], target[len("bin/lib/"):]
+        for lib_path in sorted(lib_sources):
+            text = lib_sources[lib_path]
+            if lib_path not in found and not _is_prose(lib_path) and (_references_lib(text, needle) or _names_sibling(text, name)):
+                found.append(lib_path)
+    return found
+
+
+def lib_dependencies(sources: dict[str, str], lib_sources) -> list[str]:
+    """The `bin/lib/` files that `sources` (path to text) load, directly or through another one."""
+    found: list[str] = []
+    queue = list(sources.items())
+    for path, text in queue:  # grows while it is read
+        if _is_prose(path):
+            continue
+        beside = path.startswith("bin/lib/")
+        for lib_path in sorted(lib_sources):
+            if lib_path in found or lib_path in sources:
+                continue
+            if _references_lib(text, lib_path[len("bin/"):]) or (
+                    beside and _names_sibling(text, lib_path[len("bin/lib/"):])):
+                found.append(lib_path)
+                queue.append((lib_path, lib_sources[lib_path]))
+    return found
+
+
+def detect_gate_changes(changed, read_candidate, check_sources, lib_sources=None) -> list[GateChange]:
     """Classify a diff's changed paths into gate changes. `[]` means no gate was touched.
 
     changed: (status, path) pairs from `git diff --name-status`; a rename carries its new path.
     read_candidate(path) -> text of the candidate branch's file, or None.
     check_sources: every `bin/check-*` path on the candidate tree mapped to its text.
+    lib_sources: every `bin/lib/` path on the candidate tree mapped to its text.
     """
     out: dict[str, GateChange] = {}
 
@@ -413,9 +465,9 @@ def detect_gate_changes(changed, read_candidate, check_sources) -> list[GateChan
             reason = "gate deleted" if removed else "arming condition: reads live run state"
             add(GateChange(path, "arming-harness", state, None, reason))
         elif path.startswith("bin/lib/") and not removed:
-            needle = path[len("bin/"):]
+            needles = [lib[len("bin/"):] for lib in _lib_dependents(path, lib_sources or {})]
             for check_path in sorted(check_sources):
-                if _references_lib(check_sources[check_path], needle):
+                if any(_references_lib(check_sources[check_path], needle) for needle in needles):
                     add(resolved(check_path, "transitive", check_sources[check_path]))
     return list(out.values())
 
@@ -855,7 +907,7 @@ def render_gate_backtest(verdict: Verdict, gates, results, truth: dict[int, Trut
             lines.append(f"- {label}: " + ", ".join(entries))
     lines.extend(_retry_lines(results))
     lines.append(GATE_BACKTEST_END)
-    return "\n".join(lines)
+    return plain_brackets("\n".join(lines))
 
 
 def upsert_gate_backtest(body: str, block: str) -> str:

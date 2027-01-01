@@ -190,6 +190,13 @@ tc_match_bad_flag() {
     chk "--rev with no value prints usage" has "$OUT" "Usage:"
     OUT=$("$LIB" run --root "$R" --rev HEAD "$R.plan.md" 2>&1); RC=$?
     chk "--rev with run exits 2 (got $RC)" eq "$RC" 2
+    local v
+    # A scale of 0 or 00 makes every time limit 0, which means no limit.
+    for v in 0 00 08; do
+        OUT=$("$LIB" run --root "$R" --scale "$v" "$R.plan.md" 2>&1); RC=$?
+        chk "--scale $v exits 2 (got $RC)" eq "$RC" 2
+        chk "--scale $v prints usage" has "$OUT" "Usage:"
+    done
     end_case
 }
 
@@ -338,10 +345,49 @@ tc_hook_check_before_origin_master_exit() {
     end_case
 }
 
+# A repeat signal that lands while the revert still waits on the check must not kill the
+# script before it restores the file (backlog#2845).
+tc_run_signal_repeat_during_revert() {
+    start_case run_signal_repeat_during_revert
+    local R D sig PID RC i
+    for sig in TERM HUP; do
+        R="$TMP/sig-repeat-$sig"; D="$R.sig"
+        mrepo "$R" ALPHA ALPHA MUT
+        # The check survives TERM and records it, then stays alive until released.
+        cat > "$R/check.sh" <<EOF
+trap ': > "$D.termed"' TERM
+grep -q MUT target.txt || exit 0
+: > "$D.mutated"
+i=0
+while [ ! -e "$D.release" ] && [ "\$i" -lt 400 ]; do sleep 0.05; i=\$((i + 1)); done
+exit 1
+EOF
+        mcommit "$R" check
+        "$LIB" run --root "$R" "$R.plan.md" >/dev/null 2>&1 &
+        PID=$!
+        i=0
+        while [ ! -e "$D.mutated" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+        chk "$sig: check saw the mutation" test -e "$D.mutated"
+        kill -TERM "$PID" 2>/dev/null
+        # The check gets a TERM only from the revert, so the second signal lands inside it.
+        i=0
+        while [ ! -e "$D.termed" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+        chk "$sig: revert reached the check" test -e "$D.termed"
+        kill "-$sig" "$PID" 2>/dev/null
+        : > "$D.release"
+        wait "$PID" 2>/dev/null; RC=$?
+        chk "$sig: exit 143 (got $RC)" eq "$RC" 143
+        chk "$sig: target restored" eq "$(cat "$R/target.txt")" ALPHA
+        chk "$sig: porcelain empty" mclean "$R"
+        chk "$sig: journal empty" eval '! "$LIB" pending --root "$R"'
+    done
+    end_case
+}
+
 for _tc in match_applies match_not_applied match_rev_reads_commit match_prev_rev_regression_only \
     match_parse_error_exit2 match_bad_flag match_near_miss match_never_runs_check \
     hook_refuses_regressed_row hook_allows_first_push_and_checkpoint hook_no_plan_skips \
-    hook_unparsable_plan_refuses hook_check_before_origin_master_exit; do
+    hook_unparsable_plan_refuses hook_check_before_origin_master_exit run_signal_repeat_during_revert; do
     if [ -z "$FILTER" ] || [ "${_tc#"$FILTER"}" != "$_tc" ]; then "tc_$_tc"; fi
 done
 # A filter that names only the cases above skips the slower legacy cases below.

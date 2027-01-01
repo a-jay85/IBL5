@@ -1,6 +1,6 @@
 ---
 description: Go/RE development context for the JSB native engine under engine/ — Makefile targets, the pinned-toolchain rationale, module layout, and where engine STATE vs runtime-behavior facts vs RE artifacts live. Fires on any engine/ file interaction.
-last_verified: 2026-12-08
+last_verified: 2026-12-25
 ---
 
 # Engine Development Context (Go / RE)
@@ -13,7 +13,7 @@ Scope: how to build, test, and cite sources when working in `engine/`. This is *
 - `make fmt-check` (gofmt); `make lint` (golangci-lint **v2.x** — install and run it locally
   before merging, since auto-merge can race ahead of the CI lint job and redden master).
   `.github/workflows/engine.yml` pins **two independent things**: the GitHub Action
-  (`golangci/golangci-lint-action@ba0d7d2… # v9.3.0`) and, separately, the linter binary it
+  (`golangci/golangci-lint-action@7ea8a6a… # v10.0.0`) and, separately, the linter binary it
   runs (`with: version: v2.12.2`). The one to install locally is the **binary** pin, `v2.12.2`.
 - `make cover` enforces `COVER_MIN` at a 92.6% floor. The floor is a ratchet: raise it as coverage improves, never lower it.
 - `make mutation` runs Gremlins on validate, rng and calibrate and gates it with `bin/check-gremlins` (ADR-0331).

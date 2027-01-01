@@ -3,6 +3,7 @@
 Run: python -m pytest tools/postplan-harness/tests/test_run_bounded.py -q
 """
 import os
+import subprocess
 import sys
 import time
 
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import threading
 
-from harness.adapters.llm import _LIVE_PGIDS, reap_live_groups, run_bounded
+from harness.adapters.llm import _LIVE_PGIDS, _group_gone, reap_live_groups, run_bounded
 from harness.state import HarnessError
 
 
@@ -89,8 +90,63 @@ def test_reap_live_groups_kills_inflight_child(tmp_path):
         os.kill(pid, 0)
 
 
+def _probe_raising(monkeypatch, *errors):
+    """Make each group probe raise the next error, the last one for ever."""
+    left = list(errors)
+
+    def killpg(pgid, sig):
+        raise left.pop(0) if len(left) > 1 else left[0]
+    monkeypatch.setattr(os, "killpg", killpg)
+
+
+def test_group_gone_keeps_polling_past_a_permission_error(monkeypatch):
+    # macOS raises EPERM for a moment after SIGKILL, until the dead members are reaped
+    _probe_raising(monkeypatch, PermissionError(), PermissionError(), ProcessLookupError())
+    assert _group_gone(12345, time.monotonic() + 5) is True
+
+
+def test_group_gone_gives_up_at_the_deadline_on_a_lasting_permission_error(monkeypatch):
+    _probe_raising(monkeypatch, PermissionError())
+    assert _group_gone(12345, time.monotonic() + 0.05) is False
+
+
 def test_live_pgid_discarded_after_return(tmp_path):
     run_bounded(["true"], step="probe", timeout=10)
     with pytest.raises(HarnessError):
         run_bounded(["sleep", "30"], step="probe", timeout=1)
     assert _LIVE_PGIDS == set()
+
+
+def test_sigterm_between_spawn_and_registration_still_reaps_child(tmp_path):
+    """SIGTERM that lands before the new child is recorded must not leave it running."""
+    harness_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    result = tmp_path / "killed.txt"
+    driver = tmp_path / "driver.py"
+    driver.write_text(f"""
+import os, signal, subprocess, sys
+sys.path.insert(0, {harness_dir!r})
+from harness.adapters import llm
+
+real_popen = subprocess.Popen
+spawned = []
+
+def popen_then_sigterm(*args, **kwargs):
+    proc = real_popen(*args, **kwargs)
+    spawned.append(proc)
+    signal.raise_signal(signal.SIGTERM)
+    return proc
+
+def on_sigterm(signum, frame):
+    reaped = [argv for argv, _ in llm.reap_live_groups()]
+    open({str(result)!r}, "w").write(repr(reaped))
+    if spawned[0].poll() is None:
+        spawned[0].kill()
+    os._exit(143)
+
+signal.signal(signal.SIGTERM, on_sigterm)
+subprocess.Popen = popen_then_sigterm
+llm.run_bounded(["sleep", "60"], step="probe", timeout=60)
+""")
+    p = subprocess.run([sys.executable, str(driver)], cwd=str(tmp_path), timeout=30)
+    assert p.returncode == 143
+    assert result.read_text() == "[['sleep', '60']]"

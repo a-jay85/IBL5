@@ -503,10 +503,22 @@ test.describe('Waivers: Olympics context refusal', () => {
         form: { Action: action, Player_ID: playerID, _csrf_token: csrfToken },
         maxRedirects: 0,
       });
-      await page.context().clearCookies({ name: 'ibl_league' });
+      const rawLocation = response.headers()['location'] ?? '';
+      expect(
+        decodeURIComponent(rawLocation),
+        `${action} must be refused in Olympics context`,
+      ).toContain(refusal);
 
-      const location = decodeURIComponent(response.headers()['location'] ?? '');
-      expect(location, `${action} must be refused in Olympics context`).toContain(refusal);
+      // backlog#2689: the redirected page must show the refusal. A direct visit, with no
+      // error or a made-up error in the URL, must show the same page.
+      const direct = `modules.php?name=Waivers&action=${action}`;
+      for (const url of [rawLocation, direct, `${direct}&error=not-the-refusal`]) {
+        const landing = await page.goto(url);
+        expect(landing?.status(), `${url} must load in Olympics context`).toBe(200);
+        await expect(page.locator('.waivers-page .ibl-alert--error')).toHaveText(refusal);
+        await expect(page.locator('form[name="Waiver_Move"]')).toHaveCount(0);
+      }
+      await page.context().clearCookies({ name: 'ibl_league' });
     }
 
     await page.goto('modules.php?name=Waivers&action=waive');

@@ -18,7 +18,7 @@ import runner
 from harness.adapters.llm import FixtureLlm, extract_json
 from harness.state import HarnessError, TerminalState, UsageLedger
 from harness import cifix, ciwatch, schemas
-from harness.armable import manual_testing_clearance
+from harness.armable import manual_testing_clearance, manual_testing_verdict
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
 from tests.arming_scenarios import (docs_only_fixture, run_scenario, visual_manual_fixture)
 
@@ -567,6 +567,19 @@ def test_replay_commit_subject_is_not_the_pr_title(monkeypatch):
         assert creates[-1].get("title") == CANNED["pr-copy"]["title"]
 
 
+def test_a_manual_testing_example_in_the_copy_is_not_a_heading_in_the_pr_body():
+    """Later readers go line by line and would take a column-0 heading for the section."""
+    copy = dict(CANNED["pr-copy"], summary_md=(
+        "## Summary\n\n```markdown\n## Manual Testing\n- [ ] **Row 9** — example\n```\n"))
+    fx = _fixture()
+    fx["pr_meta"] = None
+    out = tempfile.mkdtemp()
+    runner.run(fx, out, FixtureLlm(UsageLedger(), {**CANNED, "pr-copy": copy}), mode="replay")
+    bodies = [a["body"] for a in _actions(out) if a.get("body")]
+    assert any("\n ## Manual Testing\n- [ ] **Row 9**" in b for b in bodies), _actions(out)
+    assert not any("\n## Manual Testing\n- [ ] **Row 9**" in b for b in bodies)
+
+
 def _run_inline(canned_extra=None, probes=None, plan_content=None):
     fixture = dict(_INLINE_FIXTURE)
     if probes is not None:
@@ -717,6 +730,19 @@ def test_phase6_failed_render_still_writes_the_manual_rows(monkeypatch):
     assert "already carries clearance state" not in audit
 
 
+@pytest.mark.parametrize("example", [
+    "```markdown\n## Manual Testing\n- [ ] **Row 9** — example\n```\n",
+    "```markdown\n ## Manual Testing\n- [ ] **Row 9** — example\n```\n",
+    "<!-- example\nManual Testing\n---\n-->\n",
+])
+def test_phase6_failed_render_writes_the_rows_after_an_example_heading(monkeypatch, example):
+    """A heading in a fence or HTML block is not the section, so the plan's rows still go in."""
+    out = _run_inline_body(monkeypatch, "Summary of the change.\n\n" + example, render_ok=False)
+    body = _phase6_body(out)
+    assert "Eyeball the widget" in body and "Confirm the page loads" in body
+    assert "render failed — Manual Testing section written, state kept HELD" in _audit(out)
+
+
 def test_phase6_failed_render_keeps_an_existing_section(monkeypatch):
     """A body that already has a Manual Testing heading gets no second section."""
     start = "Summary.\n\n## Manual Testing\n\n- [ ] **Check it** by hand\n"
@@ -725,6 +751,35 @@ def test_phase6_failed_render_keeps_an_existing_section(monkeypatch):
     assert body.count("## Manual Testing") == 1
     assert "Eyeball the widget" not in body
     assert "phase6: PR body already carries clearance state HELD" in _audit(out)
+
+
+# --- An open box outside the section Phase 6 writes ---------------------------
+
+
+def _run_automated_with_body(body):
+    """_run_inline on the fully automated plan, with a starting PR body."""
+    fixture = dict(_INLINE_FIXTURE, plan_content=_AUTOMATED_PLAN,
+                   pr_meta=dict(_INLINE_FIXTURE["pr_meta"], body=body))
+    out = tempfile.mkdtemp(prefix="postplan-test-inline-")
+    from harness.adapters.probe import FixtureProbe
+    llm = FixtureLlm(UsageLedger(), dict(CANNED))
+    runner.run(fixture, out, llm, mode="replay", headless=True, probe=FixtureProbe(fixture))
+    return out
+
+
+@pytest.mark.parametrize("lead", ["### Manual Testing", "## manual testing", "## Testing by hand"])
+def test_phase6_open_box_under_near_miss_heading_holds(lead):
+    out = _run_automated_with_body(f"{lead}\n\n- [ ] open\n")
+    body = _phase6_body(out)
+    assert MANUAL_TESTING_SENTINEL in body
+    assert manual_testing_verdict(body) == "HELD"
+    assert "outside Manual Testing — state kept HELD" in _audit(out)
+
+
+def test_phase6_ticked_box_under_near_miss_heading_clears():
+    out = _run_automated_with_body("### Manual Testing\n\n- [x] open\n")
+    assert manual_testing_verdict(_phase6_body(out)) == "CLEARED"
+    assert "outside Manual Testing — state kept HELD" not in _audit(out)
 
 
 # --- Phase 5: the sticky verdict comment, end to end -------------------------
@@ -1614,10 +1669,9 @@ def test_phase7_rerun_probe_runs_at_most_once(monkeypatch, tmp_path):
     )
     audit = _audit(out)
     assert audit.count("rerun probe") == 1
-    for attempt in (1, 2):
-        assert re.search(
-            rf"phase7 ci-fix attempt {attempt}: .*outcome=no-change", audit), \
-            f"attempt {attempt} did not log outcome=no-change"
+    assert re.search(r"phase7 ci-fix attempt 1: .*outcome=no-change", audit)
+    assert "phase7 ci-fix attempt 2: model=" not in audit
+    assert "ci-fix stopped - attempt 1 changed nothing" in audit
     acts = _actions(out)
     rerun_count = sum(1 for a in acts if a.get("action") == "run_rerun_failed")
     assert rerun_count == 2
@@ -1733,7 +1787,8 @@ def test_phase7_fix_loop_divergence_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(
         runner.gitutil, "reconcile_remote_head",
         lambda *a, **k: types.SimpleNamespace(action="diverged",
-                                               evidence="remote moved", remote_sha=""),
+                                               evidence="remote moved", remote_sha="",
+                                               error_kind="remote-head-diverged"),
     )
     _TwoShaLiveGit.instances.clear()
     git = _TwoShaLiveGit(_INLINE_FIXTURE)

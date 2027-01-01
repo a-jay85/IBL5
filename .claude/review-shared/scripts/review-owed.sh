@@ -156,10 +156,10 @@ if [ -n "$STICKY_FILE" ]; then
 else
   GH_OUT="$(gh pr view "$PR" --json comments 2>/dev/null)" || owed "gh-failed"
   [ -n "$GH_OUT" ] || owed "gh-failed"
-  STICKY_COUNT="$(jq '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' <<< "$GH_OUT" 2>/dev/null)" || owed "jq-failed"
+  STICKY_COUNT="$(jq '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' <<< "$GH_OUT" 2>/dev/null)" || owed "jq-failed"
   [ "$STICKY_COUNT" -gt 1 ] 2>/dev/null && owed "multiple-sticky-comments"
   [ "$STICKY_COUNT" -eq 0 ] 2>/dev/null && owed "no-verdict-comment"
-  BODY="$(jq -r '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body' <<< "$GH_OUT" 2>/dev/null | tr -d '\r')" || owed "jq-failed"
+  BODY="$(jq -r '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body // "" | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' <<< "$GH_OUT" 2>/dev/null | tr -d '\r')" || owed "jq-failed"
   [ -n "$BODY" ] || owed "no-verdict-comment"
 fi
 

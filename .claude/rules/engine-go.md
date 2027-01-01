@@ -1,7 +1,7 @@
 ---
 description: Go engine workflow. Run the CI-pinned golangci-lint locally before pushing (a red Engine check holds auto-merge through All checks settled, and master pushes are ungated), the two lint rules it enforces, and the real measured runtime of an archive A/B walk. Also the two-engine model and the decompile-token allowlist gate.
 paths: "engine/**"
-last_verified: 2026-11-26
+last_verified: 2026-12-25
 ---
 
 # Engine (Go) Workflow
@@ -62,7 +62,7 @@ cd engine && golangci-lint run --path-prefix=engine   # must report 0 issues
 ```
 
 `engine.yml` carries **two independent pins** — do not conflate them. The GitHub Action is
-SHA-pinned (`golangci/golangci-lint-action@ba0d7d2… # v9.3.0`); the linter binary it runs is
+SHA-pinned (`golangci/golangci-lint-action@7ea8a6a… # v10.0.0`); the linter binary it runs is
 pinned separately by `with: version: v2.12.2`. The version to install locally is the
 **tool** pin, `v2.12.2`. When either moves, update this file and the install line together.
 The `bin/check-docs` full scan fails a PR whose pins here or in `engine/.claude/rules/engine-context.md` drift from `engine.yml`.

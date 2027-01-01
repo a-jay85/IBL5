@@ -43,6 +43,9 @@ _CLASSES = {
     "gate-unknown": ("local-gate", "One or more checks failed:", {}),
     "rebase-conflict": ("rebase-conflict", "predicted by merge-tree probe vs origin/master: a.php, b.php", {}),
     "remote-head-diverged": ("remote-head-diverged", "phase4: head moved", {}),
+    "uncommitted-edits": ("uncommitted-edits", "phase4: head moved; not synced", {}),
+    "unchecked-remote-head": ("unchecked-remote-head", "phase4: checked aaaaaaa1 but the sync "
+                              "reset to unchecked bbbbbbb2", {}),
     "llm-usage-limit": ("llm-usage-limit", "Claude usage limit reached", {}),
     "llm-auth-expired": ("llm-auth-expired", "manual-classify: auth-expired: Failed to authenticate", {}),
     "unknown": (None, "", {}),
@@ -137,12 +140,47 @@ def test_rebase_conflict_block_names_paths_both_forms():
     assert "auto-resolve" not in block
 
 
+# Both sources of the kind: the dirty-tree decline and git's own refusal to overwrite.
+@pytest.mark.parametrize("error,tail", [
+    ("uncommitted-edits: phase7: remote head moved aaaa -> bbbb; not synced: tracked "
+     "files have uncommitted edits, or git status failed", ""),
+    ("uncommitted-edits: sync refused: could not update to origin/feat/thing: x",
+     "error: Untracked working tree file 'x' would be overwritten by merge."),
+])
+def test_uncommitted_edits_block_and_result_never_suggest_reset_or_rebase(error, tail):
+    res = _res("uncommitted-edits", error, error_output_tail=tail)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    assert runner.exit_code_for(res) == 3
+    assert "git status" in block and "git stash" in block
+    assert block.index("git status") < block.index("bin/post-plan-now")
+    assert "uncommitted-edits: " not in block
+    assert "kind=uncommitted-edits" in line and "commit or stash" in line
+    assert "git stash --include-untracked" in line
+    for text in (block, line):
+        assert "git reset" not in text and "reset to it" not in text
+        assert "rebase" not in text
+        assert "Someone pushed" not in text
+
+
 def test_remote_diverged_block_gives_inspect_and_reset():
     block = _block("remote-head-diverged")
     assert "git log --oneline HEAD..origin/feat/thing" in block
     assert "git reset --hard origin/feat/thing" in block
     with_pr = _block("remote-head-diverged", pr_number=42)
     assert with_pr.split("\n")[0] == "feat/thing did not ship. PR #42 was not updated."
+
+
+# The folder already holds the push, so a fetch, rebase or HEAD..origin log shows nothing.
+def test_unchecked_head_block_shows_the_range_that_was_pushed():
+    from harness import gitutil
+    res = _res(*_CLASSES["unchecked-remote-head"][:2])
+    for text in (_block("unchecked-remote-head"), runner.verdict_line(res, 3, "")):
+        assert "git log --oneline aaaaaaa1..bbbbbbb2" in text
+        assert "HEAD..origin" not in text and "rebase" not in text and "reset to it" not in text
+    # A record without the two commits still gets a command that works.
+    res = _res(gitutil.UNCHECKED_HEAD_KIND, "phase4: head moved")
+    assert "`git log --oneline -10`" in runner.verdict_line(res, 3, "")
 
 
 def test_usage_limit_block_says_wait():
@@ -253,3 +291,43 @@ def test_extractors_return_empty_on_no_match(fn):
     assert extractor("") == []
     assert extractor(None) == []
     assert extractor("nothing useful here, just prose.") == []
+
+
+def test_sync_failed_block_and_result_quote_git_and_claim_no_edits():
+    cause = "fatal: Unable to create '/w/.git/index.lock': File exists."
+    res = _res("sync-failed", "sync-failed: could not update to origin/feat/thing: " + cause,
+               error_output_tail=cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    assert runner.exit_code_for(res) == 3
+    assert "kind=sync-failed" in line
+    for text in (block, line):
+        assert "index.lock': File exists." in text
+        assert "uncommitted" not in text and "stash" not in text
+        assert "git reset" not in text and "rebase" not in text
+
+
+def test_sync_failed_text_does_not_credit_git_with_a_harness_cause():
+    cause = ("could not update this folder: no branch is checked out, "
+             "so its remote branch is unknown")
+    res = _res("sync-failed", "sync-failed: " + cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    for text in (block, line):
+        assert "no branch is checked out" in text
+        for claim in ("git could not", "Git's own message", "git's message", "git reports"):
+            assert claim not in text
+    assert "The cause is below." in block and "git switch feat/thing" in block
+    res.slug = ""
+    assert "git switch <branch>" in runner.human_block(res, 3, WT, LOG)
+
+
+@pytest.mark.parametrize("cause", [
+    "content_equivalent: git fetch did not finish within 120 seconds",
+    "stacked_child_merge_equivalent: gh api exited 1: HTTP 502",
+])
+def test_sync_failed_step_after_a_timeout_or_gh_failure_is_to_wait(cause):
+    res = _res("sync-failed", "sync-failed: could not compare: " + cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    assert cause in block and "Wait a few minutes, then try again" in block
+    assert "git's message" not in block

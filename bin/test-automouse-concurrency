@@ -11,8 +11,8 @@
 #   1. NIGHTLY_DIR (hardcoded in the runner) is redirected to a temp dir.
 #   2. `claude` is stubbed on PATH — the stub writes the impl handoff, then on the
 #      post-plan call moves the plan to done/, simulating a successful plan in ~2s.
-# Two copies are launched at once against a shared fake queue; the stub's ~2s
-# sleep guarantees the two runners' phases overlap in wall-clock time, so this
+# Two copies are launched at once against a shared fake queue; the stub's
+# rendezvous makes the two runners' phases overlap in wall-clock time, so this
 # exercises real concurrent claiming, not accidental serialization.
 #
 # Platform split: the log-isolation, day-reader and lying-mkdir blocks below are portable and
@@ -138,7 +138,10 @@ claim_file_lying_mkdir_stub "$LM/lie"
     cat <<'PROBE'
 if acquire_cost_lock; then
     echo "$$" >> "$1/winners"
-    sleep 4
+    # Hold until the parent has read the pid file. A winner that exits early looks
+    # dead to a slow racer, which then steals the lock and counts as a second win.
+    deadline=$((SECONDS + 120))
+    until [ -e "$1/release" ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 0.1; done
 else
     echo "$$" >> "$1/losers"
 fi
@@ -148,8 +151,12 @@ mkdir -p "$LM/cost/reports"
 : > "$LM/cost/log"
 bash "$LM/cost-probe.sh" "$LM/cost" "$LM/lie" &
 bash "$LM/cost-probe.sh" "$LM/cost" "$LM/lie" &
-sleep 3
+# Read the pid file once the loser is done. With a broken lock both win, no loser
+# record appears, and the bound expires (the win count then fails the case).
+cl_deadline=$((SECONDS + 60))
+until [ -s "$LM/cost/losers" ] || [ "$SECONDS" -ge "$cl_deadline" ]; do sleep 0.1; done
 cl_pid=$(cat "$LM/cost/reports/.cost-report.lock/pid" 2>/dev/null) || cl_pid=""
+: > "$LM/cost/release"
 wait
 cl_wins=$(wc -l < "$LM/cost/winners" 2>/dev/null | tr -d ' ') || cl_wins=0
 cl_win_pid=$(head -n 1 "$LM/cost/winners" 2>/dev/null) || cl_win_pid=""
@@ -174,7 +181,11 @@ fi
 out=$(claim_next_plan); rc=$?
 if [ "$rc" = 0 ]; then
     echo "$$ $(basename "$out")" >> "$1/claimers"
-    sleep 4
+    # Hold until the parent has read the pid file, as in the cost-lock probe above.
+    deadline=$((SECONDS + 120))
+    until [ -e "$1/release" ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 0.1; done
+else
+    echo "$$" >> "$1/losers"
 fi
 PROBE
 } > "$LM/claim-probe.sh"
@@ -183,8 +194,11 @@ mkdir -p "$LM/claim/queue"
 : > "$LM/claim/queue/only.md"
 bash "$LM/claim-probe.sh" "$LM/claim" "$LM/lie" &
 bash "$LM/claim-probe.sh" "$LM/claim" "$LM/lie" &
-sleep 3
+# Bounded as above: two claimers leave no loser record, and the claim count fails the case.
+cn_deadline=$((SECONDS + 60))
+until [ -s "$LM/claim/losers" ] || [ "$SECONDS" -ge "$cn_deadline" ]; do sleep 0.1; done
 cn_pid=$(cat "$LM/claim/queue/only.md.lock/pid" 2>/dev/null) || cn_pid=""
+: > "$LM/claim/release"
 wait
 cn_wins=$(wc -l < "$LM/claim/claimers" 2>/dev/null | tr -d ' ') || cn_wins=0
 cn_win_pid=$(awk 'NR==1 {print $1}' "$LM/claim/claimers" 2>/dev/null) || cn_win_pid=""
@@ -406,8 +420,9 @@ PLANS="$ROOT/plans"
 STUBDIR="$ROOT/stub"
 TRACE="$ROOT/trace.log"      # stub appends: <epoch_start> <epoch_end> <stub_pid> <plan> <phase>
 WORKTREE_DIR="$ROOT/worktree"   # fake worktree dir; written into handoff so runner finds it
+RDV="$ROOT/rendezvous"       # one marker per plan whose impl stub has started
 mkdir -p "$NDIR/queue" "$NDIR/handoff" "$NDIR/logs" "$NDIR/reports" "$NDIR/done" "$NDIR/skipped" \
-         "$PLANS" "$STUBDIR" "$WORKTREE_DIR"
+         "$PLANS" "$STUBDIR" "$WORKTREE_DIR" "$RDV"
 
 N_PLANS=4
 for i in $(seq 1 $N_PLANS); do
@@ -421,15 +436,23 @@ done
 # take the final match). First call per plan (no handoff yet) = impl: writes
 # handoff JSON including a worktree path so the runner can find it for postplan.
 # Emits one stream-json `result` event so automouse-stream-filter records cost
-# and exits. Sleeps ~2s so two concurrent runners measurably overlap.
+# and exits. The first impl call waits (up to 120s) for an impl call on a second
+# plan, then both sleep ~2s, so two concurrent runners overlap however far apart
+# they start. Serialized runners never meet: the wait expires and phases stay apart.
 cat > "$STUBDIR/claude" <<STUB
 #!/usr/bin/env bash
 set -u
 NDIR="$NDIR"
 TRACE="$TRACE"
 WORKTREE_DIR="$WORKTREE_DIR"
+RDV="$RDV"
 plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
 start=\$(date +%s)
+if [ -n "\$plan" ] && [ ! -f "\$NDIR/handoff/\$plan.json" ]; then
+    : > "\$RDV/\$plan"
+    deadline=\$((SECONDS + 120))
+    until arrived=("\$RDV"/*); [ "\${#arrived[@]}" -ge 2 ] || [ "\$SECONDS" -ge "\$deadline" ]; do sleep 0.2; done
+fi
 sleep 2
 if [ -n "\$plan" ]; then
     hf="\$NDIR/handoff/\$plan.json"

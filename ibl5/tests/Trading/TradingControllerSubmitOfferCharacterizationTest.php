@@ -327,7 +327,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
 
         self::assertSame(
-            '/ibl5/modules.php?name=Trading&op=offertrade&partner=Stars&error=Your%20trade%20offer%20was%20not%20sent%20because%20the%20form%20data%20was%20not%20valid.%20Reload%20the%20trade%20page%20and%20try%20again.',
+            '/ibl5/modules.php?name=Trading&op=offertrade&partner=Stars&error=Your%20trade%20offer%20was%20not%20sent%20because%20the%20form%20data%20was%20not%20valid.%0APick%20your%20players%20and%20picks%20again%2C%20then%20send%20the%20offer.',
             $this->captureRedirect($this->buildController($tradeOffer), $post + ['listeningTeam' => 'Stars'])
         );
     }

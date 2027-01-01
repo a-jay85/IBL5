@@ -443,7 +443,7 @@ class TradeOfferTest extends TestCase
     {
         return [
             'missing asset' => [TradeOffer::MISSING_ASSET_ERROR, 'is not a real player or draft pick.'],
-            'unowned asset' => [TradeOffer::UNOWNED_ASSET_ERROR, 'does not belong to the team sending it.'],
+            'unowned asset' => [TradeOffer::UNOWNED_ASSET_ERROR, 'no longer belongs to the team sending it.'],
             'repeated asset' => [TradeOffer::REPEATED_ASSET_ERROR, 'is checked more than once.'],
         ];
     }

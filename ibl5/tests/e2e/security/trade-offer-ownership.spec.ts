@@ -20,7 +20,7 @@ import {
 test.describe.configure({ mode: 'serial' });
 
 const MAKE_ENDPOINT = '/ibl5/modules/Trading/maketradeoffer.php';
-const REFUSAL_TEXT = 'does not belong to the team sending it';
+const REFUSAL_TEXT = 'no longer belongs to the team sending it';
 
 /** Extract all form field data from the currently-loaded trade offer form. */
 async function extractFormData(page: Page): Promise<FormData> {
@@ -245,7 +245,7 @@ test.describe('Trade offer ownership: the sending side must own each checked ass
     await expect(alert).toContainText(REFUSAL_TEXT);
     // innerText follows the CSS, so this fails without the newline or without pre-line.
     expect((await alert.innerText()).split('\n')).toEqual([
-      'Your trade offer was not sent because one of the checked items does not belong to the team sending it.',
+      'Your trade offer was not sent because one of the checked items no longer belongs to the team sending it.',
       'Check your players and picks, then send the offer again.',
     ]);
     await expect(alert).not.toContainText('Reload');

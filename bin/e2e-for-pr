@@ -73,15 +73,6 @@ alias_for_module() {
     esac
 }
 
-# --- Keep only the specs that exist in the worktree. Mapping reads the main checkout,
-# which still has a spec that the PR deleted or renamed. ---
-keep_present() {
-    local spec
-    while IFS= read -r spec; do
-        if [[ -f "$WORKTREE_PATH/ibl5/$spec" ]]; then echo "$spec"; fi
-    done
-}
-
 while IFS= read -r file; do
     # --- Broad non-PHP triggers ---
     if [[ "$file" == ibl5/config/* ]] || \
@@ -113,25 +104,28 @@ while IFS= read -r file; do
         if [[ -n "$alias_kebab" ]]; then
             for f in "$IBL5_DIR"/tests/e2e/*/${alias_kebab}.spec.ts \
                      "$IBL5_DIR"/tests/e2e/*/${alias_kebab}-*.spec.ts; do
-                echo "${f#"$IBL5_DIR/"}"
-            done | keep_present >> "$TEST_COLLECTOR"
+                [[ -f "$f" ]] && echo "${f#"$IBL5_DIR/"}" >> "$TEST_COLLECTOR"
+            done
         fi
     fi
 
     # --- Standard mapping via e2e-for-file ---
     if [[ "$file" == *.php ]]; then
-        "$REPO_ROOT/bin/e2e-for-file" "$file" 2>/dev/null | keep_present >> "$TEST_COLLECTOR" || true
+        "$REPO_ROOT/bin/e2e-for-file" "$file" >> "$TEST_COLLECTOR" 2>/dev/null || true
     fi
 
-    # --- Changed E2E test files: include directly (a deleted or renamed-away spec cannot run) ---
-    if [[ "$file" =~ ^ibl5/tests/e2e/.*\.spec\.ts$ ]] && [[ -f "$WORKTREE_PATH/$file" ]]; then
+    # --- Changed E2E test files: include directly ---
+    if [[ "$file" =~ ^ibl5/tests/e2e/.*\.spec\.ts$ ]]; then
         echo "${file#ibl5/}" >> "$TEST_COLLECTOR"
     fi
 
 done <<< "$CHANGED_FILES"
 
-# Deduplicate
-TESTS=$(sort -u "$TEST_COLLECTOR")
+# Drop specs the worktree does not have, then deduplicate. The mappings read the main
+# checkout, which still has a spec that the PR deleted or renamed.
+TESTS=$(while IFS= read -r spec; do
+    if [[ -f "$WORKTREE_PATH/ibl5/$spec" ]]; then echo "$spec"; fi
+done < "$TEST_COLLECTOR" | sort -u)
 
 # No mapped tests → skip E2E entirely
 if [[ -z "$TESTS" ]]; then
@@ -140,12 +134,14 @@ fi
 
 # Add cross-cutting specs when any flow tests are selected
 if grep -q '^tests/e2e/flows/' <<< "$TESTS"; then
-    for cc in \
-        "tests/e2e/flows/cross-module-navigation.spec.ts" \
-        "tests/e2e/flows/parameter-edge-cases.spec.ts"; do
-        [[ -f "$WORKTREE_PATH/ibl5/$cc" ]] && echo "$cc"
-    done >> "$TEST_COLLECTOR"
-    TESTS=$(sort -u "$TEST_COLLECTOR")
+    TESTS=$({
+        echo "$TESTS"
+        for cc in \
+            "tests/e2e/flows/cross-module-navigation.spec.ts" \
+            "tests/e2e/flows/parameter-edge-cases.spec.ts"; do
+            if [[ -f "$WORKTREE_PATH/ibl5/$cc" ]]; then echo "$cc"; fi
+        done
+    } | sort -u)
 fi
 
 # Threshold guard — too many tests means full suite is safer

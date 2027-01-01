@@ -204,10 +204,7 @@ class TradeReviewView
         <div class="trade-roster-preview__title">Roster Preview</div>
         <img src="images/logo/new<?= HtmlSanitizer::e($toTeamId) ?>.png" alt="To Team" class="trade-roster-preview__logo<?= $initialTeamId === $toTeamId ? ' trade-roster-preview__logo--active' : '' ?>" data-team-id="<?= HtmlSanitizer::e($toTeamId) ?>">
     </div>
-<?php
-// @phpstan-ignore ibl.trustedVariable (render() escapes the id and sanitizes the colors)
-echo HtmlSanitizer::trusted(TradePreviewViewDropdownView::render('trade-review-preview-view-' . $offerId, $initialColor1, $initialColor2));
-?>
+<?= HtmlSanitizer::trusted($this->renderPreviewViewDropdown($offerId, $initialColor1, $initialColor2)) ?>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade review roster preview">
             <div class="trade-roster-preview__loading">Loading</div>
@@ -216,5 +213,10 @@ echo HtmlSanitizer::trusted(TradePreviewViewDropdownView::render('trade-review-p
 </div>
         <?php
         return (string) ob_get_clean();
+    }
+
+    private function renderPreviewViewDropdown(int $offerId, string $color1, string $color2): string
+    {
+        return TradePreviewViewDropdownView::render('trade-review-preview-view-' . $offerId, $color1, $color2);
     }
 }

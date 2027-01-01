@@ -339,10 +339,7 @@ $tradeConfig = [
         <div class="trade-roster-preview__title">Roster Preview</div>
         <img src="images/logo/new<?= HtmlSanitizer::e($partnerTeamId) ?>.png" alt="<?= HtmlSanitizer::safeHtmlOutput($partnerTeam) ?>" class="trade-roster-preview__logo" data-team-id="<?= HtmlSanitizer::e($partnerTeamId) ?>">
     </div>
-<?php
-// @phpstan-ignore ibl.trustedVariable (render() escapes the id and sanitizes the colors)
-echo HtmlSanitizer::trusted(TradePreviewViewDropdownView::render('trade-roster-preview-view', $userColor1, $userColor2));
-?>
+<?= HtmlSanitizer::trusted($this->renderPreviewViewDropdown($userColor1, $userColor2)) ?>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade roster preview">
             <div class="trade-roster-preview__empty">Select players to preview roster changes</div>
@@ -351,6 +348,11 @@ echo HtmlSanitizer::trusted(TradePreviewViewDropdownView::render('trade-roster-p
 </div>
         <?php
         return (string) ob_get_clean();
+    }
+
+    private function renderPreviewViewDropdown(string $color1, string $color2): string
+    {
+        return TradePreviewViewDropdownView::render('trade-roster-preview-view', $color1, $color2);
     }
 
     /**

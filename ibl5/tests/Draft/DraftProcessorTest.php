@@ -196,9 +196,12 @@ class DraftProcessorTest extends TestCase
 
     public function testGetSuccessMessageEscapesApostropheOnceAndKeepsAccents(): void
     {
-        $message = $this->processor->getSuccessMessage("D'Angelo Muñoz");
+        $message = "D'Angelo Muñoz";
 
-        $this->assertStringStartsWith('D&apos;Angelo Muñoz<p>', $message);
+        $html = $this->processor->getSuccessMessage($message);
+
+        $this->assertStringStartsWith('D&apos;Angelo Muñoz<p>', $html);
+        $this->assertStringNotContainsString(htmlentities($message), $html, 'Accented letters must not become named entities');
     }
 
     public function testGetDatabaseErrorMessageNamesAdministratorAndEndsWithLink(): void

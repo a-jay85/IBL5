@@ -1,0 +1,4 @@
+```
+ibl5/classes/Trading/CashSettlement.php:42 — the sum drops the last season's salary — a trade with a final-year cash amount posts a total that is short by that year
+severity: important · pre-existing: no · bug class: off-by-one · other instances: none
+```

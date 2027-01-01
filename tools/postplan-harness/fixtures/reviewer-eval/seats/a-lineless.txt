@@ -1,0 +1,5 @@
+**Agent A findings**
+
+1. `ibl5/jslib/ajax-tabs.js`: the listener is added again on every swap, so one click sends two requests.
+
+   severity: important · pre-existing: no · bug class: duplicate-listener · other instances: none

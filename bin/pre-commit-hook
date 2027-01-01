@@ -26,7 +26,7 @@ Checks run on every commit (gated on what is staged):
   - Enforce gofmt on staged Go files.
   - Validate doc frontmatter and references when .md files are staged.
   - Enforce on-touch last_verified bump for changed docs.
-  - Enforce rules byte budget.
+  - Enforce the byte caps on rules and on the reset-ready skill.
   - Scan staged ibl5/migrations/*.sql and *.php for destructive SQL (skips loudly without python3).
   - Check for a required ADR on this branch (scoped to branch commits + index).
 
@@ -109,16 +109,59 @@ if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '\.md$'; then
     fi
 fi
 
-# Cap the always-loaded rules byte budget when a path-unscoped .claude/rules/*.md
-# file is staged. Mirrors the check-docs gate above so a byte-budget overflow is
+# Run the byte-budget gate when a .claude/rules/*.md file, or the capped reset-ready
+# skill, is staged. Mirrors the check-docs gate above so a byte-budget overflow is
 # caught at commit time instead of surfacing only in CI (Static guards job).
-if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/rules/.*\.md$'; then
-    if ! "$REPO_ROOT/bin/check-rules-byte-budget" 2>&1; then
+if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/.*|skills/reset-ready/SKILL)\.md$'; then
+    if ! budget_out=$("$REPO_ROOT/bin/check-rules-byte-budget" 2>&1); then
+        printf '%s\n' "$budget_out"
         echo ""
-        echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
-        echo "companion) before committing."
+        # Match the advice to the kind of FAIL line: each kind needs its own action, and
+        # trimming a rule clears only an over-cap rule. gitad.py matches the start of each
+        # advice line. The rule line is also the default when the gate printed no
+        # recognisable FAIL line.
+        budget_fails=$(grep '^FAIL  ' <<< "$budget_out")
+        advised=0
+        if grep -q '  capped file  ' <<< "$budget_fails"; then
+            echo "Trim the skill file(s) above (cut old or duplicated wording) before committing."
+            advised=1
+        fi
+        if grep -q '  paths: glob matches no tracked file: ' <<< "$budget_fails"; then
+            echo "Fix or remove the dead paths: glob(s) above so each glob matches a tracked"
+            echo "file, before committing."
+            advised=1
+        fi
+        if grep -q ' now names .*, which this change also edits, but no paths: glob matches it' <<< "$budget_fails"; then
+            echo "Add each changed file named above (or its directory) to that rule's paths:, or"
+            echo "end the line with <!-- paths-ok: <reason, 15+ characters> -->, before committing."
+            advised=1
+        fi
+        if grep -q ' is path-scoped but .* no longer names it' <<< "$budget_fails"; then
+            echo "Restore the stub pointer(s) above: name each path-scoped file in the body of"
+            echo "the always-on file listed with it, before committing. If you removed that"
+            echo "always-on file, name its path-scoped files in another one and update their"
+            echo "STUB_REFS rows in bin/check-rules-byte-budget."
+            advised=1
+        fi
+        if grep -q '^FAIL  always-loaded rule NOT in allowlist' <<< "$budget_fails"; then
+            echo "Scope the unlisted rule(s) above with a paths: key, or add each one to ALLOWLIST"
+            echo "in bin/check-rules-byte-budget with a reason, before committing."
+            advised=1
+        fi
+        if grep -q '^FAIL  allowlisted always-loaded rule missing' <<< "$budget_fails"; then
+            echo "Restore the allowlisted rule(s) above as files with no paths: key, or remove each"
+            echo "one from ALLOWLIST in bin/check-rules-byte-budget with a reason, before committing."
+            echo "A removed rule's STUB_REFS rows there must name another always-on file."
+            advised=1
+        fi
+        if [ "$advised" -eq 0 ] \
+            || grep -qE '\(path-(un)?scoped\) tier  |^FAIL  aggregate path-unscoped rules: ' <<< "$budget_fails"; then
+            echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
+            echo "companion) before committing."
+        fi
         exit 1
     fi
+    printf '%s\n' "$budget_out"
 fi
 
 # Run shellcheck on staged shell scripts.

@@ -45,6 +45,13 @@ out=$(DISCORD_DM_SENT_LOG="$TMP/absent.log" "$VOL" 2>&1); rc=$?
 
 DISCORD_DM_SENT_LOG="$LOG" "$VOL" --days 7 >/dev/null 2>&1; [ "$?" = 2 ] && h_pass "space form rejected (exit 2)" || h_fail "space form"
 DISCORD_DM_SENT_LOG="$LOG" "$VOL" --days=x >/dev/null 2>&1; [ "$?" = 2 ] && h_pass "non-numeric rejected" || h_fail "non-numeric"
+for z in 0 00 000 ''; do
+    out=$(DISCORD_DM_SENT_LOG="$LOG" "$VOL" "--days=$z" 2>&1); rc=$?
+    { [ "$rc" = 2 ] && [ "$out" = "dm-volume: --days must be a positive integer (got '$z')" ]; } \
+        && h_pass "--days='$z' rejected as not positive" || h_fail "--days='$z': rc=$rc [$out]"
+done
+out=$(DISCORD_DM_SENT_LOG="$LOG" "$VOL" --days=08 2>&1); rc=$?
+case "$rc:$out" in 0:*": 5"*) h_pass "--days=08 reads as 8" ;; *) h_fail "08: rc=$rc [$out]" ;; esac
 "$VOL" --help | grep -q '^Usage: bin/dm-volume' && h_pass "--help prints Usage" || h_fail "help"
 "$VOL" --help | grep -q '^set ' && h_fail "help overran header" || h_pass "help stops at the header"
 

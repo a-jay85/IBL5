@@ -18,7 +18,11 @@
 #   3. unfixed    nothing in the file reads it as base 10, strips its leading
 #                 zeros, or rejects a leading zero.
 # The check is flow-insensitive. It reads one line at a time, so arithmetic that
-# spans lines is missed. Comment lines and quoted-heredoc bodies are skipped.
+# spans lines is missed. Quote state carries from line to line. Comment lines and
+# quoted-heredoc bodies are skipped. In the body of an unquoted heredoc only a $( )
+# is code. The string of an eval is read in place, as code of the same script. A quoted
+# string that holds a digit check, as in bash -c '...', is read again as a script of
+# its own, with the same rules.
 #
 # Fix: normalize once after the digit check with V=$((10#$V)).
 # Escape marker: end the use line with `# octal-ok: <reason>`. A reason is required.
@@ -93,15 +97,226 @@ function unquote(s) {
     return s
 }
 
-# heredoc_word: the terminator of a quoted heredoc opened on this line, or "".
-function heredoc_word(s,    w) {
-    if (!match(s, /<<-?[ \t]*(\047[A-Za-z_][A-Za-z0-9_]*\047|"[A-Za-z_][A-Za-z0-9_]*"|\\[A-Za-z_][A-Za-z0-9_]*)/)) return ""
-    if (RSTART > 1 && substr(s, RSTART - 1, 1) == "<") return ""
-    w = substr(s, RSTART, RLENGTH)
-    hd_dash = (substr(w, 3, 1) == "-")
-    sub(/^<<-?[ \t]*/, "", w)
-    gsub(/[\047"\\]/, "", w)
-    return w
+# hash_in_test: a # that follows out (masked) belongs to a [[ ]] pattern, as in
+# [[ $1 =~ ^(#|$) ]], so it starts no comment. There a # opens a comment only as the
+# first character of a word, and a blank inside the parens of a regex ends no word.
+function hash_in_test(out, prev, top,    s) {
+    if (prev !~ /[ \t]/ && out ~ /=~[ \t]+[^ \t]*$/) return 1
+    s = out
+    if (!sub(/^(.*[ \t;&|({!])?\[\[[ \t]/, "", s) || s ~ /[ \t]\]\]/) return 0
+    return prev !~ /[ \t]/ || (top == "(" && s ~ /=~[ \t]+[^ \t]/)
+}
+
+# lex_line: mark which characters of line i are text. kind[i] has one character per
+# character of s: q in a quoted string, # in a comment, else a space. It is "" when
+# the whole line is code. mask[i] is s with quoted text replaced by _ and comments by
+# blanks, so that only characters the shell acts on are left. Quoted digits and $
+# stay, because an arm such as *"8" or "$x" can still match a number.
+#
+# stk holds what is open, innermost last, and carries over to the next line:
+#   \047 '...'   A $'...'   " "..."   ( a $( ) or ( )   { ${ }   C case ... esac
+#   B    ${x:-word} inside "...", where a single quote is a plain character
+#   H    the body of an unquoted heredoc, where every quote is a plain character
+function lex_line(i, s,    len, k, c, top, prev, out, cls, shut, q, from, was) {
+    if (stk == "" && s !~ /["#\047\\]/) { mask[i] = s; kind[i] = ""; return }
+    len = length(s); out = ""; cls = ""; prev = " "; from = 1; was = stk
+    for (k = 1; k <= len; k++) {
+        if (k > from) { word_take(i, s, from, k, was); from = k; was = stk }
+        c = substr(s, k, 1)
+        top = substr(stk, length(stk), 1)
+        q = (stk ~ quote_re)
+        cls = cls (top ~ /["\047ABH]/ ? "q" : " ")
+        shut = 0
+        if (top == "\047") { if (c == top) shut = 1 }
+        else if (c == "\\") {
+            k++; cls = cls substr(cls, length(cls), 1)
+            out = out (q ? (k <= len ? "__" : "_") : "__"); prev = "_"
+            continue
+        }
+        else if (top == "A") { if (c == "\047") shut = 1 }
+        else if (c == "$" && substr(s, k + 1, 1) ~ /[({]/) {
+            k++; cls = cls substr(cls, length(cls), 1)
+            out = out (q ? "$_" : substr(s, k - 1, 2)); prev = " "
+            if (substr(s, k, 1) == "(") {
+                # Even in double quotes a $( starts a command.
+                stk = stk "("; cls = substr(cls, 1, length(cls) - 2) "  "
+            }
+            else if (top ~ /["BH]/ && substr(s, k + 1) ~ /^!?([A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?|[0-9]+|[@*#?$!-]):?[-+=?]/) stk = stk "B"
+            else stk = stk "{"
+            continue
+        }
+        else if (top == "H") { }
+        else if (c == "\"") {
+            if (top == c) shut = 1
+            else { stk = stk c; if (!q) { out = out c; prev = c; continue } }
+        }
+        else if (top == "\"") { }
+        else if (top == "B") { if (c == "}") shut = 1 }
+        else if (c == "\047") {
+            stk = stk (prev == "$" ? "A" : c)
+            if (!q) { out = out c; prev = c; continue }
+        }
+        # In ${x%% (*} the ( is a pattern character with nothing to close it.
+        else if (c == "(" && top != "{") stk = stk c
+        else if ((c == ")" && top == "(") || (c == "}" && top == "{")) shut = 1
+        else if (c == "#" && top != "{" && prev ~ /[ \t;&|()]/ && !hash_in_test(out, prev, top)) {
+            cls = substr(cls, 1, length(cls) - 1)
+            for (; k <= len; k++) { cls = cls "#"; out = out " " }
+            break
+        }
+        # The ) of a case arm must not close the $( ) around the case.
+        else if (c == "c" && top == "(" && substr(s, k) ~ /^case[ \t]/ && substr(s, 1, k - 1) ~ case_pos_re) stk = stk "C"
+        else if (c == "e" && top == "C" && prev !~ /[A-Za-z0-9_]/ && substr(s, k) ~ /^esac([^A-Za-z0-9_]|$)/) shut = 1
+        if (shut) stk = substr(stk, 1, length(stk) - 1)
+        if (q && !(shut && stk !~ quote_re) && c !~ /[0-9$]/) c = "_"
+        out = out c; prev = substr(s, k, 1)
+    }
+    if (len >= from) word_take(i, s, from, len + 1, was)
+    # Only an open quote changes how the next line reads.
+    if (stk !~ quote_re) stk = ""
+    while (nword && length(stk) <= w_depth[nword]) word_close()
+    mask[i] = out; kind[i] = cls
+}
+
+# word_take: the characters from..to-1 of s are one step of lex_line, and was is stk
+# before that step. A shell word that holds a quoted string may be a script for
+# bash -c, eval, trap or ssh. Its text is kept as that script would read it: the
+# quotes and the escapes are gone, and so is any $( ) that the outer shell runs.
+# w_depth is how much of stk was open around the word. Words nest through "$( )".
+function word_take(i, s, from, to, was,    t, d, a, b, top, inner) {
+    t = substr(s, from, to - from)
+    if (hdoc[i]) hd_live[i] = hd_live[i] ((was stk) ~ /H.*[(]/ ? t : sprintf("%" (to - from) "s", ""))
+    a = length(was); b = length(stk)
+    while (nword && a < w_depth[nword]) word_close()
+    if (nword && a == w_depth[nword] && t ~ /^[ \t;&|()<>]/) word_close()
+    top = substr(was, a, 1)
+    if (t ~ /^["\047]$/ && b == a + 1) {
+        if (nword && a == w_depth[nword]) {
+            if (substr(stk, b, 1) == "A") sub(/[$]$/, "", w_text[nword])
+            return
+        }
+        if (top !~ /["\047AB{]/) {
+            nword++; w_depth[nword] = a; w_text[nword] = ""
+            w_id[nword] = ++nscript; s_first[nscript] = i; s_len[nscript] = 0; s_keep[nscript] = 0
+            return
+        }
+    }
+    if (!nword) return
+    d = w_depth[nword]
+    if (t ~ /^["\047]$/ && b == a - 1 && b == d) return
+    if (a == d) {
+        if (substr(t, 1, 1) == "\\") t = substr(t, 2)
+    } else {
+        inner = substr(was, d + 2)
+        if (inner ~ /[(C]/) return
+        top = substr(was, d + 1, 1)
+        if ((top == "\"" && t ~ /^\\["$`\\]/) || (top == "A" && t ~ /^\\["\047\\]/)) t = substr(t, 2)
+    }
+    if (t == "$(") t = match(substr(s, from), /^[$][(][(][^()]*[)][)]/) ? substr(s, from, RLENGTH) : "_"
+    w_text[nword] = w_text[nword] t
+}
+
+function word_newline(    k) {
+    for (k = 1; k <= nword; k++) word_flush(k)
+}
+
+function word_flush(k,    id) {
+    id = w_id[k]
+    s_line[id, ++s_len[id]] = w_text[k]
+    if (w_text[k] ~ /\[!?[01]-9\]/) s_keep[id] = 1
+    w_text[k] = ""
+}
+
+function word_close() { word_flush(nword); nword-- }
+
+# save_words, load_words: keep the state of the lexer, so that a line can be read again.
+function save_words(    k) {
+    v_stk = stk; v_nword = nword; v_nscript = nscript
+    for (k = 1; k <= nword; k++) {
+        v_depth[k] = w_depth[k]; v_text[k] = w_text[k]; v_id[k] = w_id[k]; v_len[k] = s_len[w_id[k]]
+    }
+}
+
+function load_words(    k) {
+    stk = v_stk; nword = v_nword; nscript = v_nscript
+    for (k = 1; k <= nword; k++) {
+        w_depth[k] = v_depth[k]; w_text[k] = v_text[k]; w_id[k] = v_id[k]; s_len[w_id[k]] = v_len[k]
+    }
+}
+
+# inline_eval: eval runs its string in the current shell, so eval STRING on line i is
+# rewritten in L[] as STRING, without the quotes and the escapes. Returns 1 when
+# it rewrote one. An eval with more than one word, or whose string does not end, stays.
+function inline_eval(i,    s, base, at, open_at, qc, j, k, len, c, d, out, m, rest) {
+    s = L[i]; base = 0
+    while (match(substr(s, base + 1), /eval[ \t]+["\047]/)) {
+        at = base + RSTART; open_at = at + RLENGTH - 1; base = open_at
+        if (in_text(i, at) || substr(s, 1, at - 1) !~ word_pos_re) continue
+        qc = substr(s, open_at, 1); d = 0; m = 0
+        for (j = i; j <= n && !m; j++) {
+            len = length(L[j]); out = ""
+            for (k = (j == i) ? open_at + 1 : 1; k <= len; k++) {
+                c = substr(L[j], k, 1)
+                if (qc == "\"") {
+                    if (c == "\\") {
+                        k++; c = substr(L[j], k, 1)
+                        out = out (c ~ /["$`\\]/ ? c : "\\" c)
+                        continue
+                    }
+                    # A quote inside $( ) does not end the string.
+                    if (c == "(" && (d || substr(L[j], k - 1, 1) == "$")) d++
+                    else if (c == ")" && d) d--
+                }
+                if (c == qc && !d) { m = 1; break }
+                out = out c
+            }
+            e_line[j] = out
+        }
+        j--
+        if (!m) continue
+        rest = substr(L[j], k + 1)
+        if (rest !~ /^[ \t]*([;&|)}#]|$)/ || e_line[j] ~ /(^|[ \t;])#/) continue
+        # Braces only next to an operator, which would otherwise bind to one command.
+        if (substr(s, 1, at - 1) ~ /[|&!][ \t]*$/ || rest ~ /^[ \t]*[|&]/) {
+            e_line[i] = "{ " e_line[i]
+            e_line[j] = e_line[j] (e_line[j] ~ /(^|;)[ \t]*$/ ? " }" : "; }")
+        } else sub(/;[ \t]*$/, "", e_line[j])
+        e_line[i] = substr(s, 1, at - 1) e_line[i]
+        e_line[j] = e_line[j] rest
+        for (k = i; k <= j; k++) {
+            if (!(k in raw_line)) raw_line[k] = L[k]
+            L[k] = e_line[k]
+        }
+        return 1
+    }
+    return 0
+}
+
+# in_text: the character at offset at of line i sits in a quoted string or a comment,
+# so the shell does not run it. The inside of a $( ) in double quotes is code.
+function in_text(i, at) { return kind[i] != "" && substr(kind[i], at, 1) ~ /[q#]/ }
+
+# in_quotes: the same for a quoted string alone.
+function in_quotes(i, at) { return in_text(i, at) && substr(kind[i], at, 1) == "q" }
+
+# heredoc_word: the terminator of a heredoc opened on line i, or "". Sets
+# hd_quoted when the word is quoted, so that bash expands nothing in the body.
+function heredoc_word(s, i,    base, at, w) {
+    base = 0
+    while (match(substr(s, base + 1), /<<-?[ \t]*(\047[^\047]+\047|"[^"]+"|\\?[A-Za-z_][A-Za-z0-9_.-]*)/)) {
+        at = base + RSTART
+        w = substr(s, at, RLENGTH)
+        base = at + 1
+        if ((at > 1 && substr(s, at - 1, 1) == "<") || in_text(i, at)) continue
+        # Inside (( )) it is a shift.
+        if (substr(mask[i], 1, at - 1) ~ /\(\([^)]*$/) continue
+        hd_dash = (substr(w, 3, 1) == "-")
+        sub(/^<<-?[ \t]*/, "", w)
+        hd_quoted = (w ~ /^[\047"\\]/)
+        gsub(/[\047"\\]/, "", w)
+        return w
+    }
+    return ""
 }
 
 function heredoc_closes(from, w,    j, t) {
@@ -121,6 +336,8 @@ function word_end(s, p,    len, i, c, stack, top) {
         top = substr(stack, length(stack), 1)
         if (top == "\047") { if (c == "\047") stack = substr(stack, 1, length(stack) - 1); continue }
         if (c == "\\") { i++; continue }
+        if (top == "A") { if (c == "\047") stack = substr(stack, 1, length(stack) - 1); continue }
+        if (c == "$" && substr(s, i + 1, 1) == "\047" && top != "\"") { stack = stack "A"; i++; continue }
         if (c == "$" && (substr(s, i + 1, 1) == "(" || substr(s, i + 1, 1) == "{")) {
             stack = stack substr(s, i + 1, 1); i++; continue
         }
@@ -131,7 +348,7 @@ function word_end(s, p,    len, i, c, stack, top) {
         }
         if (top == "\"") continue
         if (c == "\047") { stack = stack c; continue }
-        if (c == "(") { stack = stack c; continue }
+        if (c == "(" && top != "{") { stack = stack c; continue }
         if (c == ")") {
             if (top == "(") { stack = substr(stack, 1, length(stack) - 1); continue }
             if (stack == "") return i
@@ -154,15 +371,28 @@ function brace_end(s, p,    len, i, c, d) {
     return len
 }
 
+# code_match: like match(s, re), but skips a match that starts in quoted text or a
+# comment. The place goes to cm_at and cm_len.
+function code_match(i, s, re,    base, at, len, p) {
+    base = 0
+    while (match(substr(s, base + 1), re)) {
+        at = base + RSTART; len = RLENGTH
+        p = at + (substr(s, at, 1) ~ /[ \t;&|(){}]/)
+        if (!in_text(i, p)) { cm_at = at; cm_len = len; return 1 }
+        base = at + len - 1
+    }
+    return 0
+}
+
 # command_position: the text before an assignment leaves it in command position.
 function command_position(pre,    seg) {
     sub(/[ \t]+$/, "", pre)
     if (pre == "" || pre ~ /(;|\)|\{|&&|\|\|)$/) return 1
-    if (pre ~ /(^|[ \t;])(then|do|else)$/) return 1
+    if (pre ~ /(^|[ \t;])(then|do|else|if|elif|while|until|!)$/) return 1
     seg = pre
     sub(/^.*(;|\)|\{|\(|&&|\|\|)/, "", seg)
     sub(/^[ \t]+/, "", seg)
-    sub(/^(then|do|else)[ \t]+/, "", seg)
+    while (sub(/^(then|do|else|if|elif|while|until|!)[ \t]+/, "", seg)) { }
     return seg ~ /^(local|declare|readonly|export|typeset)([ \t]|$)/
 }
 
@@ -175,7 +405,7 @@ function copy_source(r,    name, tail) {
     if (!match(r, /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+)/)) return ""
     name = substr(r, 1, RLENGTH)
     tail = substr(r, RLENGTH + 1)
-    if (tail == "" || tail ~ /^(:-|-|:=|=|#|%)/) return name
+    if (tail == "" || tail ~ /^(:?[-=?]|#|%)/) return name
     return ""
 }
 
@@ -186,60 +416,85 @@ function reads_base10(r, v,    p, k) {
     if (p && substr(r, p + length(k), 1) !~ /[A-Za-z0-9_]/) return 1
     k = safe_prefix "${" v
     p = index(r, k)
-    return p && substr(r, p + length(k), 1) ~ /[}:-]/
+    return p && substr(r, p + length(k), 1) ~ /[}:?=-]/
 }
 
-function note_assignment(v, r,    x) {
+function note_assignment(v, r, at,    x, lit) {
     if (reads_base10(r, v) || index(r, strip_tok)) fixed[v] = 1
     x = copy_source(r)
+    # Cutting the front off v can bring a zero to the front, so a 0* check above it
+    # no longer covers v. The value still comes from outside.
+    if (x == v && unquote(r) ~ /^\$\{[A-Za-z0-9_]+#/) cut_at[v] = at
     if (x == v) return
     assigned[v] = 1
+    # A plain number with no leading zero cannot undo a 0* check, in either quote form.
+    lit = unquote(r)
+    if (lit ~ /^\047[^\047]*\047$/) lit = substr(lit, 2, length(lit) - 2)
+    if (lit !~ /^(0|[1-9][0-9]*)?$/) values[v]++
     if (x != "") { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
 }
 
-function scan_assignments(s,    p, st, len, last_end, pre, v, e, gap) {
+function scan_assignments(i, s,    p, st, len, last_end, pre, v, e, gap) {
     p = 1; last_end = 0
     while (match(substr(s, p), /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
         st = p + RSTART - 1; len = RLENGTH
         p = st + len
         if (st > 1 && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
+        # ${V=word} only supplies a default, so V still comes from outside.
+        if (st > 2 && substr(s, st - 2, 2) == "${") continue
+        if (in_text(i, st)) continue
         pre = substr(s, 1, st - 1)
         gap = last_end ? substr(s, last_end, st - last_end) : "x"
         if (gap !~ /^[ \t]*$/ && !command_position(pre)) continue
         v = substr(s, st, len - 1)
         sub(/\+$/, "", v)
         e = word_end(s, st + len)
-        note_assignment(v, substr(s, st + len, e - st - len))
+        note_assignment(v, substr(s, st + len, e - st - len), place(i, st))
         last_end = e
     }
 }
 
+# note_builtin: v is set by a builtin. from_outside marks a loop over "$@".
+function note_builtin(v, from_outside) {
+    if (from_outside) seam[v] = 1
+    else assigned[v] = 1
+    values[v]++
+}
+
 # scan_builtins: names set by for, read, getopts and printf -v.
-function scan_builtins(s,    t, k, i, w, v) {
-    if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]+"\$@"/)) {
-        t = substr(s, RSTART, RLENGTH)
+function scan_builtins(ln, s,    t, k, i, w, v) {
+    if (code_match(ln, s, "(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]+\"[$]@\"")) {
+        t = substr(s, cm_at, cm_len)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        seam[t] = 1
-    } else if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)/)) {
-        t = substr(s, RSTART, RLENGTH)
+        note_builtin(t, 1)
+    } else if (code_match(ln, s, "(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)")) {
+        t = substr(s, cm_at, cm_len)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        assigned[t] = 1
+        note_builtin(t, 0)
     }
-    if (match(s, /(^|[ \t;])read[ \t]+/)) {
-        t = substr(s, RSTART + RLENGTH)
+    if (code_match(ln, s, "(^|[ \t;])read[ \t]+")) {
+        t = substr(s, cm_at + cm_len)
         sub(/(;|<|>|&|\||\)).*$/, "", t)
         k = split(t, w, /[ \t]+/)
-        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) assigned[w[i]] = 1
+        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) note_builtin(w[i], 0)
     }
-    if (match(s, /(^|[ \t;])(printf[ \t]+-v|getopts[ \t]+[^ \t]+)[ \t]+"?[A-Za-z_][A-Za-z0-9_]*/)) {
-        v = substr(s, RSTART, RLENGTH)
+    if (code_match(ln, s, "(^|[ \t;])(printf[ \t]+-v|getopts[ \t]+[^ \t]+)[ \t]+\"?[A-Za-z_][A-Za-z0-9_]*")) {
+        v = substr(s, cm_at, cm_len)
         sub(/^.*[ \t"]/, "", v)
-        assigned[v] = 1
+        note_builtin(v, 0)
     }
 }
 
 # command_words: split s into commands; cmd_name[k] and cmd_args[k] per command.
-function command_words(s,    k, i, seg, c, nc) {
+# A separator in quoted text or a comment starts no command.
+function command_words(ln,    s, k, i, seg, c, nc) {
+    s = live(ln)
+    if (kind[ln] != "")
+        for (i = 1; i <= length(s); i++) {
+            c = substr(kind[ln], i, 1)
+            if (c == "#") { s = substr(s, 1, i - 1); break }
+            if (c == "q" && substr(s, i, 1) ~ /[;&|()]/) s = substr(s, 1, i - 1) "_" substr(s, i + 1)
+        }
     k = split(s, seg, /;|&&|\|\||\||\(|\)/)
     nc = 0
     for (i = 1; i <= k; i++) {
@@ -255,39 +510,457 @@ function command_words(s,    k, i, seg, c, nc) {
     return nc
 }
 
-function case_checks(i,    s, v, win, j, t) {
-    s = code[i]
-    while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?-[^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
-        v = substr(s, RSTART, RLENGTH)
-        win = substr(s, RSTART)
-        s = substr(s, RSTART + RLENGTH)
-        sub(/^.*\$\{?/, "", v)
-        match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
-        v = substr(v, 1, RLENGTH)
-        t = win
-        for (j = i + 1; j <= n && t !~ /(^|[ \t;])esac([ \t;)]|$)/; j++) { t = code[j]; win = win "\n" t }
-        sub(/[ \t;]esac([ \t;)].*)?$/, "", win)
-        if (index(win, "[!0-9]")) validated[v] = 1
-        if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+# takes_padded: the case pattern can match a number of two or more digits with a
+# leading zero. One with a literal non-digit cannot. An expansion or an extended glob
+# might, so it counts. A bracket matches one character: a digit, unless it lists only
+# letters and signs or rejects every digit.
+function takes_padded(a,    out, b) {
+    gsub(/["\047]/, "", a)
+    if (a ~ /[$(]/) return a !~ /^\[1-9\]/
+    if (a ~ /^\[1-9\]/) return 0
+    out = ""
+    while (match(a, /\[[!^]?\]?(\[:[a-z]+:\]|[^]])*\]/)) {
+        b = substr(a, RSTART + 1, RLENGTH - 2)
+        if (b ~ /^[!^]/ ? (b ~ /0-9|\[:(digit|alnum|xdigit|graph|print):\]/) : (b ~ non_digit_re)) return 0
+        out = out substr(a, 1, RSTART - 1) "?"
+        a = substr(a, RSTART + RLENGTH)
+    }
+    a = out a
+    return a ~ /^[0-9*?]+$/ && a ~ /^([0?].|\*)/
+}
+
+# rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
+# patterns, so a leading zero takes the same path as a non-number. Arms after
+# the start of a nested case belong to that case, so the scan stops there.
+function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early, takes) {
+    early = 0
+    k = split(body, arms, /;;&?|;&/)
+    for (i = 1; i <= k; i++) {
+        a = arms[i]
+        sub(/^[ \t\n]*\(?/, "", a)
+        if (!match(a, /\)/)) continue
+        m = split(substr(a, 1, RSTART - 1), alts, /\|/)
+        nondigit = 0; zero = 0; takes = 0
+        for (j = 1; j <= m; j++) {
+            gsub(/[ \t\n]/, "", alts[j])
+            if (alts[j] == "*[!0-9]*") nondigit = 1
+            if (alts[j] == "0*") zero = 1
+            if (takes_padded(alts[j])) takes = 1
+        }
+        # An arm above the reject that a padded value can match takes it first.
+        if (nondigit && zero) return !early
+        if (takes) early = 1
+        if (a ~ /(^|[ \t\n;&|(){}])case[ \t]/) return 0
+    }
+    return 0
+}
+
+# rebound: v can hold another value elsewhere in the file, so one 0* check does not
+# cover it. getopts resets OPTARG; shift, set and an inline function move positionals;
+# a name set in two places, such as a local in two functions, holds two values. So does
+# one whose front is cut off after the check, which is at place at.
+function rebound(v, at) {
+    return v == "OPTARG" || (v ~ pos_re && moves_pos) || values[v] > 1 || ((v in cut_at) && cut_at[v] > at)
+}
+
+# place: a number that orders offset col of line i in the file.
+function place(i, col) { return i + col / 1000000 }
+
+# live: line j as the shell runs it. The body of a heredoc is text.
+function live(j) { return hdoc[j] ? (hd_live[j] ~ /[^ ]/ ? hd_live[j] : "") : code[j] }
+function live_mask(j) { return hdoc[j] ? "" : mask[j] }
+
+# checked_name: the X in a tested word that is exactly $X or ${X}, with or without a
+# default or an error message, or "". Either may hold braces of its own.
+function checked_name(w,    name, tail) {
+    w = unquote(w)
+    if (w ~ /^\$([A-Za-z_][A-Za-z0-9_]*|[0-9])$/) return substr(w, 2)
+    if (substr(w, 1, 2) != "${" || brace_end(w, 2) != length(w) || substr(w, length(w), 1) != "}") return ""
+    w = substr(w, 3, length(w) - 3)
+    if (!match(w, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)) return ""
+    name = substr(w, 1, RLENGTH)
+    tail = substr(w, RLENGTH + 1)
+    return (tail == "" || tail ~ /^:?[-=?]/) ? name : ""
+}
+
+# open_paren: s (masked) leaves a ( open, so what follows runs in a subshell. The
+# lone ) of a case arm closes nothing.
+function open_paren(s,    len, i, c, d) {
+    len = length(s); d = 0
+    for (i = 1; i <= len; i++) {
+        c = substr(s, i, 1)
+        if (c == "(") d++
+        else if (c == ")" && d > 0) d--
+    }
+    return d > 0
+}
+
+# piped: s (masked) is what follows a compound command. It sends that command, or the { }
+# block around it, into a pipeline or the background, so an exit there ends only
+# a subshell.
+function piped(s) {
+    while (gsub(/\$\{[^{}]*\}/, "_", s)) { }
+    gsub(/[0-9]*(&>>?|[<>]+&?)[ \t]*[^ \t;|&<>]+/, "", s)
+    while (gsub(/\{[^{}]*\}/, "_", s)) { }
+    return s ~ /(^|\})[ \t]*(\|([^|]|$)|&([^&]|$))/
+}
+
+# guarded: the command after pre (masked) on line i runs only when an earlier one in the
+# same list allows it, as in [ -n "$2" ] && case, or && { case. The list operator
+# may also end a line above, with comments or a lone { in between. A command in a
+# subshell counts too, because its exit does not leave the script. For a subshell that
+# spans lines it returns 2 and sets g_region, because the exit still guards the rest of
+# that subshell.
+function guarded(pre, i,    col) {
+    col = length(pre) + 1
+    if (list_guarded(pre, i)) return 1
+    g_region = region_at(i, col)
+    return g_region ? 2 : 0
+}
+
+function list_guarded(pre, i) {
+    # The } of a ${...} does not close the block.
+    while (gsub(/\$\{[^{}]*\}/, "_", pre)) { }
+    if (open_paren(pre)) return 1
+    sub(/(^|[ \t;])if[ \t]+$/, " ", pre)
+    if (pre !~ /^[ \t{]*$/) return pre ~ /(&&|\|)[ \t]*(\{[^}]*)?$/
+    while (pre ~ /^[ \t{]*$/ && i > 1) {
+        pre = live_mask(--i)
+        sub(/__$/, "", pre)
+    }
+    # After a lone ( the exit still covers the rest of the subshell, so guarded asks region_at.
+    return pre ~ /(&&|\|)[ \t]*(\{[ \t]*)?$/
+}
+
+# scan_regions: record the blocks whose commands run in a subshell: ( ... ), and a
+# { }, loop, if or case that a pipe feeds, or that ends in a pipe or in the background.
+# A closer that does not fit the innermost open block closes nothing, which is also how
+# the lone ) of a case arm is read.
+function scan_regions(    i, s, k, len, c, w, pre, top, opener, rest, last) {
+    top = 0; last = ""; nregion = 0
+    for (i = 1; i <= n; i++) {
+        s = live_mask(i)
+        while (match(s, /\$\{[^{}]*\}/))
+            s = substr(s, 1, RSTART - 1) blank_out(RLENGTH) substr(s, RSTART + RLENGTH)
+        len = length(s)
+        for (k = 1; k <= len; k++) {
+            c = substr(s, k, 1)
+            if (c !~ /[(){}a-z[]/) continue
+            pre = substr(s, 1, k - 1)
+            if (c == "(") {
+                top++; r_word[top] = c; r_line[top] = i; r_col[top] = k; r_sub[top] = 1
+                continue
+            }
+            if (c == ")") {
+                if (top && r_word[top] == "(") { add_region(top, i, k); top-- }
+                continue
+            }
+            w = c
+            if (c ~ /[a-z[]/) {
+                match(substr(s, k), /^([a-z]+|\[+)/)
+                w = substr(s, k, RLENGTH)
+            }
+            if (pre !~ /(^|[ \t;&|(){}])$/) { k += length(w) - 1; continue }
+            if (w == "[[") {
+                # The parens and pipes of a test open nothing.
+                if (match(substr(s, k), /[ \t]\]\]([ \t;&|)]|$)/)) k += RSTART + 1
+                else k = len
+                continue
+            }
+            k += length(w) - 1
+            rest = substr(s, k + 1)
+            if (pre !~ word_pos_re && !(w == "{" && pre ~ /(^|[ \t;])function[ \t]+[^ \t]+[ \t]*$/)) continue
+            if (w in shut_by && rest ~ /^([ \t]|$)/) {
+                top++; r_word[top] = w; r_line[top] = i; r_col[top] = k
+                r_sub[top] = pre ~ /(^|[^|])\|&?[ \t]*$/ || (pre ~ /^[ \t]*$/ && last ~ /(^|[^|])\|&?[ \t]*$/)
+            } else if (top && r_word[top] != "(" && w == shut_by[r_word[top]] && rest ~ /^([ \t;)|&<>]|$)/) {
+                if (sub(/__$/, "", rest) && i < n) rest = rest live_mask(i + 1)
+                if (r_sub[top] || piped(rest)) add_region(top, i, k)
+                top--
+            }
+        }
+        sub(/__$/, "", s)
+        if (s !~ /^[ \t]*$/) last = s
     }
 }
 
-function test_checks(s,    v, op, rhs) {
-    while (match(s, /\[\[[ \t]+(![ \t]+)?"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?-[^}]*)?\}?"?[ \t]+(=~|!=|==)[ \t]+/)) {
-        v = substr(s, RSTART, RLENGTH)
-        s = substr(s, RSTART + RLENGTH)
-        op = v
-        sub(/[ \t]+$/, "", op); sub(/^.*[ \t]/, "", op)
-        sub(/^[^$]*\$\{?/, "", v)
-        match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
-        v = substr(v, 1, RLENGTH)
-        rhs = s
-        sub(/[ \t].*$/, "", rhs)
-        gsub(/["\047]/, "", rhs)
-        if (op == "=~") {
-            if (index(rhs, digits_tok) == 1 || index(rhs, nz_valid) == 1) validated[v] = 1
-            if (index(rhs, nz_tok) == 1) fixed[v] = 1
-        } else if (index(rhs, "*[!0-9]*") == 1) validated[v] = 1
+function blank_out(len,    out) {
+    out = ""
+    while (len-- > 0) out = out "_"
+    return out
+}
+
+function add_region(t, i, k) {
+    nregion++
+    reg_from[nregion] = r_line[t]; reg_from_col[nregion] = r_col[t]
+    reg_to[nregion] = i; reg_to_col[nregion] = k
+}
+
+# region_at: the innermost region around offset col of line i, or 0. An inner region
+# closes first, so it has the lower number.
+function region_at(i, col,    r) {
+    for (r = 1; r <= nregion; r++) {
+        if (i < reg_from[r] || (i == reg_from[r] && col <= reg_from_col[r])) continue
+        if (i > reg_to[r] || (i == reg_to[r] && col >= reg_to_col[r])) continue
+        return r
+    }
+    return 0
+}
+
+# clear_name: a 0* reject on line i covers v, in the whole file or, when how is 2, only
+# from there to the end of the subshell that the reject is in.
+function clear_name(v, i, how) {
+    if (how != 2) fixed[v] = 1
+    else if (!((v, g_region) in reg_fixed)) reg_fixed[v, g_region] = i
+}
+
+function region_cleared(v, i,    r) {
+    for (r = 1; r <= nregion; r++) {
+        if (!((v, r) in reg_fixed) || i < reg_fixed[v, r] || i > reg_to[r]) continue
+        # A name after the closer on the last line is outside.
+        if (i < reg_to[r] || !names_after(v, i, reg_to_col[r])) return 1
+    }
+    return 0
+}
+
+# names_after: v is a whole word after offset col of line i, outside a comment.
+function names_after(v, i, col,    s, k) {
+    s = code[i]
+    for (k = col + 1; k <= length(s); k++)
+        if (in_text(i, k) && !in_quotes(i, k)) { s = substr(s, 1, k - 1); break }
+    s = substr(s, col + 1)
+    if (v ~ pos_re) return s ~ ("[$][{]?" v)
+    return s ~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)")
+}
+
+# always_exits: a top-level command of body is exit, return, continue or die.
+# One inside a block, a subshell or a list may not run, so none of those count.
+function always_exits(body,    cmds, k, j, c, t, after_op) {
+    # A line that ends in a backslash goes on into the next one.
+    gsub(/__\n/, " ", body)
+    k = split(body, cmds, /[;\n]/)
+    after_op = 0
+    for (j = 1; j <= k; j++) {
+        c = cmds[j]
+        sub(/^[ \t]+/, "", c); sub(/[ \t]+$/, "", c)
+        while (sub(/^then([ \t]+|$)/, "", c)) { }
+        if (c == "") continue
+        t = c
+        if (gsub(/[({]/, "", t) != gsub(/[)}]/, "", t)) return 0
+        if (c ~ /^(if|case|for|while|until|select)([ \t]|$)/) return 0
+        if (!after_op && c ~ /^(exit|return|continue|die)([ \t]|$)/) {
+            # In a pipeline or the background the exit ends only a subshell.
+            gsub(/[<>]&|&>|\|\||&&/, "", c)
+            return c !~ /[|&]|__$/
+        }
+        after_op = (c ~ /(&&|\|)$/)
+    }
+    return 0
+}
+
+# block_tail: set btail to what follows the word (fi or esac) that closes the block
+# around offset at of line j, counting the blocks opened inside it. All of it is masked.
+# Returns 0 when nothing closes the block.
+function block_tail(j, s, opens, shuts,    d, at, w, pre, word_re) {
+    word_re = "(^|[^A-Za-z0-9_$.\\/-])(" opens "|" shuts ")([ \t;)|&<>]|$)"
+    for (d = 1; ; s = live_mask(j)) {
+        pre = ""
+        while (match(s, word_re)) {
+            at = RSTART
+            if (substr(s, at) !~ ("^(" opens "|" shuts ")([ \t;)|&<>]|$)")) at++
+            w = (substr(s, at) ~ ("^" shuts "([ \t;)|&<>]|$)")) ? shuts : opens
+            pre = pre substr(s, 1, at - 1)
+            s = substr(s, at + length(w))
+            # As an argument, as in echo fi, the word is plain text.
+            if (pre ~ /(^|[;&|(){}])[ \t]*((then|do|else|elif|if|while|until|time|!)[ \t]+)*$/) {
+                d += (w == opens) ? 1 : -1
+                if (d == 0) {
+                    # A backslash at the end of the line joins the next one.
+                    while (j < n && sub(/__$/, "", s)) s = s live_mask(++j)
+                    btail = s
+                    return 1
+                }
+            }
+            pre = pre w
+        }
+        if (++j > n) return 0
+    }
+}
+
+# test_rejects: the [[ ]] test between pre and rest (both masked) sends a match out of the code
+# that follows: [[ ]] && exit, [[ ]] && { ...; exit; }, or if [[ ]]; then ... exit.
+# It returns 2 when that clears the name only inside the subshell around it.
+function test_rejects(pre, rest, i,    j, stop, tail, is_if, how) {
+    how = guarded(pre, i)
+    if (how == 1) return 0
+    if (pre ~ /(^|[ \t;])if[ \t]+$/) {
+        if (rest !~ /^[ \t]*(;[ \t]*then([ \t]|$)|;?[ \t]*$)/) return 0
+        stop = "(^|[ \t\n;])(fi|else|elif)([ \t\n;)|&<>]|$)"
+        is_if = 1
+        # The pipe that matters follows the closing fi, past any else and nested if.
+        if (!block_tail(i, rest, "if", "fi") || piped(btail)) return 0
+    } else if (pre ~ /(^|[;{]|(^|[ \t;])(then|do|else)[ \t])[ \t]*$/ && rest ~ /^[ \t]*&&[ \t]*[^ \t]/) {
+        if (rest !~ /^[ \t]*&&[ \t]*\{([ \t]|$)/) {
+            if (match(rest, /;/) && piped(substr(rest, RSTART))) return 0
+            sub(/(;|\|\|).*$/, "", rest)
+        } else stop = "(^|[ \t\n;])\\}"
+    } else return 0
+    if (stop != "") {
+        for (j = i + 1; j <= n && rest !~ stop; j++) rest = rest "\n" live_mask(j)
+        if (!match(rest, stop)) return 0
+        tail = substr(rest, RSTART)
+        sub(/^[ \t\n;]*\}/, "", tail)
+        if (!is_if && piped(tail)) return 0
+        rest = substr(rest, 1, RSTART - 1)
+    }
+    sub(/^[ \t]*&&[ \t]*(\{[ \t]*)?/, "", rest)
+    return always_exits(rest) ? (how ? how : 1) : 0
+}
+
+# code_text: offsets from to to of line j, with quoted text and comments as _.
+function code_text(j, from, to,    k, out) {
+    if (kind[j] == "") return substr(code[j], from, to - from + 1)
+    out = ""
+    for (k = from; k <= to; k++) out = out (in_text(j, k) ? "_" : substr(code[j], k, 1))
+    return out
+}
+
+# text_to_esac: the code from offset st of line i up to the first esac the shell runs,
+# without the text of strings and comments.
+function text_to_esac(i, st,    j, s, p, at, raw) {
+    raw = ""
+    for (j = i; j <= n; j++) {
+        s = live(j); p = (j == i) ? st : 1; at = p
+        while (match(substr(s, at), /(^|[^A-Za-z0-9_])esac([^A-Za-z0-9_]|$)/)) {
+            at += RSTART - 1
+            if (substr(s, at, 4) != "esac") at++
+            if (!in_text(j, at)) return raw code_text(j, p, at - 1)
+            at += 4
+        }
+        if (s != "") raw = raw code_text(j, p, length(s))
+        raw = raw "\n"
+    }
+    return raw
+}
+
+function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail, how) {
+    s = live(i); at = 0
+    while (match(substr(s, at + 1), /(^|[ \t;&|(){}])case[ \t]+/)) {
+        st = at + RSTART + (substr(s, at + RSTART, 5) !~ /^case[ \t]/)
+        at += RSTART + RLENGTH - 1
+        if (in_text(i, st)) continue
+        e = word_end(s, at + 1)
+        v = checked_name(substr(s, at + 1, e - at - 1))
+        if (v == "" || !match(substr(s, e), /^[ \t]+in([ \t;]|$)/)) continue
+        at = e + RLENGTH - 1
+        if (substr(mask[i], st, 4) != "case") {
+            # Inside "$( )" the mask hides the esac, and an exit leaves only the
+            # subshell. Such a case can validate the name but never reject.
+            raw = text_to_esac(i, st)
+            if (index(raw, "[!0-9]")) validated[v] = 1
+            if (index(raw, "0[0-9]") || index(raw, "0?*")) fixed[v] = 1
+            continue
+        }
+        # win is the case masked, so an esac or a pattern in a string or a comment is text.
+        win = substr(mask[i], st)
+        head = at - st + 1
+        t = win
+        for (j = i + 1; j <= n && t !~ /(^|[ \t;])esac([ \t;)|&<>]|$)/; j++) {
+            t = live_mask(j); win = win "\n" t
+        }
+        tail = ""
+        if (match(win, /[ \t;\n]esac([ \t;)|&<>].*)?$/)) {
+            tail = substr(win, RSTART + 5)
+            win = substr(win, 1, RSTART - 1)
+            # An inner case may close first, so look for the esac of this one.
+            if (block_tail(i, substr(mask[i], head + st), "case", "esac")) tail = btail
+        }
+        if (index(win, "[!0-9]")) validated[v] = 1
+        if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+        if (rebound(v, place(i, st)) || piped(tail)) continue
+        how = guarded(substr(mask[i], 1, st - 1), i)
+        if (how == 1) continue
+        # A positional means something else in each function, so 0* clears one
+        # only in a file that defines no function.
+        if (how == 2) {
+            if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) clear_name(v, i, how)
+            continue
+        }
+        if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) fixed[v] = 1
+    }
+}
+
+# test_word_end: the offset just past the right-hand word that starts at p in [[ ]].
+# A regex may hold a bare | or ), so only a blank outside quotes and parens ends it.
+function test_word_end(s, p,    e, len) {
+    len = length(s)
+    e = word_end(s, p)
+    while (e <= len && substr(s, e, 1) !~ /[ \t]/) e = word_end(s, e + 1)
+    if (e <= len) return e
+    # A lone ( or quote, as in [(], ran off the line. Stop at the first blank.
+    if (match(substr(s, p), /[ \t]/)) return p + RSTART - 1
+    return len + 1
+}
+
+# note_test: record what one [[ LEFT OP RIGHT ]] comparison says about LEFT.
+# lead is 1 only for the first comparison. A later one cannot clear a name by
+# itself. nd_seen and zero_seen collect the two patterns test_checks looks for.
+function note_test(left, op, rhs, lead,    v) {
+    v = checked_name(left)
+    if (v == "") return
+    if (op == "==" || op == "=") {
+        if (rhs == "*[!0-9]*") nd_seen[v] = 1
+        if (rhs == "0*") zero_seen[v] = 1
+    }
+    gsub(/["\047]/, "", rhs)
+    if (op == "=~") {
+        if (index(rhs, digits_tok) == 1) validated[v] = 1
+        if (lead && index(rhs, nz_valid) == 1) validated[v] = 1
+        if (lead && index(rhs, nz_tok) == 1) fixed[v] = 1
+    } else if (index(rhs, "*[!0-9]*") == 1) validated[v] = 1
+}
+
+# test_checks: walk the words of every [[ ]] on the line, up to its own ]] word.
+# A test joined only by || that compares a name with both *[!0-9]* and 0* sends a
+# leading zero the same way as a non-number, like one case arm with both. It
+# clears the name only when that way leaves the code, as test_rejects decides.
+function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, only_or, v, how) {
+    s = live(i); len = length(s); p = 1
+    while (match(substr(s, p), /\[\[[ \t]/)) {
+        st = p + RSTART + 1
+        open_at = st - 2
+        p = st
+        if (in_text(i, open_at)) continue
+        left = ""; op = ""; lead = 1; only_or = 1
+        split("", nd_seen); split("", zero_seen)
+        while (st <= len) {
+            if (substr(s, st, 1) ~ /[ \t]/) { st++; continue }
+            if (op != "") {
+                e = test_word_end(s, st)
+                note_test(left, op, substr(s, st, e - st), lead)
+                left = ""; op = ""; st = e
+                continue
+            }
+            two = substr(s, st, 2)
+            if (two == "&&") only_or = 0
+            if (two == "&&" || two == "||") { left = ""; lead = 0; st += 2; continue }
+            if (substr(s, st, 1) == "(") { left = ""; lead = 0; only_or = 0; st++; continue }
+            e = word_end(s, st)
+            if (e == st) { st++; continue }
+            w = substr(s, st, e - st)
+            if (w == "]]") {
+                if (!only_or) break
+                how = test_rejects(substr(mask[i], 1, open_at - 1), substr(mask[i], e), i)
+                if (!how) break
+                for (v in nd_seen)
+                    if ((v in zero_seen) && !rebound(v, place(i, open_at)) && !(v ~ pos_re && nfn)) clear_name(v, i, how)
+                break
+            }
+            if (w == "!") only_or = 0
+            if (w == "=~" || w == "==" || w == "!=" || w == "=") op = w
+            else left = w
+            st = e
+        }
     }
 }
 
@@ -329,7 +1002,7 @@ function scan_arith(s,    len, i, c, rest, e, inner, v, tail) {
                 inner = substr(s, i + 2, e - i - 2)
                 if (match(inner, /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+)/)) {
                     v = substr(inner, 1, RLENGTH); tail = substr(inner, RLENGTH + 1)
-                    if (tail == "" || tail ~ /^:?-/) add_operand(v, substr(s, 1, i - 1))
+                    if (tail == "" || tail ~ /^:?[-=?]/) add_operand(v, substr(s, 1, i - 1))
                 }
                 i = e + 1
             } else if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) {
@@ -395,56 +1068,124 @@ function test_operands(s,    p, st, e, body, k, i, w) {
     }
 }
 
+# A quoted script starts with what the code around it knows of a name, until the
+# script sets that name itself. Its positionals are its own.
 function is_seam(v) {
     if (v in seam) return 1
     if (v ~ pos_re || v == "OPTARG") return 1
-    return v ~ env_name_re && !(v in assigned)
+    if (v in assigned) return 0
+    return (v in up_seam) || (v ~ env_name_re && !(v in up_assigned))
 }
 
-function reportable(v) { return (v in validated) && !(v in fixed) && is_seam(v) }
+function is_fixed(v) { return (v in fixed) || ((v in up_fixed) && !(v in assigned) && !(v in cut_at)) }
 
-function hit(i, msg) {
-    printf "%s:%d: %s\n", path, i, msg
-    hits++
+function reportable(v, i) { return (v in validated) && !is_fixed(v) && is_seam(v) && !region_cleared(v, i) }
+
+function load(set, names,    k, i, w) {
+    split("", set)
+    k = split(names, w, " ")
+    for (i = 1; i <= k; i++) set[w[i]] = 1
 }
 
-{ L[NR] = $0 }
+function forget() {
+    split("", validated); split("", fixed); split("", assigned); split("", seam)
+    split("", values); split("", cut_at); split("", reg_fixed)
+    split("", fn_digits); split("", fn_fixes); split("", fn_arg)
+    ncopy = nfn = moves_pos = 0
+}
 
-END {
-    safe_prefix = "10#"
-    strip_tok = "%%[!0]*"
-    nz_tok = "^[1-9]"
-    nz_valid = "^[1-9]"
-    digits_tok = "^[0-9]"
-    env_name_re = "^[A-Z_][A-Z0-9_]*$"
-    pos_re = "^[1-9]$"
-    copy_passes = 3
-    callsite_enabled = 1
-    dbl_cmp_re = "^-(eq|ne|lt|le|gt|ge)$"
-    let_kw = "let"
-    ok_tag = "# octal-ok:"
-    reason_re = "[^ \t]"
-    n = NR
-
-    # Pass 0: blank comment lines and quoted-heredoc bodies.
-    hd = ""
-    for (i = 1; i <= n; i++) {
-        line = L[i]
-        if (hd != "") {
-            t = line
-            if (hd_dash) sub(/^\t+/, "", t)
-            if (t == hd) hd = ""
-            continue
+# hand_down: tell the quoted scripts first..nscript what this scan knows of each name.
+function hand_down(first,    id, v, names, at) {
+    for (id = first; id <= nscript; id++) {
+        if (!s_keep[id]) continue
+        at = s_first[id]
+        split("", names)
+        for (v in seam) names[v] = 1
+        for (v in fixed) names[v] = 1
+        for (v in validated) names[v] = 1
+        for (v in assigned) names[v] = 1
+        for (v in up_seam) names[v] = 1
+        for (v in up_fixed) names[v] = 1
+        for (v in up_assigned) names[v] = 1
+        s_seam[id] = s_fixed[id] = s_assigned[id] = ""
+        for (v in names) {
+            if (v ~ pos_re || v == "OPTARG") continue
+            if (is_seam(v)) s_seam[id] = s_seam[id] " " v
+            else s_assigned[id] = s_assigned[id] " " v
+            if (is_fixed(v) || region_cleared(v, at)) s_fixed[id] = s_fixed[id] " " v
         }
-        if (line ~ /^[ \t]*#/) continue
-        code[i] = line
-        w = heredoc_word(line)
-        if (w != "" && heredoc_closes(i + 1, w)) hd = w
+        s_first[id] += base
     }
+}
+
+# scan: read lines 1 to n of L[] as one script. Line 1 is line base + 1 of the file.
+function scan(    carry, hd, i, j, k, m, p, c, q, t, w, line, f, a, v, indent, end, nc, argc, argv, pos, first) {
+    first = nscript + 1
+    # Pass 0: blank comment lines and quoted-heredoc bodies. hdoc[] marks the body
+    # of an unquoted one: bash expands its $(( )) and runs its $( ), but its other
+    # words are text. hd_live[] is such a line with only the $( ) left.
+    # Every element gets a value: gawk 5.2 can crash when an unset element is passed
+    # to a function that changes its parameter.
+    # A quote still open at the end means a line was misread, so that file is read
+    # again with every line starting outside quotes.
+    # raw_line[] holds the lines of this script that inline_eval changed. The scan
+    # before this one may have left lines of another script in it.
+    split("", raw_line)
+    for (carry = 1; carry >= 0; carry--) {
+        hd = ""; stk = ""; nword = 0; nscript = first - 1
+        for (i in raw_line) L[i] = raw_line[i]
+        split("", raw_line)
+        for (i = 1; i <= n; i++) {
+            line = L[i]
+            code[i] = mask[i] = kind[i] = hd_live[i] = ""
+            hdoc[i] = 0
+            word_newline()
+            if (hd != "") {
+                t = line
+                if (hd_dash) sub(/^\t+/, "", t)
+                if (!hd_quoted) {
+                    code[i] = line; hdoc[i] = 1
+                    # The lexer runs only where a $( ) is open or opens.
+                    if (t != hd && (stk != hd_stk "H" || index(line, "$("))) lex_line(i, line)
+                }
+                if (t == hd) {
+                    hd = ""; stk = hd_stk
+                    while (nword && length(stk) <= w_depth[nword]) word_close()
+                }
+                continue
+            }
+            if (!carry) { stk = ""; nword = 0 }
+            t = (line ~ /^[ \t]*#/)
+            if (t && stk !~ /["\047AB]$/) continue
+            save_words()
+            lex_line(i, line)
+            while (line ~ /eval[ \t]+["\047]/ && inline_eval(i)) {
+                line = L[i]
+                load_words()
+                lex_line(i, line)
+            }
+            if (t) {
+                # The text is dropped, and the code after its closing quote is kept.
+                if (!match(kind[i], /[^q]/)) { mask[i] = kind[i] = ""; continue }
+                line = sprintf("%" (RSTART - 1) "s", "") substr(line, RSTART)
+            }
+            code[i] = line
+            w = heredoc_word(line, i)
+            if (w != "" && heredoc_closes(i + 1, w)) {
+                hd = w; hd_stk = stk
+                if (!hd_quoted) stk = stk "H"
+            }
+        }
+        if (stk == "") break
+    }
+
+    scan_regions()
 
     # Pass 1a: function bodies.
     for (i = 1; i <= n; i++) {
-        line = code[i]
+        line = live(i)
+        if (code_match(i, line, "(^|[ \t;&|(){}])(shift([ \t;&|)]|$)|set[ \t]+([-+][A-Za-z]*[ \t]+)*(\"|[$]|([^;&|]*[ \t])?--([ \t;]|$)))") ||
+            code_match(i, line, "[ \t;&|(){}](function[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*[(][)])")) moves_pos = 1
         if (!match(line, /^[ \t]*(function[ \t]+[A-Za-z_][A-Za-z0-9_:-]*|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/)) continue
         f = substr(line, RSTART, RLENGTH)
         sub(/^[ \t]*(function[ \t]+)?/, "", f)
@@ -454,7 +1195,7 @@ END {
         end = i
         if (line !~ /\}[ \t]*(#.*)?$/) {
             for (end = i + 1; end < n; end++)
-                if (index(code[end], indent "}") == 1) break
+                if (index(live(end), indent "}") == 1) break
             if (end > n) end = n
         }
         nfn++
@@ -465,14 +1206,19 @@ END {
         }
     }
 
-    # Pass 1b: validations, assignments, and validator calls.
+    # Pass 1b: assignments. Pass 1c needs the full count of values per name.
     for (i = 1; i <= n; i++) {
-        if (code[i] == "") continue
+        if (live(i) == "") continue
+        scan_assignments(i, live(i))
+        scan_builtins(i, live(i))
+    }
+
+    # Pass 1c: validations and validator calls.
+    for (i = 1; i <= n; i++) {
+        if (live(i) == "") continue
         case_checks(i)
-        test_checks(code[i])
-        scan_assignments(code[i])
-        scan_builtins(code[i])
-        nc = command_words(code[i])
+        test_checks(i)
+        nc = command_words(i)
         for (k = 1; k <= nc; k++) {
             f = cmd_name[k]
             a = cmd_args[k]
@@ -489,6 +1235,8 @@ END {
         for (c = 1; c <= ncopy; c++)
             if (is_seam(copy_from[c])) seam[copy_to[c]] = 1
 
+    hand_down(first)
+
     # Functions whose arithmetic reads a positional.
     for (m = 1; m <= nfn; m++) {
         for (j = fn_from[m]; j <= fn_to[m]; j++) {
@@ -503,20 +1251,22 @@ END {
     for (i = 1; i <= n; i++) {
         line = code[i]
         if (line == "") continue
-        q = index(line, ok_tag)
-        if (q && substr(line, q + length(ok_tag)) ~ reason_re) continue
+        # A quoted script may end before the comment, so read the line of the file.
+        t = file[base + i]
+        q = index(t, ok_tag)
+        if (q && substr(t, q + length(ok_tag)) ~ reason_re) continue
         split("", ops)
         split("", said)
         paren_spans(line)
         let_words(line)
         test_operands(line)
         for (v in ops)
-            if (reportable(v)) {
+            if (reportable(v, i)) {
                 said[v] = 1
-                hit(i, v " reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8)")
+                hit(i, v, " reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8)")
             }
         if (!callsite_enabled) continue
-        nc = command_words(line)
+        nc = command_words(i)
         for (k = 1; k <= nc; k++) {
             f = cmd_name[k]
             argc = split(cmd_args[k], argv, /[ \t]+/)
@@ -529,13 +1279,62 @@ END {
                 if (!((f, pos "") in fn_arg)) continue
                 if (a !~ /^"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"?$/) continue
                 gsub(/["${}]/, "", a)
-                if (reportable(a) && !(a in said)) {
+                if (reportable(a, i) && !(a in said)) {
                     said[a] = 1
-                    hit(i, a " passed as $" pos " to " f ", which uses $" pos " in arithmetic at line " fn_arg[f, pos ""])
+                    hit(i, a, " passed as $" pos " to " f ", which uses $" pos " in arithmetic at line " fn_arg[f, pos ""])
                 }
             }
         }
     }
+}
+
+# hit: one message per name and line. The code outside a quoted script reads the
+# arithmetic in it too, so both scans can reach the same use.
+function hit(i, v, msg) {
+    i += base
+    if ((i, v) in told) return
+    told[i, v] = 1
+    report[i] = report[i] path ":" i ": " v msg "\n"
+    hits++
+}
+
+{ L[NR] = file[NR] = $0 }
+
+END {
+    safe_prefix = "10#"
+    strip_tok = "%%[!0]*"
+    nz_tok = "^[1-9]"
+    nz_valid = "^[1-9]"
+    digits_tok = "^[0-9]"
+    env_name_re = "^[A-Z_][A-Z0-9_]*$"
+    pos_re = "^[1-9]$"
+    copy_passes = 3
+    callsite_enabled = 1
+    dbl_cmp_re = "^-(eq|ne|lt|le|gt|ge)$"
+    let_kw = "let"
+    ok_tag = "# octal-ok:"
+    reason_re = "[^ \t]"
+    n = NR; base = 0; nscript = 0
+    quote_re = "[\"\047AH]"
+    case_pos_re = "(^|[;&|({)!]|(^|[^A-Za-z0-9_])(then|do|else|if|while|until))[ \t]*$"
+    word_pos_re = "(^|[;&|(){}])[ \\t]*((then|do|else|elif|if|while|until|time|!)[ \\t]+)*$"
+    shut_by["{"] = "}"; shut_by["if"] = "fi"; shut_by["case"] = "esac"
+    shut_by["while"] = shut_by["until"] = shut_by["for"] = shut_by["select"] = "done"
+    non_digit_re = "^-?([a-z]-[a-z]|[A-Z]-[A-Z]|[A-Za-z_.,:=@%+/]|\\[:(alpha|lower|upper|space|blank):\\])+-?$"
+
+
+    # Each quoted script is scanned on its own, as if it were a file. A script in it
+    # joins the end of the list.
+    scan()
+    for (id = 1; id <= nscript; id++) {
+        if (!s_keep[id]) continue
+        n = s_len[id]; base = s_first[id] - 1
+        for (i = 1; i <= n; i++) L[i] = s_line[id, i]
+        forget()
+        load(up_seam, s_seam[id]); load(up_fixed, s_fixed[id]); load(up_assigned, s_assigned[id])
+        scan()
+    }
+    for (i = 1; i <= NR; i++) printf "%s", report[i]
     if (hits) exit 1
 }
 AWK

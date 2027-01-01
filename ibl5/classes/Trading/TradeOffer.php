@@ -10,6 +10,7 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
 use Trading\Contracts\TradeCashRepositoryInterface;
 use Trading\Contracts\BuyoutLedgerRepositoryInterface;
 use Trading\Contracts\TradeCapCalculatorInterface;
+use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Season\Season;
 use Discord\Discord;
@@ -43,6 +44,9 @@ class TradeOffer implements TradeOfferInterface
     /** What the sender sees when a checked row does not name a real player or draft pick. */
     public const MISSING_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items is not a real player or draft pick. Reload the trade form, then try again.';
 
+    /** Shown when the same player or draft pick is checked twice for one team. */
+    public const REPEATED_ASSET_ERROR = 'Your trade offer was not sent because the same player or draft pick is checked more than once. Reload the trade form, then try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -53,6 +57,8 @@ class TradeOffer implements TradeOfferInterface
     protected CashTransactionHandler $cashHandler;
     protected TradeValidator $validator;
     protected ?TradeCapCalculatorInterface $tradeCapCalculator = null;
+    /** Required unless a calculator is injected. */
+    protected ?SalaryCapRepositoryInterface $salaryCapRepository = null;
     /** Null only in test doubles that skip the constructor. */
     protected ?TradeOfferTransaction $offerTransaction = null;
     protected ?Discord $discord;
@@ -67,7 +73,8 @@ class TradeOffer implements TradeOfferInterface
         ?Season $season = null,
         ?TradeValidator $validator = null,
         ?\Psr\Log\LoggerInterface $logger = null,
-        ?TradeCapCalculatorInterface $tradeCapCalculator = null
+        ?TradeCapCalculatorInterface $tradeCapCalculator = null,
+        ?SalaryCapRepositoryInterface $salaryCapRepository = null
     ) {
         $this->db = $db;
         $this->offerTransaction = new TradeOfferTransaction($db);
@@ -80,12 +87,8 @@ class TradeOffer implements TradeOfferInterface
         $this->cashHandler = new CashTransactionHandler($db, $this->commonRepository, $this->cashConsiderationRepository, $this->cashRepository);
         $this->validator = $validator ?? new TradeValidator($db);
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('trade');
-        $this->tradeCapCalculator = $tradeCapCalculator ?? new TradeCapCalculator(
-            $this->commonRepository,
-            $this->cashConsiderationRepository,
-            $this->season,
-            $this->validator
-        );
+        $this->tradeCapCalculator = $tradeCapCalculator;
+        $this->salaryCapRepository = $salaryCapRepository;
 
         // Initialize Discord with error handling (may fail if column doesn't exist)
         try {
@@ -178,6 +181,10 @@ class TradeOffer implements TradeOfferInterface
             return ['success' => false, 'error' => self::MISSING_ASSET_ERROR];
         }
 
+        if ($this->hasRepeatedAsset($tradeData)) {
+            return ['success' => false, 'error' => self::REPEATED_ASSET_ERROR];
+        }
+
         try {
             $result = $this->saveOffer($tradeData);
         } catch (\Exception $e) {
@@ -249,6 +256,32 @@ class TradeOffer implements TradeOfferInterface
     }
 
     /**
+     * Whether one side lists the same player or pick on two checked rows.
+     *
+     * The trade form never posts this. The roster count would count the player twice, and the
+     * offer could never be accepted because the second move finds nothing to move.
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     */
+    private function hasRepeatedAsset(array $tradeData): bool
+    {
+        $seen = [];
+        foreach ($this->checkedRows($tradeData) as $row) {
+            /** @infection-ignore-all Equivalent: `>=` only swaps the two side labels, and the sides stay apart. */
+            $isOfferingSide = $row < $tradeData['switchCounter'];
+            $type = $tradeData['type'][$row] ?? '0';
+            $itemId = (int) ($tradeData['index'][$row] ?? '0');
+            $key = "{$isOfferingSide}:{$type}:{$itemId}";
+            if (isset($seen[$key])) {
+                return true;
+            }
+            $seen[$key] = $row;
+        }
+
+        return false;
+    }
+
+    /**
      * Whether a posted type and id name a row in ibl_plr or ibl_draft_picks.
      *
      * The type must be exactly '0' (pick) or '1' (player). Casting it would let '01' save a
@@ -305,8 +338,7 @@ class TradeOffer implements TradeOfferInterface
         // Fallback-safe: constructor-skipping test doubles never set $tradeCapCalculator,
         // so we guard with isset-safe ?? rather than accessing the typed property directly.
         return ($this->tradeCapCalculator ?? new TradeCapCalculator(
-            $this->commonRepository,
-            $this->cashConsiderationRepository,
+            $this->salaryCapRepository ?? throw new \LogicException('TradeOffer needs a salary cap repository or a cap calculator'),
             $this->season,
             $this->validator
         ))->calculateSalaryCapData($tradeData);

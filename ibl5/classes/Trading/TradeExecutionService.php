@@ -19,7 +19,7 @@ use Season\Season;
  * The orchestrator that sits between the controller and the low-level
  * {@see TradeProcessor}. It owns the accept path's policy: who may execute an
  * offer (authz/IDOR gate) and whether the offer is legal for *every* party's
- * resulting roster (N-party cap + roster validation). The actual writes stay in
+ * resulting roster (cash limits plus N-party cap + roster validation). The actual writes stay in
  * TradeProcessor::processTrade(), which owns the transaction boundary.
  *
  * The `Trade*` prefix (not `Trading*`) is correct per Trading/README.md: this is
@@ -95,7 +95,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
         }
 
-        return $this->validateThenProcess($offerId, $rows);
+        return $this->validateThenProcess($offerId, $rows, $actingTeam);
     }
 
     /**
@@ -108,7 +108,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
         }
 
-        return $this->validateThenProcess($offerId, $rows);
+        return $this->validateThenProcess($offerId, $rows, $rows[0]['approval']);
     }
 
     /**
@@ -128,17 +128,18 @@ class TradeExecutionService implements TradeExecutionServiceInterface
 
     /**
      * The only route to processTrade(): both accept entry points pass through here,
-     * so neither can execute a trade that breaks a cap or roster limit.
+     * so neither can execute a trade that breaks a cash, cap or roster limit.
      *
      * processTrade() owns the begin_transaction/commit/rollback boundary; this
      * service never opens its own transaction (its reads are read-only).
      *
      * @param list<TradeInfoRow> $rows pending rows only, non-empty
+     * @param string $acceptingTeam the team a cash error calls "your team"
      * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
      */
-    private function validateThenProcess(int $offerId, array $rows): array
+    private function validateThenProcess(int $offerId, array $rows, string $acceptingTeam): array
     {
-        $capValidation = $this->validateParties($offerId, $rows);
+        $capValidation = $this->validateParties($offerId, $rows, $acceptingTeam);
         if ($capValidation['valid'] !== true) {
             return ['success' => false, 'errors' => $capValidation['errors']];
         }
@@ -165,14 +166,14 @@ class TradeExecutionService implements TradeExecutionServiceInterface
     }
 
     /**
-     * Refuse an offer that names an unknown team, then build per-party cap +
-     * roster deltas from its trade_info rows and run both N-party validators.
-     * Read-only.
+     * Refuse an offer that names an unknown team, then check its saved cash
+     * amounts, build per-party cap + roster deltas from its trade_info rows and
+     * run both N-party validators. Read-only.
      *
      * @param list<TradeInfoRow> $rows
      * @return array{valid: bool, errors: list<string>}
      */
-    private function validateParties(int $offerId, array $rows): array
+    private function validateParties(int $offerId, array $rows, string $acceptingTeam): array
     {
         $parties = $this->deriveParties($offerId);
 
@@ -254,9 +255,42 @@ class TradeExecutionService implements TradeExecutionServiceInterface
         $capResult = $this->validator->validateSalaryCapsForParties($capDeltas);
         $rosterResult = $this->validator->validateRosterLimitsForParties($rosterDeltas);
 
-        $errors = array_merge($capResult->getErrorMessages(), $rosterResult->getErrorMessages());
+        $errors = array_merge($this->cashAmountErrors($offerId, $rows, $acceptingTeam), $capResult->getErrorMessages(), $rosterResult->getErrorMessages());
 
         return ['valid' => $errors === [], 'errors' => $errors];
+    }
+
+    /**
+     * Check the saved cash of every season against the same limits an offer meets when
+     * it is made, because an offer saved before a limit existed can still be pending.
+     *
+     * @param list<TradeInfoRow> $rows
+     * @return list<string>
+     */
+    private function cashAmountErrors(int $offerId, array $rows, string $acceptingTeam): array
+    {
+        $acceptingTeamCash = [];
+        $otherTeamsCash = [];
+        foreach ($rows as $row) {
+            if ($row['itemtype'] !== TradeItemType::Cash->value) {
+                continue;
+            }
+            $cashRow = $this->cashRepository->getCashTransactionByOffer($offerId, $row['trade_from']);
+            foreach (['salary_yr1', 'salary_yr2', 'salary_yr3', 'salary_yr4', 'salary_yr5', 'salary_yr6'] as $column) {
+                $amount = $cashRow[$column] ?? 0;
+                if ($row['trade_from'] === $acceptingTeam) {
+                    $acceptingTeamCash[] = $amount;
+                } else {
+                    $otherTeamsCash[] = $amount;
+                }
+            }
+        }
+
+        if ($acceptingTeamCash === [] && $otherTeamsCash === []) {
+            return [];
+        }
+
+        return $this->validator->validateMinimumCashAmounts($acceptingTeamCash, $otherTeamsCash)->getErrors();
     }
 
     /**

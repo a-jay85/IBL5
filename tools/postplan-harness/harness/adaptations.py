@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+from . import public_cut
+
 # A reviewer confirms each adapted line in a later phase; 50 is the most one read-only
 # call can judge line by line.
 MAX_ADAPTED_LINES = 50
@@ -273,7 +275,7 @@ class Justification:
 
 
 def _violation(line: str, why: str) -> str:
-    return f"{why}: {line}"[:200]
+    return public_cut.cut(f"{why}: {line}", 200)
 
 
 def parse_justifications(
@@ -407,7 +409,9 @@ def review_adaptations(
             denied_tools=("Bash", "Agent", "Write", "Edit"),
             add_dirs=(str(review_dir),),
         )
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "kind", "") == "llm-refusal":
+            raise  # a refusal is not a DENIED verdict: the ladder must not run after it
         reply = ""
     if not isinstance(reply, str):
         reply = ""
@@ -524,7 +528,9 @@ def accept_adapted_proof(
                        resolved_files=resolved_files, justifications=justifications,
                        merge_base=merge_base, master_sha=master_sha)
     except Exception as exc:
-        return False, f"adaptation check raised {type(exc).__name__}: {exc}"[:300], ()
+        if getattr(exc, "kind", "") == "llm-refusal":
+            raise
+        return False, public_cut.cut(f"adaptation check raised {type(exc).__name__}: {exc}", 300), ()
 
 
 def audit_lines_for_adaptations(adapted) -> tuple[str, ...]:

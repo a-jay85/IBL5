@@ -40,6 +40,16 @@ class DraftProcessor implements DraftProcessorInterface
     }
 
     /**
+     * @see DraftProcessorInterface::createTeamOnTheClockMessage()
+     */
+    public function createTeamOnTheClockMessage(string $baseMessage, string $teamName): string
+    {
+        return $baseMessage . '
+    The **' . $teamName . '** are on the clock!
+' . self::DRAFT_MODULE_URL;
+    }
+
+    /**
      * @see DraftProcessorInterface::getSuccessMessage()
      */
     public function getSuccessMessage(string $message): string

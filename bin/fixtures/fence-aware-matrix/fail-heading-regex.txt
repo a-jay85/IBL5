@@ -1,0 +1,2 @@
+else if (raw ~ /^## Verification Matrix/) sec = "matrix"
+grep -qE '^##[[:space:]]+Verification Matrix' "$f"

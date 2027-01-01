@@ -43,6 +43,9 @@ SLIM_LINE_RE = re.compile(r"^<!-- slim-review: v1 important=(\d+) degraded=([01]
 # review read and that head's pdf_pr_fingerprint (bin/lib/pr-diff-fingerprint.sh).
 STICKY_FP_RE = re.compile(r"^<!-- sticky-fp: v1 tree=([0-9a-f]{40}) fp=([0-9a-f]{40}) -->$")
 STICKY_FP_PREFIX = "<!-- sticky-fp:"
+# The one footer line the local gh shim appends to a comment body (backlog#2699). The jq
+# readers strip the same shape; bin/test-trusted-marker-readers keeps the copies equal.
+ATTRIBUTION_FOOTER_RE = re.compile(r"\s*<!-- claude-attribution --><sub>[^\n]*</sub>\s*\Z")
 
 # The checkout this file belongs to; bin/lib/pr-diff-fingerprint.sh lives under it.
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -113,8 +116,9 @@ def sticky_fp_line(tree: str, fp: str) -> str:
 def trusted_sticky(comments: list[dict]) -> str | None:
     """The body of the newest trusted post-plan sticky, or None.
 
-    A sticky has STICKY_MARKER as its last line. An untrusted sticky is skipped, so a
-    later untrusted one never replaces a trusted one."""
+    A sticky has STICKY_MARKER as its last line, after one trailing attribution footer is
+    dropped. An untrusted sticky is skipped, so a later untrusted one never replaces a
+    trusted one."""
     comments = comments or []
     for c in reversed(comments):
         if not isinstance(c, dict):
@@ -122,6 +126,7 @@ def trusted_sticky(comments: list[dict]) -> str | None:
         if c.get("author_association") not in TRUSTED_ASSOCIATIONS:
             continue
         body = (c.get("body") or "").replace("\r\n", "\n").rstrip()
+        body = ATTRIBUTION_FOOTER_RE.sub("", body, count=1)
         if body.split("\n")[-1].rstrip() == STICKY_MARKER:
             return body
     return None

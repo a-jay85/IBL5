@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from harness import gitutil, review_done
+from harness import gitutil, public_cut, review_done
 
 FAIL_STATE = re.compile(r'"state"\s*:\s*"FAILURE"')
 FAIL_TEXT = re.compile(r"\bfail(ing|ed)?\b", re.I)
@@ -529,7 +529,7 @@ def _watch_thread(bg: BackgroundWatch, timeout: int,
             _write_outcome(bg, "failure", failed,
                            "gh pr checks --watch exit 8", probe=probe)
             return
-        last_rc, last_stderr = str(proc.returncode), (err or "").strip()[:200]
+        last_rc, last_stderr = str(proc.returncode), public_cut.cut((err or "").strip(), 200)
         last_tail = (out or "")[-2000:]
         v = classify_snapshot(snapshot_checks(bg.worktree, bg.pr), out or "")
         last_rows = v.rows
@@ -891,7 +891,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
             return CiOutcome(8, failed, "gh pr checks --watch exit 8")
         # Non-0/non-8: gh exits 1 when any check is in the fail or cancel bucket
         # (and when no checks are registered yet). Classify a --json snapshot.
-        last_rc, last_stderr = str(proc.returncode), (proc.stderr or "").strip()[:200]
+        last_rc, last_stderr = str(proc.returncode), public_cut.cut((proc.stderr or "").strip(), 200)
         v = classify_snapshot(snapshot_checks(worktree, pr), proc.stdout or "")
         last_rows = v.rows
         evidence = (f"gh pr checks --watch exit {proc.returncode}: {v.reason} "

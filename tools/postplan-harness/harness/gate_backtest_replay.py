@@ -27,7 +27,7 @@ from harness.gate_backtest import (GATE_BACKTEST_BEGIN, GATE_BACKTEST_END, HEAD_
                                    changes_from_unified_diff, classify_truth, compute_verdict,
                                    detect_gate_changes, flag_lines, lines_introduced, lines_not_in_base,
                                    parse_head_oid, expand_argv, expand_env, expand_stdin, is_check_script, is_tree_wide,
-                                   render_gate_backtest, resolve_spec)
+                                   lib_dependencies, render_gate_backtest, resolve_spec)
 
 REPO_SLUG = "a-jay85/IBL5"
 PER_REPLAY_TIMEOUT = 60
@@ -40,12 +40,21 @@ FETCH_CAP = 250  # merged PRs fetched; the newest HISTORY_LIMIT settled ones are
 # executing against historical trees.
 _GIT_QUIET = ["-c", "core.hooksPath=/dev/null"]
 
+# Inherited (a git hook in a linked worktree exports them), these override `git -C`.
+# plan_eval imports _base_env; backlog_eval, which imports plan_eval, holds its own copy.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
+
+
+def _base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+
 
 def make_git(repo: str):
     """Return git(argv) -> stdout, run inside `repo`. Raises CalledProcessError on failure."""
     def git(argv: list[str]) -> str:
         proc = subprocess.run(["git", "-C", repo, *argv], capture_output=True, text=True,
-                              check=True)
+                              check=True, env=_base_env())
         return proc.stdout
     return git
 
@@ -255,14 +264,15 @@ def ensure_pr_heads(repo: str, prs, timeout: float = 60.0) -> int:
         if not pr.head_oid:
             continue
         probe = subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{pr.head_oid}^{{commit}}"],
-                               capture_output=True)
+                               capture_output=True, env=_base_env())
         if probe.returncode != 0:
             missing.append(f"refs/pull/{pr.number}/head")
     if not missing:
         return 0
     try:
         subprocess.run(["git", *_GIT_QUIET, "-C", repo, "fetch", "--no-tags", "--quiet", "origin",
-                        *missing], capture_output=True, timeout=timeout, check=False)
+                        *missing], capture_output=True, timeout=timeout, check=False,
+                       env=_base_env())
     except (subprocess.TimeoutExpired, OSError):
         pass
     return len(missing)
@@ -275,11 +285,13 @@ class ScratchTree:
         self.repo = repo
         self.first_sha = first_sha
         self.dir = ""
+        # Files each checkout writes when its tree has no copy of its own.
+        self.fill: dict[str, tuple[bytes, int]] = {}
 
     @staticmethod
     def _git(where: str, argv: list[str]) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *_GIT_QUIET, "-C", where, *argv],
-                              capture_output=True, text=True, check=True)
+                              capture_output=True, text=True, check=True, env=_base_env())
 
     def __enter__(self) -> "ScratchTree":
         self.dir = tempfile.mkdtemp(prefix="gate-backtest-")
@@ -295,6 +307,8 @@ class ScratchTree:
     def checkout(self, sha: str) -> None:
         self._git(self.dir, ["checkout", "--detach", "--force", "-q", sha])
         self._git(self.dir, ["clean", "-fdq"])
+        self.overlay({rel: entry for rel, entry in self.fill.items()
+                      if not os.path.lexists(os.path.join(self.dir, rel))})
 
     def overlay(self, files: dict[str, tuple[bytes, int]]) -> None:
         """Write each candidate gate file into the tree, executable when its git mode is 100755."""
@@ -308,7 +322,8 @@ class ScratchTree:
     def apply_patch(self, patch: bytes) -> bool:
         """Apply a binary diff to the tree. git apply is all-or-nothing, so False leaves it untouched."""
         proc = subprocess.run(["git", *_GIT_QUIET, "-C", self.dir, "apply", "--binary",
-                               "--whitespace=nowarn", "-"], input=patch, capture_output=True)
+                               "--whitespace=nowarn", "-"], input=patch, capture_output=True,
+                              env=_base_env())
         return proc.returncode == 0
 
     def apply_patch_per_file(self, patch: bytes) -> tuple[list[str], list[str]]:
@@ -343,10 +358,11 @@ class ScratchTree:
             return
         for step in (
             lambda: subprocess.run(["git", *_GIT_QUIET, "-C", self.repo, "worktree", "remove",
-                                    "--force", directory], capture_output=True, text=True),
+                                    "--force", directory], capture_output=True, text=True,
+                                   env=_base_env()),
             lambda: shutil.rmtree(directory, ignore_errors=True),
             lambda: subprocess.run(["git", *_GIT_QUIET, "-C", self.repo, "worktree", "prune"],
-                                   capture_output=True, text=True),
+                                   capture_output=True, text=True, env=_base_env()),
         ):
             try:
                 step()
@@ -428,6 +444,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
                  base_overlay: dict[str, tuple[bytes, int] | None] | None = None,
                  fix_patch: bytes | None = None,
                  plan_history: list[HistoricalPR] | None = None,
+                 fill_files: dict[str, tuple[bytes, int]] | None = None,
                  retry_timeouts: bool = True, runner=None, timer=time.monotonic
                  ) -> list[ReplayResult]:
     """Replay every replayable gate against every historical PR's tree, newest first.
@@ -441,6 +458,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
     A flagged tree-wide replay (`is_tree_wide`) whose head lines the base gate does not already
     explain also runs the candidate gate once on `merge_sha^`. That result rides on
     `parent_outcome`/`parent_flag_lines` and never changes `outcome`.
+    `fill_files` are written only into a tree that has no copy of its own.
     With `plan_history`, gates that need a plan replay those PRs after every other gate has
     replayed `history`; gates that need no plan never see `plan_history`.
     """
@@ -491,7 +509,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
 
         Returns (outcome, detail, flag_lines, attempt_secs). attempt_secs is empty
         unless a retry ran, so a replay that never timed out reports as before."""
-        env = dict(os.environ)
+        env = _base_env()
         env.update(expand_env(spec, ctx))
         stdin_path = expand_stdin(spec, ctx)
         argv = [os.path.join(ctx["tree"], gate_path), *expand_argv(spec, ctx)]
@@ -533,6 +551,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
     capped = False
     try:
         with ScratchTree(repo, first.merge_sha) as scratch:
+            scratch.fill = fill_files or {}
             for pr, pr_gates in schedule:
                 checked_out = False
                 for gate in pr_gates:
@@ -721,7 +740,8 @@ def _parse_name_status_z(out: str) -> list[tuple[str, str, str | None]]:
 
 
 def _git_bytes(repo: str, argv: list[str]) -> bytes:
-    return subprocess.run(["git", "-C", repo, *argv], capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", repo, *argv], capture_output=True, check=True,
+                          env=_base_env()).stdout
 
 
 def _file_mode(repo: str, rev: str, path: str) -> int:
@@ -783,14 +803,47 @@ def _detect(repo: str, head: str, changes: list[tuple[str, str]], *,
             return None
 
     check_sources: dict[str, str] = {}
+    lib_sources: dict[str, str] = {}
     if read and any(p.startswith("bin/lib/") for _, p in changes):
         listing = [p for p in make_git(repo)(["ls-tree", "-z", "-r", "--name-only", head, "--", "bin"]).split("\0") if p]
         for p in listing:
-            if is_check_script(p):
+            sources = check_sources if is_check_script(p) else lib_sources if p.startswith("bin/lib/") else None
+            if sources is not None:
                 text = read_candidate(p)
                 if text is not None:
-                    check_sources[p] = text
-    return detect_gate_changes(changes, read_candidate, check_sources)
+                    sources[p] = text
+    return detect_gate_changes(changes, read_candidate, check_sources, lib_sources)
+
+
+def _is_code(path: str, data: bytes) -> bool:
+    return path.endswith((".sh", ".py", ".php", ".awk", ".jq")) or data.startswith(b"#!")
+
+
+def _overlay_loaded_libs(repo: str, rev: str, overlay_files: dict[str, tuple[bytes, int]]
+                         ) -> dict[str, tuple[bytes, int]]:
+    """Add to `overlay_files` each `bin/lib/` code file at `rev` that its files load.
+
+    An older PR's tree can lack a library the gate moved to since, and a gate that cannot
+    load its library errors on every replay. Returns the data files they read. An older
+    tree keeps its own copy of those, because a newer list can flag code that was right
+    when that PR merged.
+    """
+    data_files: dict[str, tuple[bytes, int]] = {}
+    try:
+        listing = make_git(repo)(["ls-tree", "-z", "-r", "--name-only", rev, "--", "bin/lib"]).split("\0")
+    except (subprocess.CalledProcessError, OSError):
+        return data_files  # the replays run without the libraries and count their load errors
+    libs = {}
+    for path in filter(None, listing):
+        try:
+            libs[path] = _git_bytes(repo, ["show", f"{rev}:{path}"])
+        except subprocess.CalledProcessError:
+            pass
+    texts = {p: data.decode("utf-8", "replace") for p, (data, _) in overlay_files.items()}
+    for path in lib_dependencies(texts, {p: d.decode("utf-8", "replace") for p, d in libs.items()}):
+        target = overlay_files if _is_code(path, libs[path]) else data_files
+        target[path] = (libs[path], _file_mode(repo, rev, path))
+    return data_files
 
 
 def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
@@ -851,6 +904,8 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
     plan_sample: tuple[int, int] | None = None
     if any(g.state == "replayable" for g in gates):
         try:
+            fill_files = _overlay_loaded_libs(
+                repo, forced_gate[1] if forced_gate else head, overlay_files)
             if fetch:
                 git(["fetch", "--quiet", "origin", "master"])
             bodies: dict[int, str] = {}
@@ -871,7 +926,8 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
             results = run_backtest(repo, head, gates, history, overlay_files, plans_dir,
                                    per_replay_timeout=per_replay_timeout, total_cap=total_cap,
                                    bodies=bodies, base_overlay=base_overlay,
-                                   fix_patch=fix_patch, plan_history=plan_history)
+                                   fix_patch=fix_patch, plan_history=plan_history,
+                                   fill_files=fill_files)
         except Exception:
             results = None
             truth = {}

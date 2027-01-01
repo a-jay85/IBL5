@@ -174,7 +174,7 @@ func readTriple(t triple, gameType bundle.GameType) (bundle.Bundle, []backup.Sch
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: staff options %q: %w", t.stem, err)
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Depth: depth, StrategyAdj: staff})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Depth: depth, Staff: staff})
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: assemble %q: %w", t.stem, err)
 	}

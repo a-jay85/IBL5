@@ -1,6 +1,6 @@
 ---
 description: A weekly tool-less model run reads an aggregate digest of ibl_events through the SELECT-only credential and DMs recommendations to the owner. Raw URIs, user agents and identities never leave the database.
-last_verified: 2026-12-20
+last_verified: 2026-12-27
 ---
 
 # 0168. Weekly product-analytics review from ibl_events
@@ -107,3 +107,11 @@ The check matched the week of 2026-12-13 to the web server log. In that week 524
 A rule for a first Referer equal to the requested URL was rejected. 119 of the same 1,602 logged-in sessions match it.
 
 `TrafficClassifier` now files the `Lightpanda` robot browser as `crawler`. Rows already stored keep their class. The one-event rule was already catching most of them in the digest.
+
+## Addendum 2026-12-27: fast sessions
+
+The digest for the week of 2026-12-20 reported anonymous-human traffic up 125%, from 937 to 2,108. Link walkers caused it. In that week 28 anonymous sessions opened 20 or more pages at one page per second or faster, 1,363 events in all. A typical one opened 26 different pages in 4 seconds. Each hit carried an internal Referer and no session reached 1,000 hits, so the earlier rules passed them.
+
+`bin/events-review` now sets aside an anonymous session as likely bot when it has 20 or more events in the window and averages at least one per second from first to last. With the rule, the same week reads 745 against 937, down 20%.
+
+The rule was checked against logged-in sessions from 2026-09-28 to 2026-12-27. None of the 1,373 matched, and the fastest one with 20 or more events averaged 0.53 events per second. A real visitor who opens many tabs at once and then leaves could still match.

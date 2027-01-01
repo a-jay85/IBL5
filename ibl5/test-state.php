@@ -122,6 +122,9 @@ $knownActions = [
     'contract-state',
     'count-demands',
     'count-fa-stories',
+    'college-namesake-plant',
+    'college-namesake-read',
+    'college-namesake-restore',
     'count-shadow-rows',
     'delete-awards-after',
     'delete-google-sheet-connection',
@@ -135,6 +138,7 @@ $knownActions = [
     'get-allstar-name',
     'get-awards',
     'get-google-sheet-connection',
+    'get-pick-rollover',
     'get-plr-snapshots',
     'get-retirees',
     'get-votes',
@@ -173,6 +177,7 @@ $knownActions = [
     'set-eoy-votes',
     'set-leaders-htm',
     'set-offseason-step-log',
+    'set-pick-rollover-fixture',
     'set-player-name',
     'set-stat-leader-files',
     'set-title-fixture',
@@ -639,7 +644,8 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
 // Offseason export fixtures. Playwright calls them through
 // tests/e2e/helpers/offseason-export.ts. They run here because jsbExport.php
 // writes its output as this web user too.
-//   DELETE ?action=offseason-export-plant     plant a save, a finished draft and one undrafted player
+//   DELETE ?action=offseason-export-plant     plant a save, a finished draft, one undrafted player and
+//                                             three prospects who share a name (two drafted, one not)
 //   DELETE ?action=offseason-export-restore   put everything back; safe to call at any time
 // The fixture uses season 2041, which has no backups folder, so jsbExport.php
 // falls back to the loose files in ibl5/. Real files with those names wait in
@@ -651,6 +657,9 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
     $draftedName = 'E2E Drafted Pick';
     $undraftedName = 'E2E Undrafted Camper';
     $veteranPid = 89777;
+    $namesakeName = 'E2E Namesake Rookie';
+    // pid => [draft pick, oo rating]. The third namesake, undrafted, has oo 9.
+    $namesakes = [89778 => [2, 3], 89779 => [3, 7]];
     $savedDir = __DIR__ . '/IBL5.e2e-offseason-saved';
     $stateFile = $savedDir . '/state.json';
     $files = ['IBL5.plr', 'IBL5.trn', 'IBL5.lge', 'IBL5_export.plr', 'IBL5_export.trn', 'IBL5_export.lge'];
@@ -731,21 +740,42 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
             $run('INSERT INTO ibl_plr_snapshots (pid, name, season_year, snapshot_phase, source_archive, teamid) VALUES (?, ?, ?, ?, ?, 0)', 'isiss', $veteranPid, 'E2E Veteran', $year, $phase, $marker);
             // One pick in 2041, already made, so the newest draft has no open pick.
             $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, 1)', 'iss', $year, $marker, $draftedName);
-            foreach ([$draftedName => 1, $undraftedName => 0] as $name => $drafted) {
+            // [name, drafted, oo]
+            $prospects = [[$draftedName, 1, 5], [$undraftedName, 0, 5], [$namesakeName, 0, 9]];
+            foreach ($namesakes as $pid => [$pick, $oo]) {
+                $prospects[] = [$namesakeName, 1, $oo];
+                $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, ?)', 'issi', $year, $marker, $namesakeName, $pick);
+                // The row the site's draft leaves behind: his own class row's ratings.
+                $run(
+                    'INSERT INTO ibl_plr (pid, name, uuid, teamid, pos, age, exp, retired, draftyear, draftround, draftpickno, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles)'
+                    . " VALUES (?, ?, UUID(), 1, 'SF', 21, 0, 0, ?, 1, ?, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3)",
+                    'isiii',
+                    $pid,
+                    $namesakeName,
+                    $year,
+                    $pick,
+                    $oo,
+                );
+            }
+            foreach ($prospects as [$name, $drafted, $oo]) {
                 $run(
                     'INSERT INTO ibl_draft_class (name, pos, age, fga, fgp, fta, ftp, r_3ga, r_3gp, orb, drb, ast, stl, tvr, blk, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, height_in, weight_lb, drafted)'
-                    . " VALUES (?, 'SF', 21, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, 5, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, 79, 215, ?)",
-                    'si',
+                    . " VALUES (?, 'SF', 21, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, 79, 215, ?)",
+                    'sii',
                     $name,
+                    $oo,
                     $drafted,
                 );
             }
             $run("UPDATE ibl_settings SET setting_value = ? WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'", 's', (string) $year);
-            $response = ['undrafted_name' => $undraftedName, 'veteran_pid' => $veteranPid];
+            $response = ['undrafted_name' => $undraftedName, 'veteran_pid' => $veteranPid, 'namesake_name' => $namesakeName];
         } else {
             $run('DELETE FROM ibl_plr_snapshots WHERE season_year = ? AND source_archive = ?', 'is', $year, $marker);
             $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
-            $run('DELETE FROM ibl_draft_class WHERE name IN (?, ?)', 'ss', $draftedName, $undraftedName);
+            $run('DELETE FROM ibl_draft_class WHERE name IN (?, ?, ?)', 'sss', $draftedName, $undraftedName, $namesakeName);
+            foreach (array_keys($namesakes) as $pid) {
+                $run('DELETE FROM ibl_plr WHERE pid = ? AND name = ?', 'is', $pid, $namesakeName);
+            }
 
             $restored = [];
             if (is_file($stateFile)) {
@@ -772,6 +802,76 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
                 throw new RuntimeException('could not remove ' . $savedDir);
             }
             $response = ['restored_files' => $restored];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// Same-name prospects for flows/updater-college-namesakes.spec.ts.
+//   DELETE ?action=college-namesake-plant    two drafted players with one name and blank colleges
+//   GET    ?action=college-namesake-read     pid => ibl_plr.college
+//   DELETE ?action=college-namesake-restore  remove them; safe to call at any time
+// The draft year is later than any seeded one, because FillCollegeStep reads
+// draft-class rows for the newest draft only.
+if (($method === 'DELETE' && ($action === 'college-namesake-plant' || $action === 'college-namesake-restore'))
+    || ($method === 'GET' && $action === 'college-namesake-read')
+) {
+    $year = 2091;
+    $marker = 'ibl5-e2e-college';
+    $name = 'E2E College Namesake';
+    // pid => [draft pick, oo rating, college on his draft-class row]
+    $players = [89780 => [1, 3, 'E2E Duke'], 89781 => [2, 7, 'E2E Kansas']];
+    $run = static function (string $sql, string $types, int|string ...$params) use ($db): void {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $stmt->close();
+    };
+
+    try {
+        if ($action === 'college-namesake-plant') {
+            foreach ($players as $pid => [$pick, $oo, $college]) {
+                $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, ?)', 'issi', $year, $marker, $name, $pick);
+                $run(
+                    'INSERT INTO ibl_draft_class (name, pos, age, team, fga, fgp, fta, ftp, r_3ga, r_3gp, orb, drb, ast, stl, tvr, blk, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, college, drafted)'
+                    . " VALUES (?, 'SF', 21, ?, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, ?, 1)",
+                    'ssis',
+                    $name,
+                    $marker,
+                    $oo,
+                    $college,
+                );
+                // The row the .plr import leaves behind: the class ratings and no college.
+                $run(
+                    'INSERT INTO ibl_plr (pid, name, uuid, teamid, pos, age, college, draftyear, draftround, draftpickno, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles)'
+                    . " VALUES (?, ?, UUID(), 0, 'SF', 21, '', ?, 1, ?, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3)",
+                    'isiii',
+                    $pid,
+                    $name,
+                    $year,
+                    $pick,
+                    $oo,
+                );
+            }
+            $response = ['pids' => array_keys($players)];
+        } elseif ($action === 'college-namesake-read') {
+            $stmt = $db->prepare("SELECT pid, COALESCE(college, '') AS college FROM ibl_plr WHERE name = ? ORDER BY pid");
+            $stmt->bind_param('s', $name);
+            $stmt->execute();
+            $response = ['colleges' => array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'college', 'pid')];
+            $stmt->close();
+        } else {
+            foreach (array_keys($players) as $pid) {
+                $run('DELETE FROM ibl_plr WHERE pid = ? AND name = ?', 'is', $pid, $name);
+            }
+            $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_draft_class WHERE name = ? AND team = ?', 'ss', $name, $marker);
+            $response = ['removed' => true];
         }
     } catch (Throwable $e) {
         http_response_code(500);
@@ -1498,6 +1598,98 @@ if ($method === 'DELETE' && $action === 'set-offseason-step-log') {
     exit;
 }
 
+// Draft pick rollover fixture for flows/pick-rollover-press.spec.ts.
+//   DELETE ?action=set-pick-rollover-fixture&present=1  plant a finished draft and five picks
+//   DELETE ?action=set-pick-rollover-fixture&present=0  remove them and every row the press wrote
+//   GET    ?action=get-pick-rollover                    read the pick, history and step log rows
+// The years are fixed here, so a request can never point the deletes at real picks.
+// present=1 clears first, so a run that crashed before its cleanup does no harm.
+if (($method === 'DELETE' && $action === 'set-pick-rollover-fixture') || ($method === 'GET' && $action === 'get-pick-rollover')) {
+    $year = 2044;
+    $otherYear = 2045;
+    $futureYear = 2050;
+    $stepKey = 'draft_pick_rollover';
+    $marker = '__e2e_rollover';
+    $present = (int)($_GET['present'] ?? -1);
+    if ($action === 'set-pick-rollover-fixture' && $present !== 0 && $present !== 1) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-pick-rollover-fixture requires present=0 or present=1']);
+        $db->close();
+        exit;
+    }
+    $run = static function (string $sql, string $types, int|string ...$params) use ($db): void {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $stmt->close();
+    };
+    $read = static function (string $sql, string $types, int|string ...$params) use ($db): array {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        return $rows;
+    };
+
+    try {
+        if ($action === 'get-pick-rollover') {
+            $columns = 'pickid, ownerofpick, owner_teamid, teampick, teampick_teamid, year, round, notes';
+            $response = [
+                'live' => $read("SELECT {$columns} FROM ibl_draft_picks WHERE year IN (?, ?, ?) ORDER BY pickid", 'iii', $year, $otherYear, $futureYear),
+                'history' => $read("SELECT {$columns} FROM ibl_draft_picks_history WHERE year IN (?, ?, ?) ORDER BY pickid", 'iii', $year, $otherYear, $futureYear),
+                'step_log' => $read('SELECT season_year, summary FROM ibl_offseason_step_log WHERE step_key = ? AND season_year = ? ORDER BY id', 'si', $stepKey, $year),
+                'real_team_ids' => array_column(
+                    $read('SELECT teamid FROM ibl_team_info WHERE teamid BETWEEN 1 AND ? ORDER BY teamid', 'i', \League\League::MAX_REAL_TEAMID),
+                    'teamid',
+                ),
+            ];
+        } else {
+            $db->begin_transaction();
+            foreach (['ibl_draft_picks', 'ibl_draft_picks_history'] as $table) {
+                $run("DELETE FROM {$table} WHERE year IN (?, ?, ?)", 'iii', $year, $otherYear, $futureYear);
+            }
+            $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_offseason_step_log WHERE step_key = ? AND season_year = ?', 'si', $stepKey, $year);
+
+            if ($present === 1) {
+                // One slot, already used, so the draft counts as finished.
+                $run("INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, 'E2E Rollover Pick', 1, 1)", 'is', $year, $marker);
+                // [owner teamid, original teamid, year, round]
+                $picks = [
+                    [2, 1, $year, 1],       // traded: team 2 owns team 1's pick
+                    [2, 2, $year, 1],
+                    [1, 1, $year, 2],
+                    [1, 1, $otherYear, 1],  // another year, must stay live
+                    [2, 1, $futureYear, 1], // already traded, must not be added again
+                ];
+                foreach ($picks as [$owner, $original, $pickYear, $round]) {
+                    $run(
+                        'INSERT INTO ibl_draft_picks (ownerofpick, owner_teamid, teampick, teampick_teamid, year, round, notes)
+                         SELECT o.team_name, o.teamid, t.team_name, t.teamid, ?, ?, ?
+                         FROM ibl_team_info o JOIN ibl_team_info t ON t.teamid = ? WHERE o.teamid = ?',
+                        'iisii',
+                        $pickYear,
+                        $round,
+                        $marker,
+                        $original,
+                        $owner,
+                    );
+                }
+            }
+            $db->commit();
+            $response = ['pick_rollover_fixture' => $present === 1 ? 'inserted' : 'removed'];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
+    $db->close();
+    exit;
+}
+
 // DELETE ?action=set-eoy-votes&count=N — set N teams as having voted for E2E
 // testing of the updater awards step. Teams 1..count get a non-default vote,
 // teams (count+1)..28 get reset to 'No Vote'.
@@ -1868,23 +2060,30 @@ if ($method === 'DELETE' && $action === 'waived-contract-player') {
 // player after a waive/drop submission test. WaiversRepository::dropPlayerToWaivers
 // sets ordinal='1000' + droptime=time() on ibl_plr; this restores the seed ordinal
 // (20) and droptime (0) and deletes the "make waiver cuts" news story so news is
-// idempotent. Refuses any pid other than 200000031 (allowlist, mirroring
-// reset-extension's pid=30 guard). See tests/e2e/fixtures/ci-seed.sql.
+// idempotent. pid=11 is the seeded free agent the add tests sign; signing writes a
+// contract and a team, so his reset clears those too. Refuses any other pid
+// (allowlist, mirroring reset-extension's pid=30 guard). See
+// tests/e2e/fixtures/ci-seed.sql.
 if ($method === 'DELETE' && $action === 'reset-waiver-player') {
     $pid = (int)($_GET['pid'] ?? 0);
-    if ($pid !== 200000031) {
+    $resetSql = match ($pid) {
+        11 => "UPDATE ibl_plr SET ordinal = 0, droptime = 0, teamid = 0, bird = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0, dc_teamid = NULL WHERE pid = ?",
+        200000031 => "UPDATE ibl_plr SET ordinal = 20, droptime = 0, teamid = 1 WHERE pid = ?",
+        default => null,
+    };
+    if ($resetSql === null) {
         http_response_code(400);
-        echo json_encode(['error' => 'reset-waiver-player only supports pid=200000031 (Waive Target seed)']);
+        echo json_encode(['error' => 'reset-waiver-player only supports pid=200000031 (Waive Target seed) and pid=11 (FA Center seed)']);
         $db->close();
         exit;
     }
-    $stmt = $db->prepare("UPDATE ibl_plr SET ordinal = 20, droptime = 0, teamid = 1 WHERE pid = ?");
+    $stmt = $db->prepare($resetSql);
     $stmt->bind_param('i', $pid);
     $stmt->execute();
     $reset = $stmt->affected_rows > 0 ? 1 : 0;
     $stmt->close();
-    // Delete the waiver-cuts news story (title = "{teamName} make waiver cuts").
-    $db->query("DELETE FROM nuke_stories WHERE title = 'Metros make waiver cuts'");
+    // Delete the news stories a waive and an add write.
+    $db->query("DELETE FROM nuke_stories WHERE title IN ('Metros make waiver cuts', 'Metros make waiver additions')");
     echo json_encode(['reset' => $reset, 'stories_deleted' => $db->affected_rows]);
     $db->close();
     exit;

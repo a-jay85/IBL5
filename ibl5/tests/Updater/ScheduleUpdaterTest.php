@@ -472,6 +472,44 @@ class ScheduleUpdaterTest extends TestCase
         $this->assertSame(2, $params[5]);
     }
 
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function monthFilteredPhaseProvider(): array
+    {
+        return ['HEAT' => ['HEAT'], 'Preseason' => ['Preseason']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('monthFilteredPhaseProvider')]
+    public function testOlympicsImportKeepsAugustGamesInHeatAndPreseason(string $phase): void
+    {
+        $this->mockDb->setMockData([
+            ['team_name' => 'Eagles', 'teamid' => 1, 'is_real_team' => 1],
+            ['team_name' => 'Maple', 'teamid' => 2, 'is_real_team' => 1],
+            ['team_name' => 'Filler29', 'teamid' => 29, 'is_real_team' => 0],
+        ]);
+        $resolver = self::createStub(JsbSourceResolverInterface::class);
+        $resolver->method('getContents')->willReturn($this->buildSchBytes([
+            ['date_slot' => 5, 'game_index' => 0, 'visitor' => 29, 'home' => 1, 'visitor_score' => 0, 'home_score' => 0],
+            ['date_slot' => 5, 'game_index' => 1, 'visitor' => 1, 'home' => 2, 'visitor_score' => 0, 'home_score' => 0],
+        ]));
+        $updater = $this->createUpdater(
+            phase: $phase,
+            olympics: true,
+            sourceResolver: $resolver,
+            basePath: $this->makeRootWithoutScheduleHtm('sch_update_pin_'),
+        );
+
+        $this->runUpdateCapturingOutput($updater);
+
+        $inserts = $this->scheduleInserts();
+        $this->assertCount(1, $inserts);
+        $this->assertStringContainsString("'2025-8-6'", implode("\n", $inserts));
+        $params = $this->mockDb->getLastBoundParams();
+        $this->assertSame(1, $params[3]);
+        $this->assertSame(2, $params[5]);
+    }
+
     public function testGamesInOneDateSlotShareTheDateAndANewSlotRecomputesIt(): void
     {
         $updater = $this->createUpdaterForFullRun(

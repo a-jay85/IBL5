@@ -270,6 +270,141 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertFalse($this->repo->hasDraftedClassPlayer());
     }
 
+    public function testNamesakeRookiesEachGetTheirOwnClassRow(): void
+    {
+        $name = 'Integration Namesake Twin';
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0, 'pos' => 'SG'] + self::profile(3));
+        $this->insertTestPlayer(self::VETERAN_PID, $name, ['exp' => 0, 'pos' => 'SG'] + self::profile(7));
+        $this->insertDraftClassRow($name, 'SG', ['fgp' => 41] + self::profile(3));
+        $this->insertDraftClassRow($name, 'SG', ['fgp' => 62] + self::profile(7));
+
+        $rookies = $this->rookiesNamed($name);
+
+        self::assertCount(2, $rookies);
+        self::assertSame(
+            [self::ROOKIE_PID => 41, self::VETERAN_PID => 62],
+            array_column($rookies, 'fgp', 'pid'),
+        );
+    }
+
+    public function testNamesakeClassRowsWithNoProfileMatchGiveOneUnmatchedCandidate(): void
+    {
+        $name = 'Integration Namesake Nomatch';
+        $classColumns = [
+            'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
+            'orb' => 20, 'drb' => 31, 'ast' => 41, 'stl' => 25, 'tvr' => 32, 'blk' => 10,
+            'height_in' => 77, 'weight_lb' => 200, 'peak_age' => 28, 'clutch' => 2,
+            'consistency' => 3, 'games' => 60, 'avg_min' => 24, 'pf' => 5,
+        ];
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0, 'pos' => 'SG'] + self::profile(1));
+        $this->insertDraftClassRow($name, 'SG', $classColumns + self::profile(3));
+        $this->insertDraftClassRow($name, 'SG', $classColumns + self::profile(7));
+
+        $rookies = $this->rookiesNamed($name);
+
+        self::assertCount(1, $rookies);
+        self::assertSame(self::ROOKIE_PID, $rookies[0]['pid']);
+        self::assertNull($rookies[0]['dc_name']);
+        foreach (array_keys($classColumns) as $column) {
+            self::assertNull($rookies[0][$column], $column);
+        }
+    }
+
+    public function testNamesakeClassRowsWithTheSameProfileGiveOneUnmatchedCandidate(): void
+    {
+        $name = 'Integration Namesake Same';
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0, 'pos' => 'SG'] + self::profile(3));
+        $this->insertDraftClassRow($name, 'SG', ['fgp' => 41] + self::profile(3));
+        $this->insertDraftClassRow($name, 'SG', ['fgp' => 62] + self::profile(3));
+
+        $rookies = $this->rookiesNamed($name);
+
+        self::assertCount(1, $rookies);
+        self::assertNull($rookies[0]['dc_name']);
+    }
+
+    public function testSingleClassRowStillMatchesWhenRatingsDiffer(): void
+    {
+        $name = 'Integration Lone Edited';
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0, 'pos' => 'SG'] + self::profile(1));
+        $this->insertDraftClassRow($name, 'SG', self::profile(3));
+
+        $rookies = $this->rookiesNamed($name);
+
+        self::assertCount(1, $rookies);
+        self::assertSame($name, $rookies[0]['dc_name']);
+    }
+
+    public function testUndraftedNamesakeOfDraftedPlayerIsExported(): void
+    {
+        $this->insertDraftedNamesakeSetup('Integration Namesake Undrafted');
+
+        $candidates = $this->repo->getUndraftedCandidates(90010);
+
+        self::assertCount(1, $candidates);
+        self::assertSame(90010, $candidates[0]['pid']);
+        self::assertSame(7, $candidates[0]['oo']);
+    }
+
+    public function testUndraftedNamesakeOfOlderDraftedPlayerIsExported(): void
+    {
+        $this->clearDraftTables();
+        $name = 'Integration Namesake Elder';
+        $this->insertDraftBoardRow(2030, 1, 'Integration Other Pick');
+        $this->insertDraftClassRow($name, 'SG');
+        $this->insertTestPlayer(self::VETERAN_PID, $name, ['exp' => 1, 'draftround' => 1, 'draftyear' => 2020]);
+
+        self::assertCount(1, $this->repo->getUndraftedCandidates(90010));
+    }
+
+    public function testExportedUndraftedNamesakeIsNotExportedAgain(): void
+    {
+        $name = 'Integration Namesake Exported';
+        $this->insertDraftedNamesakeSetup($name);
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 1, 'draftround' => 0, 'draftyear' => 2030]);
+
+        self::assertSame([], $this->repo->getUndraftedCandidates(90010));
+    }
+
+    public function testDraftedRowWithNoDraftedClassNamesakeStillBlocks(): void
+    {
+        $this->clearDraftTables();
+        $name = 'Integration Hand Drafted';
+        $this->insertDraftBoardRow(2030, 1, 'Integration Other Pick');
+        $this->insertDraftClassRow($name, 'SG');
+        $this->insertTestPlayer(self::VETERAN_PID, $name, ['exp' => 1, 'draftround' => 1, 'draftyear' => 2030]);
+
+        self::assertSame([], $this->repo->getUndraftedCandidates(90010));
+    }
+
+    /** @return array<string, int> the columns a drafted player copies from his class row, except pos */
+    private static function profile(int $oo): array
+    {
+        return [
+            'age' => 21, 'oo' => $oo, 'od' => 4, 'r_drive_off' => 5, 'dd' => 4, 'po' => 3, 'pd' => 2,
+            'r_trans_off' => 6, 'td' => 5, 'talent' => 3, 'skill' => 4, 'intangibles' => 5,
+        ];
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function rookiesNamed(string $name): array
+    {
+        return array_values(array_filter(
+            $this->repo->getRookieCandidates(),
+            static fn (array $candidate): bool => $candidate['name'] === $name,
+        ));
+    }
+
+    /** A drafted prospect already in ibl_plr, and an undrafted prospect with his name. */
+    private function insertDraftedNamesakeSetup(string $name): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftBoardRow(2030, 1, $name);
+        $this->insertDraftClassRow($name, 'SG', ['drafted' => 1] + self::profile(3));
+        $this->insertDraftClassRow($name, 'SG', ['drafted' => 0] + self::profile(7));
+        $this->insertTestPlayer(self::VETERAN_PID, $name, ['exp' => 0, 'draftround' => 1, 'draftyear' => 2030]);
+    }
+
     private function clearDraftTables(): void
     {
         $this->db->query('DELETE FROM `ibl_draft`');

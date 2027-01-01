@@ -24,6 +24,160 @@
 # Run: bin/test-automouse-postplan-disposition (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# jsb-native done check (backlog#2785): begin
+JH_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse/run"
+JH_FAIL=0
+jh_check() { # <label> <got> <want>
+    if [ "$2" = "$3" ]; then echo "ok: jsb-hold $1"; else echo "FAIL: jsb-hold $1 (want '$3', got '$2')"; JH_FAIL=1; fi
+}
+jh_has() { if [ -e "$1" ] || [ -L "$1" ]; then echo yes; else echo no; fi; }
+jh_text() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
+jh_fn() { awk -v n="$1() {" '$0 == n {p=1} p {print} p && $0 == "}" {exit}' "$JH_RUN"; }
+jh_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t \
+        -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+# jh_case <kind> <call>: builds a real IBL5 + jsb-native sandbox, runs <call> through the
+# shipped functions and the shipped --check-merged, leaves the results in $JH_T.
+jh_case() {
+    local kind="$1" call="$2" n jm fn
+    JH_T=$(mktemp -d); JH_T=$(cd "$JH_T" && pwd -P)
+    mkdir -p "$JH_T/night/queue" "$JH_T/night/skipped" "$JH_T/handoff" "$JH_T/wts" "$JH_T/lock"
+    echo plan > "$JH_T/plan.md"
+    ln -s ../../plan.md "$JH_T/night/queue/p1.md"
+    : > "$JH_T/night/queue/p1.md.attempts"; : > "$JH_T/run.log"
+    printf '{"branch":"p1","worktree":"%s"}\n' "$JH_T/wts/p1" > "$JH_T/handoff/p1.md.json"
+    echo sid > "$JH_T/lock/paused-held"
+    printf '#!/usr/bin/env bash\nprintf "1\\t0\\tcom.example.other\\n"\n' > "$JH_T/launchctl"
+    chmod +x "$JH_T/launchctl"
+    jh_git init -q -b master "$JH_T/main"
+    jh_git -C "$JH_T/main" commit -q --allow-empty -m base
+    jh_git -C "$JH_T/main" worktree add -q -b p1 "$JH_T/wts/p1"
+    jh_git init -q --bare -b main "$JH_T/origin.git"
+    jm="$JH_T/main/jsb-native"; n="$JH_T/wts/p1/jsb-native"
+    jh_git init -q -b main "$jm"
+    jh_git -C "$jm" remote add origin "$JH_T/origin.git"
+    jh_git -C "$jm" commit -q --allow-empty -m base
+    jh_git -C "$jm" push -q origin main
+    jh_git -C "$jm" fetch -q origin
+    JH_SHA=""
+    if [ "$kind" != none ]; then
+        jh_git -C "$jm" worktree add -q -b p1-native "$n" origin/main
+        echo work > "$n/work.txt"
+        jh_git -C "$n" add work.txt
+        jh_git -C "$n" commit -q -m work
+        JH_SHA=$(jh_git -C "$n" rev-parse HEAD)
+    fi
+    case "$kind" in
+        landed) jh_git -C "$n" push -q origin HEAD:main
+                printf 'p1-native %s\n' "$JH_SHA" > "$JH_T/night/skipped/p1.md.jsb-hold" ;;
+        offline) jh_git -C "$jm" remote set-url origin "$JH_T/nowhere.git" ;;
+        gone|crumb|requeued)
+            jh_git -C "$jm" worktree remove --force "$n"
+            jh_git -C "$JH_T/main" worktree remove --force "$JH_T/wts/p1" ;;
+    esac
+    case "$kind" in
+        gone) jh_git -C "$jm" branch -m p1-native p1 ;;
+        # Only the lock breadcrumb names this branch.
+        crumb) jh_git -C "$jm" branch -m p1-native crumb-branch
+               rm -f "$JH_T/handoff/p1.md.json"; echo crumb-branch > "$JH_T/lock/branch" ;;
+        # A held plan was put back in queue/. Only the hold file names the commit.
+        requeued) printf 'HEAD %s\n' "$JH_SHA" > "$JH_T/night/skipped/p1.md.jsb-hold" ;;
+    esac
+    {
+        printf 'set -euo pipefail\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\nSELF_DIR=%q\n' "$(dirname "$JH_RUN")"
+        for fn in automouse_branch_for_plan automouse_worktree_for_plan plan_jsb_landed \
+                  note_skip_to_file hold_plan_jsb_unmerged dispose_plan_done dispose_resumed_postplan_lock \
+                  postplan_no_worktree_dispose_if_merged reap_orphan_handoffs; do
+            jh_fn "$fn"
+        done
+        cat <<'EOS'
+dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
+automouse_pr_state() { echo "MERGED https://example.invalid/pr/1"; }
+usage_valid_sid() { return 0; }
+usage_marker_exists() { return 1; }
+usage_state_dir() { echo "$T/usage"; }
+REPO="$T/main"; WORKTREES_ROOT="$T/wts"; NIGHTLY_DIR="$T/night"; QUEUE_DIR="$T/night/queue"
+HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"; LAUNCHCTL_CMD="$T/launchctl"
+eval "$CALL" > "$T/stdout"
+echo yes > "$T/finished"
+EOS
+    } > "$JH_T/drive.sh"
+    T="$JH_T" CALL="$call" bash "$JH_T/drive.sh" > "$JH_T/drive.out" 2>&1 \
+        || { echo "FAIL: jsb-hold $kind driver exited nonzero"; cat "$JH_T/drive.out"; JH_FAIL=1; }
+    JH_REPORT="$JH_T/night/reports/$(date +%Y-%m-%d)-skipped-p1.md"
+}
+# jh_held <label> / jh_done <label>: where the plan went.
+jh_held() {
+    jh_check "$1: in skipped/" "$(jh_has "$JH_T/night/skipped/p1.md")" yes
+    jh_check "$1: absent from done/" "$(jh_has "$JH_T/night/done/p1.md")" no
+    jh_check "$1: hold record exists" "$(jh_has "$JH_T/night/skipped/p1.md.jsb-hold")" yes
+    jh_check "$1: caller goes on" "$(jh_has "$JH_T/finished")" yes
+    jh_check "$1: silent on stdout" "$(cat "$JH_T/stdout")" ""
+    jh_check "$1: one note for #errors, naming the plan, the PR and the report" \
+        "$(cat "$JH_T"/night/.skipnotes-* 2>/dev/null | grep -F 'Plan p1 was moved to skipped/' | grep -F 'https://example.invalid/pr/1' | grep -cF "$JH_REPORT" || true)" 1
+}
+jh_done() {
+    jh_check "$1: in done/" "$(jh_has "$JH_T/night/done/p1.md")" yes
+    jh_check "$1: absent from skipped/" "$(jh_has "$JH_T/night/skipped/p1.md")" no
+    jh_check "$1: no hold record" "$(jh_has "$JH_T/night/skipped/p1.md.jsb-hold")" no
+    jh_check "$1: handoff removed" "$(jh_has "$JH_T/handoff/p1.md.json")" no
+    jh_check "$1: no note for #errors" "$(cat "$JH_T"/night/.skipnotes-* 2>/dev/null || true)" ""
+}
+JH_CLAIM='dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 claim-time'
+
+jh_case open "$JH_CLAIM"
+jh_held "claim-time"
+jh_check "claim-time: record names the commit" "$(cat "$JH_T/night/skipped/p1.md.jsb-hold")" "p1-native $JH_SHA"
+jh_check "claim-time: owner-hold line" "$(grep -cxF 'automouse-hold: task-report' "$JH_REPORT")" 1
+jh_check "claim-time: report names the commit" "$(jh_text "$JH_REPORT" "$JH_SHA")" yes
+jh_check "claim-time: report covers work that landed in another form" "$(jh_text "$JH_REPORT" 'landed in another form')" yes
+jh_check "claim-time: worktree kept" "$(jh_has "$JH_T/wts/p1/jsb-native/work.txt")" yes
+jh_check "claim-time: handoff kept" "$(jh_has "$JH_T/handoff/p1.md.json")" yes
+jh_check "claim-time: attempt count removed" "$(jh_has "$JH_T/night/queue/p1.md.attempts")" no
+jh_check "claim-time: log says held" "$(jh_text "$JH_T/run.log" 'Holding p1.md in skipped/.')" yes
+
+jh_case open 'dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 post-postplan'
+jh_held "post-postplan"
+jh_case open 'dispose_resumed_postplan_lock p1.md "$T/lock"'
+jh_held "resumed-postplan"
+# The runner claims a plan inside $(...), where a shell variable would not survive.
+jh_case open 'claimed=$(dispose_resumed_postplan_lock p1.md "$T/lock")'
+jh_held "resumed-postplan in a subshell"
+jh_case crumb 'dispose_resumed_postplan_lock p1.md "$T/lock"'
+jh_held "resumed-postplan breadcrumb"
+jh_check "breadcrumb: the handoff names its branch" \
+    "$(jq -r .branch "$JH_T/handoff/p1.md.json" 2>/dev/null)" crumb-branch
+jh_case open 'dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 claim-time other-branch'
+jh_held "other branch"
+jh_check "other branch: the handoff takes the branch and keeps the rest" \
+    "$(jq -r '.branch + " " + .worktree' "$JH_T/handoff/p1.md.json" 2>/dev/null)" "other-branch $JH_T/wts/p1"
+jh_case gone 'postplan_no_worktree_dispose_if_merged p1.md p1 post-plan-now-7'
+jh_held "merged-no-worktree"
+jh_case requeued "$JH_CLAIM"
+jh_held "requeued with a hold record"
+jh_case offline "$JH_CLAIM"
+jh_held "offline"
+jh_check "offline: report says unverified" "$(jh_text "$JH_REPORT" 'jsb-native unverified:')" yes
+
+# The end-of-run cleanup keeps a held plan's handoff and drops the others.
+jh_case open "$JH_CLAIM"'; printf "{}\n" > "$HANDOFF_DIR/gone.md.json"; printf "{}\n" > "$HANDOFF_DIR/live.md.json"
+queue_entry_for_slug() { [ "$2" = live.md ]; }
+reap_orphan_handoffs'
+jh_held "cleanup"
+jh_check "cleanup: held plan's handoff kept" "$(jh_has "$JH_T/handoff/p1.md.json")" yes
+jh_check "cleanup: queued plan's handoff kept" "$(jh_has "$JH_T/handoff/live.md.json")" yes
+jh_check "cleanup: orphan removed" "$(jh_has "$JH_T/handoff/gone.md.json")" no
+
+jh_case landed "$JH_CLAIM"
+jh_done "landed"
+jh_case none "$JH_CLAIM"
+jh_done "no jsb-native work"
+if [ "$JH_FAIL" -ne 0 ]; then echo "RESULT: FAILED (jsb-hold)"; exit 1; fi
+if [ "${1:-}" = jsb-hold ]; then echo "RESULT: jsb-hold passed"; exit 0; fi
+# jsb-native done check (backlog#2785): end
+
+
 # nothing-to-ship (post-plan-now rc=13, backlog#2594): begin
 NTS_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse/run"
 NTS_FAIL=0
@@ -482,6 +636,7 @@ extract_fn() {
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
 
 for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_plan_done dispose_entry claim_pr_terminal \
+          plan_jsb_landed note_skip_to_file hold_plan_jsb_unmerged automouse_worktree_for_plan \
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
           postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \
@@ -494,6 +649,11 @@ for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_pla
         eval "$FN_SRC"
     fi
 done
+
+# plan_jsb_landed reads these. The paths do not exist, so a plan here has no jsb-native work.
+SELF_DIR="$(cd "$(dirname "$RUNNER")" && pwd)"
+REPO="${REPO:-/nonexistent-2785}"
+WORKTREES_ROOT="${WORKTREES_ROOT:-/nonexistent-2785/wts}"
 
 if [ "$FAILED" -ne 0 ]; then
     echo "RESULT: FAILED (extraction)"
@@ -1405,6 +1565,10 @@ else
     echo "FAIL: s5-report-names-use-plan-file — prompt-impl must name reports after \$PLAN_FILE"
     FAILED=1
 fi
+
+# The groups below run dispose_plan_done, whose jsb-native check sources a library
+# beside SELF_DIR. The notify group above left SELF_DIR on its stub dir.
+SELF_DIR="$(cd "$(dirname "$RUNNER")" && pwd)"
 
 # ---------------------------------------------------------------------------
 # Group f — postplan_no_worktree_dispose_if_merged (stubbed collaborators)

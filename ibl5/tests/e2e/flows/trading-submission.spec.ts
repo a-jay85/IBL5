@@ -416,6 +416,8 @@ test.describe('Trade submission: cash-only trade (API)', () => {
 
 test.describe('Trade submission: mixed trade (API)', () => {
   let createdOfferIds: number[] = [];
+  let offeringTeam = '';
+  let listeningTeam = '';
 
   test('submit a player + cash trade via API', async ({
     appState,
@@ -457,6 +459,41 @@ test.describe('Trade submission: mixed trade (API)', () => {
     // success is required. A red here after cap-safe selection is a real bug.
     expect(location).toContain('result=offer_sent');
     createdOfferIds = await collectNewOfferIds(page, existingIds);
+    offeringTeam = fd!.offeringTeam;
+    listeningTeam = fd!.listeningTeam;
+  });
+
+  // Uses the offer the test above made: 100 from the user's team, 150 back.
+  // No API stub here, so the page's request and the server's cash rows are both checked.
+  test('review preview shows each team its own side of the cash', async ({ appState, page }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    expect(createdOfferIds).toHaveLength(1);
+    const offerId = createdOfferIds[0];
+
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    await page.locator(`[data-preview-offer="${offerId}"]`).click();
+    const panel = page.locator(`#trade-review-preview-${offerId}`);
+    await expect(panel).toBeVisible();
+
+    const cashRows = panel.locator('tr[data-cash-row]');
+    const expectCashRow = async (label: string, amount: string) => {
+      const row = cashRows.filter({ hasText: label });
+      await expect(row).toHaveCount(1);
+      await expect(row.locator('td.col-salary').getByText(amount, { exact: true })).toHaveCount(1);
+    };
+
+    await panel.locator('.ibl-tab[data-display="contracts"]').click();
+    await expectCashRow(`Cash to ${listeningTeam}`, '100');
+    await expectCashRow(`Cash from ${listeningTeam}`, '-150');
+    await expect(cashRows).toHaveCount(2);
+
+    await panel
+      .locator('.trade-roster-preview__logo:not(.trade-roster-preview__logo--active)')
+      .click();
+    await expectCashRow(`Cash to ${offeringTeam}`, '150');
+    await expectCashRow(`Cash from ${offeringTeam}`, '-100');
+    await expect(cashRows).toHaveCount(2);
+    await assertNoPhpErrors(page, 'after previewing the other team');
   });
 
   test.afterAll(async ({ request }) => {

@@ -30,7 +30,7 @@ interface DraftProcessorInterface
      * IMPORTANT BEHAVIORS:
      *  - Creates message like "With pick #X in round Y of the 2026 IBL Draft, the **Team** select **Player!**"
      *  - Uses Markdown formatting (**bold** for team and player names)
-     *  - Not HTML-safe: names are not escaped, and HTML shows the ** literally
+     *  - Raw text for Discord. For HTML display, pass it to getSuccessMessage(), which escapes it
      *  - Does NOT include next team information or draft completion notices
      *  - All input parameters are used as-is (no sanitization – caller responsible)
      *  - NEVER throws exceptions
@@ -107,13 +107,12 @@ interface DraftProcessorInterface
      *  - Appends a `<p>` tag after message without wrapping message in it
      *  - Appends a link to return to the Draft module
      *  - Does not convert newlines in message to HTML line breaks
-     *  - Does not escape message, so it is suitable for output only when the message is safe
-     *  - Input message is used as-is (no sanitization – caller responsible)
+     *  - Escapes HTML special characters in message with Security\HtmlSanitizer, so pass raw text
      *  - NEVER throws exceptions
      *
      * Return Value:
      *  - String with HTML formatted message and return link
-     *  - Not escaped: safe to echo only when the caller's message is safe
+     *  - Safe to echo: message is already escaped
      *  - Contains working <a href> link to Draft module
      *
      * Examples:

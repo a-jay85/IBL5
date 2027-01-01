@@ -379,6 +379,26 @@ export async function seedConfirmUser(
   return (await response.json()) as SeedConfirmUser;
 }
 
+/**
+ * Put a contract fixture player on waivers, or take him off, keeping his team.
+ * `changed` is 1 when the row moved and 0 when it was already in that state.
+ */
+export async function setWaivedContractPlayer(
+  request: APIRequestContext,
+  pid: number,
+  waived: boolean,
+): Promise<{ changed: number }> {
+  const response = await request.delete(
+    `test-state.php?action=waived-contract-player&pid=${pid}&waived=${waived ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `waived-contract-player failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as { changed: number };
+}
+
 export type SetStateFn = (settings: Settings) => Promise<SetStateResult>;
 
 /**

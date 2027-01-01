@@ -385,6 +385,18 @@ setup; mark_archived skipped alpha; make_gh_row "$MERGED_ROW"; make_jsb 1
 write_plan "p28" "depends_on: alpha"
 assert_eq "case 28: archived skipped slug + unmerged jsb-native work → unmet" "$(evaluate p28)" "unmet:alpha"
 
+# Case 28b — a hold record is unmet even when the slug's own branch passes the check. The
+# record may name a commit on another branch.
+for sub in skipped skipped.archive; do
+    setup
+    if [ "$sub" = skipped ]; then mark_skipped alpha; else mark_archived skipped alpha; fi
+    make_gh_row "$MERGED_ROW"; make_jsb 0
+    write_plan "p28b" "depends_on: alpha"
+    assert_eq "case 28b: $sub with no record → met" "$(evaluate p28b)" "met"
+    printf 'HEAD 1234567\n' > "$TMP/automouse/$sub/alpha.md.jsb-hold"
+    assert_eq "case 28b: $sub with a record → unmet" "$(evaluate p28b)" "unmet:alpha"
+done
+
 # Case 29 — the handoff's branch is the one judged, in its worktree when that exists
 setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"; make_jsb 1
 mkdir -p "$TMP/automouse/handoff" "$TMP/wts/title-slug"

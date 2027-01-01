@@ -79,48 +79,48 @@ interface PlayerRepositoryInterface
      * 
      * Counts awards where awardcontains 'Conference All-Star'.
      * 
-     * @param string $playerName Player name (exact match)
+     * @param int $pid Player ID
      * @return int Number of All-Star Game appearances
      */
-    public function getAllStarGameCount(string $playerName): int;
+    public function getAllStarGameCount(int $pid): int;
 
     /**
      * Get Three-Point Contest appearances count for a player
      * 
      * Counts awards where awardstarts with 'Three-Point Contest'.
      * 
-     * @param string $playerName Player name (exact match)
+     * @param int $pid Player ID
      * @return int Number of Three-Point Contest appearances
      */
-    public function getThreePointContestCount(string $playerName): int;
+    public function getThreePointContestCount(int $pid): int;
 
     /**
      * Get Slam Dunk Competition appearances count for a player
      * 
      * Counts awards where awardstarts with 'Slam Dunk Competition'.
      * 
-     * @param string $playerName Player name (exact match)
+     * @param int $pid Player ID
      * @return int Number of Slam Dunk Competition appearances
      */
-    public function getDunkContestCount(string $playerName): int;
+    public function getDunkContestCount(int $pid): int;
 
     /**
      * Get Rookie-Sophomore Challenge appearances count for a player
      * 
      * Counts awards where awardis exactly 'Rookie-Sophomore Challenge'.
      * 
-     * @param string $playerName Player name (exact match)
+     * @param int $pid Player ID
      * @return int Number of Rookie-Sophomore Challenge appearances
      */
-    public function getRookieSophChallengeCount(string $playerName): int;
+    public function getRookieSophChallengeCount(int $pid): int;
 
     /**
      * Get all awards for a player ordered by year
      *
-     * @param string $playerName Player name (exact match)
+     * @param int $pid Player ID
      * @return list<AwardRow> Award records ordered by year ASC
      */
-    public function getAwards(string $playerName): array;
+    public function getAwards(int $pid): array;
 
     /**
      * Get news articles mentioning a player

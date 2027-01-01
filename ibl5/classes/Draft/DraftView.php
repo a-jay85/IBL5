@@ -137,7 +137,7 @@ class DraftView implements DraftViewInterface
 
         $draftCell = '';
         if ($isPickOwner && ($isPlayerDrafted === 0 || $isPlayerDrafted === null)) {
-            $draftCell = '<input type="radio" name="player" value="' . HtmlSanitizer::e($player['name']) . '" aria-label="' . $playerName . '">';
+            $draftCell = '<input type="radio" name="player" value="' . HtmlSanitizer::e($player['id']) . '" aria-label="' . $playerName . '">';
         }
 
         $html = '<tr' . $rowClass . '>

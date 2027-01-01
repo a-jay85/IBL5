@@ -27,9 +27,9 @@ class FillCollegeStepTest extends DatabaseTestCase
 
     public function testDraftedPlayerKeepsCollegeAcrossPlaceholderDelete(): void
     {
-        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $classId = $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
-        (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass(self::NAME, 'Metros', self::YEAR, 1, 7);
+        (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass($classId, 'Metros', self::YEAR, 1, 7);
         self::assertSame(['Duke'], $this->collegesForName());
 
         (new LeagueControlPanelRepository($this->db))->deleteDraftPlaceholders();
@@ -43,9 +43,9 @@ class FillCollegeStepTest extends DatabaseTestCase
 
     public function testApprovalWrittenToPlaceholderSurvivesImport(): void
     {
-        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1]);
+        $classId = $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1]);
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
-        (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass(self::NAME, 'Metros', self::YEAR, 1, 7);
+        (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass($classId, 'Metros', self::YEAR, 1, 7);
         $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
         self::assertSame('approved', (new CollegeLookupRepository($this->db))->approve($id, 'Duke'));
         self::assertSame(['Duke'], $this->collegesForName());
@@ -173,6 +173,179 @@ class FillCollegeStepTest extends DatabaseTestCase
         $this->runStep();
 
         self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testFillsNeitherOfTwoDraftedNamesakesWhenOneClassCollegeIsBlank(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testDoesNotUndoApproveRefusingTwoPlayersWithOneName(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, 'Kansas');
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
+        $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
+        self::assertSame('shared', (new CollegeLookupRepository($this->db))->approve($id, 'Kansas'));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+
+        $this->runStep();
+
+        self::assertSame('Kansas', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testSkipsNameHeldByTwoPlayersWhenOnlyOneDraftSlotHasIt(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8, 'Kansas');
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testSkipsNameOnTwoDraftedClassRowsWhenOnlyOneDraftSlotHasIt(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testNamesThatMatchOnlyAfterThe32CharacterCutCountAsOneName(): void
+    {
+        $cut = 'College Prospect With A Long Nam';
+        self::assertSame(32, strlen($cut));
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $cut);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, $cut . 'esake');
+        $this->insertLookup($cut, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, $cut, 1, 7);
+        // The .plr spells this one differently, so only ibl_draft shows the shared name.
+        $this->insertPlrAtSlot(self::PID + 1, 'College Prospect B', 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testFillsUniqueNameNextToASharedOneAndIgnoresOtherYears(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow('College Prospect B', 'PG', ['drafted' => 1, 'college' => 'Kansas']);
+        $this->insertDraftClassRow('College Prospect B', 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR - 1, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, 'College Prospect B');
+        $this->insertDraftRow(self::YEAR, 1, 9, 3, 'College Prospect B');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 7, '', self::YEAR - 1);
+        $this->insertPlrAtSlot(self::PID + 2, 'College Prospect B', 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+        self::assertSame('', $this->readCollege(self::PID + 2));
+    }
+
+    public function testSkipsNameOnOneDraftedAndOneUndraftedClassRow(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 0, 'college' => '']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testClassTwinsOfTheNewestDraftDoNotBlockAnOlderDraftee(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 0]);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 0]);
+        $this->insertDraftRow(self::YEAR - 1, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 1, 'Newest Draft Pick');
+        $this->insertLookup(self::NAME, self::YEAR - 1, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, '', self::YEAR - 1);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
+    /** The next class is loaded and its draft has not begun, so its twins belong to the next year. */
+    public function testTwinsInTheNextClassDoNotBlockADrafteeOfTheNewestDraft(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 0]);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 0]);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, 'Newest Draft Pick');
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
+    public function testFillsAThirtyTwoCharacterNameThatEndsInAMultibyteLetter(): void
+    {
+        $name = str_repeat('a', 31) . 'é';
+        $this->insertDraftClassRow($name, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $name);
+        $this->insertPlrAtSlot(self::PID, $name, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
+    public function testMatchesALongAccentedDraftNameAfterTheCharacterCut(): void
+    {
+        $long = 'Zoë Ángel Núñez-Ibáñez de la Peña Güemes';
+        self::assertGreaterThan(32, mb_strlen($long));
+        $cut = mb_substr($long, 0, 32);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $long);
+        $this->insertLookup($cut, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, $cut, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
+    public function testMatchesALongLookupNameAfterTheCharacterCut(): void
+    {
+        $long = 'College Prospect With A Very Long Lookup Name';
+        $cut = mb_substr($long, 0, 32);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $cut);
+        $this->insertLookup($long, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, $cut, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
     }
 
     public function testLogsFilledRowCountAndReturnsSuccess(): void

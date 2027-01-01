@@ -279,6 +279,9 @@ class PlrExportService implements PlrExportServiceInterface
             ...$pidsInFile,
         ) + 1;
         $candidates = $newRowRepository->getUndraftedCandidates($firstPid);
+        foreach ($newRowRepository->getUndraftedNamesHeldByPlayers() as $name) {
+            $result->addMessage('WARNING: undrafted prospect ' . $name . ' got no .plr row because a player already has that name; if they are two people, add the prospect by hand');
+        }
 
         // A file edited by hand can already hold the player under another pid.
         $namesInFile = [];

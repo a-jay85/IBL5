@@ -70,35 +70,55 @@ class DraftRepositoryTest extends DatabaseTestCase
 
     public function testUpdateRookieTableMarksDrafted(): void
     {
-        $this->insertDraftClassRow('DC UpdateTest', 'SF');
+        $classId = $this->insertDraftClassRow('DC UpdateTest', 'SF');
 
-        $result = $this->repo->updateRookieTable('DC UpdateTest', 'Metros');
+        $result = $this->repo->updateRookieTable($classId, 'Metros');
 
         self::assertTrue($result);
 
         // Verify drafted flag set
-        self::assertTrue($this->repo->isPlayerAlreadyDrafted('DC UpdateTest'));
+        self::assertSame(
+            ['id' => $classId, 'name' => 'DC UpdateTest', 'drafted' => true],
+            $this->repo->getDraftClassPlayerById($classId)
+        );
     }
 
     public function testUpdateRookieTableReturnsFalseWhenMissing(): void
     {
-        $result = $this->repo->updateRookieTable('Nonexistent Prospect', 'Metros');
+        $result = $this->repo->updateRookieTable(0, 'Metros');
 
         self::assertFalse($result);
     }
 
-    public function testIsPlayerAlreadyDraftedReturnsFalse(): void
+    public function testGetDraftClassPlayerByIdReportsUndrafted(): void
     {
-        $this->insertDraftClassRow('DC UndraftedTest', 'PG', ['drafted' => 0]);
+        $classId = $this->insertDraftClassRow('DC UndraftedTest', 'PG', ['drafted' => 0]);
 
-        self::assertFalse($this->repo->isPlayerAlreadyDrafted('DC UndraftedTest'));
+        self::assertSame(
+            ['id' => $classId, 'name' => 'DC UndraftedTest', 'drafted' => false],
+            $this->repo->getDraftClassPlayerById($classId)
+        );
     }
 
-    public function testIsPlayerAlreadyDraftedReturnsTrue(): void
+    public function testGetDraftClassPlayerByIdReportsDrafted(): void
     {
-        $this->insertDraftClassRow('DC DraftedTest', 'C', ['drafted' => 1]);
+        $classId = $this->insertDraftClassRow('DC DraftedTest', 'C', ['drafted' => 1]);
 
-        self::assertTrue($this->repo->isPlayerAlreadyDrafted('DC DraftedTest'));
+        self::assertSame(
+            ['id' => $classId, 'name' => 'DC DraftedTest', 'drafted' => true],
+            $this->repo->getDraftClassPlayerById($classId)
+        );
+    }
+
+    public function testGetDraftClassPlayerByIdReturnsNullForStaleId(): void
+    {
+        // A re-imported class keeps the names and hands out new ids.
+        $oldId = $this->insertDraftClassRow('DC Stale Prospect', 'PG');
+        $this->db->query('DELETE FROM `ibl_draft_class` WHERE `id` = ' . $oldId);
+        $newId = $this->insertDraftClassRow('DC Stale Prospect', 'PG');
+
+        self::assertNull($this->repo->getDraftClassPlayerById($oldId));
+        self::assertSame('DC Stale Prospect', $this->repo->getDraftClassPlayerById($newId)['name'] ?? null);
     }
 
     public function testGetAllDraftClassPlayersIncludesTeamJoin(): void
@@ -125,13 +145,13 @@ class DraftRepositoryTest extends DatabaseTestCase
 
     public function testCreatePlayerFromDraftClassInsertsNewPlayer(): void
     {
-        $this->insertDraftClassRow('B10 Draft Prospect', 'PG', [
+        $classId = $this->insertDraftClassRow('B10 Draft Prospect', 'PG', [
             'oo' => 70, 'od' => 65, 'po' => 50, 'r_trans_off' => 55,
             'r_drive_off' => 60, 'dd' => 68, 'pd' => 45, 'td' => 52,
             'age' => 22, 'talent' => 80, 'skill' => 75, 'intangibles' => 70,
         ]);
 
-        $result = $this->repo->createPlayerFromDraftClass('B10 Draft Prospect', 'Metros', 2008, 1, 5);
+        $result = $this->repo->createPlayerFromDraftClass($classId, 'Metros', 2008, 1, 5);
 
         self::assertTrue($result);
 
@@ -151,9 +171,9 @@ class DraftRepositoryTest extends DatabaseTestCase
 
     public function testCreatePlayerFromDraftClassCarriesCollege(): void
     {
-        $this->insertDraftClassRow('B10 College Prospect', 'SF', ['college' => 'Duke']);
+        $classId = $this->insertDraftClassRow('B10 College Prospect', 'SF', ['college' => 'Duke']);
 
-        self::assertTrue($this->repo->createPlayerFromDraftClass('B10 College Prospect', 'Metros', 2008, 1, 6));
+        self::assertTrue($this->repo->createPlayerFromDraftClass($classId, 'Metros', 2008, 1, 6));
 
         $stmt = $this->db->prepare("SELECT college FROM ibl_plr WHERE name = ? AND pid >= 90000");
         self::assertNotFalse($stmt);
@@ -169,9 +189,9 @@ class DraftRepositoryTest extends DatabaseTestCase
 
     public function testCreatePlayerFromDraftClassStampsDraftedByAndDraftSlot(): void
     {
-        $this->insertDraftClassRow('B10 Slot Prospect', 'SF');
+        $classId = $this->insertDraftClassRow('B10 Slot Prospect', 'SF');
 
-        $result = $this->repo->createPlayerFromDraftClass('B10 Slot Prospect', 'Metros', 2008, 1, 5);
+        $result = $this->repo->createPlayerFromDraftClass($classId, 'Metros', 2008, 1, 5);
 
         self::assertTrue($result);
 
@@ -193,14 +213,76 @@ class DraftRepositoryTest extends DatabaseTestCase
         self::assertSame(5, $row['draftpickno']);
     }
 
-    public function testCreatePlayerFromDraftClassUnknownNameInsertsNothing(): void
+    public function testCreatePlayerFromDraftClassUnknownIdInsertsNothing(): void
     {
         $before = $this->countPlrRows();
 
-        $result = $this->repo->createPlayerFromDraftClass('B10 Nobody In Class', 'Metros', 2008, 1, 5);
+        $result = $this->repo->createPlayerFromDraftClass(0, 'Metros', 2008, 1, 5);
 
         self::assertFalse($result);
         self::assertSame($before, $this->countPlrRows());
+    }
+
+    public function testCreatePlayerFromDraftClassKeepsAThirtyTwoCharacterMultibyteNameWhole(): void
+    {
+        $name = str_repeat('a', 31) . 'é';
+        $classId = $this->insertDraftClassRow($name, 'PG');
+
+        self::assertTrue($this->repo->createPlayerFromDraftClass($classId, 'Metros', 2008, 1, 9));
+
+        $result = $this->db->query('SELECT `name` FROM `ibl_plr` WHERE `draftyear` = 2008 AND `draftround` = 1 AND `draftpickno` = 9 AND `pid` >= 90000');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        $result->free();
+        self::assertSame([['name' => $name]], $rows);
+    }
+
+    // ── same-name prospects ────────────────────────────────────
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function classRow(int $id): array
+    {
+        $result = $this->db->query('SELECT `team`, `drafted` FROM `ibl_draft_class` WHERE `id` = ' . $id);
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        $result->free();
+        self::assertIsArray($row);
+
+        return $row;
+    }
+
+    public function testDraftPickMarksOnlyChosenNamesake(): void
+    {
+        $this->insertDraftClassRow('DC Namesake', 'PG');
+        $firstId = $this->db->insert_id;
+        $this->insertDraftClassRow('DC Namesake', 'C');
+        $secondId = $this->db->insert_id;
+        self::assertIsInt($firstId);
+        self::assertIsInt($secondId);
+        $before = $this->classRow($firstId);
+
+        self::assertTrue($this->repo->updateRookieTable($secondId, 'Metros'));
+
+        self::assertSame($before, $this->classRow($firstId));
+        self::assertSame(['team' => 'Metros', 'drafted' => 1], $this->classRow($secondId));
+    }
+
+    public function testCreatePlayerCopiesChosenNamesake(): void
+    {
+        $this->insertDraftClassRow('DC Copy Namesake', 'PG');
+        $this->insertDraftClassRow('DC Copy Namesake', 'C');
+        $secondId = $this->db->insert_id;
+        self::assertIsInt($secondId);
+
+        self::assertTrue($this->repo->createPlayerFromDraftClass($secondId, 'Metros', 2008, 1, 7));
+
+        $result = $this->db->query("SELECT `pos` FROM `ibl_plr` WHERE `name` = 'DC Copy Namesake'");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        $result->free();
+        self::assertSame([['pos' => 'C']], $rows);
     }
 
     private function countPlrRows(): int

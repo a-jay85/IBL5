@@ -27,7 +27,7 @@ class DraftRepositoryMultibyteNameTest extends TestCase
     {
         $mockDb = new MockDatabase();
         $mockDb->setMockData([[
-            'name' => $name, 'pos' => 'SF', 'age' => 21, 'stamina' => 80,
+            'id' => 7, 'name' => $name, 'pos' => 'SF', 'age' => 21, 'stamina' => 80,
             'oo' => 70, 'r_drive_off' => 70, 'po' => 70, 'r_trans_off' => 70,
             'od' => 70, 'dd' => 70, 'pd' => 70, 'td' => 70,
             'talent' => 70, 'skill' => 70, 'intangibles' => 70,
@@ -37,7 +37,7 @@ class DraftRepositoryMultibyteNameTest extends TestCase
         $teams = self::createStub(TeamIdentityRepositoryInterface::class);
         $teams->method('getTidFromTeamname')->willReturn(1);
 
-        (new DraftRepository($mockDb, $teams))->createPlayerFromDraftClass($name, 'Chicago Bulls', 2008, 1, 5);
+        (new DraftRepository($mockDb, $teams))->createPlayerFromDraftClass(7, 'Chicago Bulls', 2008, 1, 5);
 
         $inserts = array_values(array_filter(
             $mockDb->getExecutedQueries(),

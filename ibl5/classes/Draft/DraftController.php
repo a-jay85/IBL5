@@ -114,7 +114,14 @@ class DraftController implements DraftControllerInterface
             return $this->view->renderValidationError('You can only make selections for your own team.');
         }
 
-        $playerName = is_string($post['player'] ?? null) ? $post['player'] : null;
+        // The radio posts an ibl_draft_class id. Any other value, such as the player
+        // name from a page opened before this form changed, becomes id 0, which no row has.
+        $rawPlayer = $post['player'] ?? null;
+        $draftClassId = null;
+        if ($rawPlayer !== null && $rawPlayer !== '') {
+            $parsed = filter_var($rawPlayer, FILTER_VALIDATE_INT);
+            $draftClassId = is_int($parsed) ? max($parsed, 0) : 0;
+        }
         $rawRound   = $post['draft_round'] ?? null;
         $rawPick    = $post['draft_pick'] ?? null;
         $draftRound = is_numeric($rawRound) ? (int) $rawRound : 0;
@@ -144,38 +151,42 @@ class DraftController implements DraftControllerInterface
             return $this->view->renderValidationError('That pick is not on the clock yet. Wait for your turn.');
         }
 
-        return $this->handleDraftSelection($teamName, $playerName, $draftRound, $draftPick);
+        return $this->handleDraftSelection($teamName, $draftClassId, $draftRound, $draftPick);
     }
 
     /**
      * @see DraftControllerInterface::handleDraftSelection()
      */
-    public function handleDraftSelection(string $teamName, ?string $playerName, int $draftRound, int $draftPick): string
+    public function handleDraftSelection(string $teamName, ?int $draftClassId, int $draftRound, int $draftPick): string
     {
         $currentDraftSelection = $this->repository->getCurrentDraftSelection($this->season->endingYear, $draftRound, $draftPick);
-        $isPlayerAlreadyDrafted = false;
-        if ($playerName !== null && $playerName !== '') {
-            $isPlayerAlreadyDrafted = $this->repository->isPlayerAlreadyDrafted($playerName);
+        $prospect = $draftClassId === null ? null : $this->repository->getDraftClassPlayerById($draftClassId);
+        if ($draftClassId !== null && $prospect === null) {
+            return $this->view->renderValidationError('That prospect is no longer in the draft class. Reload the draft page and pick again.');
         }
-        $selectionValidation = $this->validator->validateDraftSelection($playerName, $currentDraftSelection, $isPlayerAlreadyDrafted);
-        if (!$selectionValidation->isValid()) {
+        $selectionValidation = $this->validator->validateDraftSelection(
+            $prospect['name'] ?? null,
+            $currentDraftSelection,
+            $prospect !== null && $prospect['drafted']
+        );
+        if ($prospect === null || !$selectionValidation->isValid()) {
             $errors = $selectionValidation->getErrors();
             return $this->view->renderValidationError($errors[0]);
         }
 
         // Process the draft selection
-        return $this->processDraftSelection($teamName, $playerName ?? '', $draftRound, $draftPick);
+        return $this->processDraftSelection($teamName, $prospect['id'], $prospect['name'], $draftRound, $draftPick);
     }
 
-    private function processDraftSelection(string $teamName, string $playerName, int $draftRound, int $draftPick): string
+    private function processDraftSelection(string $teamName, int $draftClassId, string $playerName, int $draftRound, int $draftPick): string
     {
         $date = date('Y-m-d H:i:s', $this->clock->now());
 
         $this->db->begin_transaction();
         try {
             $draftTableUpdated = $this->repository->updateDraftTable($playerName, $date, $this->season->endingYear, $draftRound, $draftPick);
-            $rookieTableUpdated = $this->repository->updateRookieTable($playerName, $teamName);
-            $playerCreated = $this->repository->createPlayerFromDraftClass($playerName, $teamName, $this->season->endingYear, $draftRound, $draftPick);
+            $rookieTableUpdated = $this->repository->updateRookieTable($draftClassId, $teamName);
+            $playerCreated = $this->repository->createPlayerFromDraftClass($draftClassId, $teamName, $this->season->endingYear, $draftRound, $draftPick);
 
             if (!$draftTableUpdated || !$rookieTableUpdated || !$playerCreated) {
                 $this->db->rollback();

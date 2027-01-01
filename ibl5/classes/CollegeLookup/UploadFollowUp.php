@@ -8,7 +8,7 @@ use SimRecap\GitHubDispatchClient;
 
 /**
  * What a draft-class upload does after the import commits: queue the prospects with
- * a blank college, then start the lookup workflow for that draft year.
+ * a blank college, then start the lookup workflow for the class's draft year.
  */
 final class UploadFollowUp
 {
@@ -19,10 +19,11 @@ final class UploadFollowUp
     }
 
     /** Queue blank-college prospects, then start the lookup workflow. Never throws. */
-    public function run(int $draftYear): void
+    public function run(): void
     {
         try {
-            $this->repository->enqueueDraftClassMissingCollege($draftYear);
+            $draftYear = $this->repository->classYear();
+            $this->repository->enqueueDraftClassMissingCollege();
         } catch (\Throwable $e) {
             error_log('college lookup enqueue failed: ' . $e->getMessage());
             return;

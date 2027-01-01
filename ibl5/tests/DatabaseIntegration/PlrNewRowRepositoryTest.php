@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use Draft\DraftRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PlrParser\PlrNewRowRepository;
+use Repositories\TeamIdentityRepository;
 
 /**
  * Tests PlrNewRowRepository against real MariaDB: the ibl_plr to ibl_draft_class join
@@ -16,6 +19,18 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
 {
     private const ROOKIE_PID = 200000501;
     private const VETERAN_PID = 200000502;
+
+    private const SHARED_NAME = 'Integration Rookie Namesake';
+
+    /** Columns the draft copies from ibl_draft_class to ibl_plr, for two different prospects. */
+    private const GUARD = [
+        'age' => 20, 'oo' => 7, 'od' => 3, 'r_drive_off' => 6, 'dd' => 4, 'po' => 1, 'pd' => 2,
+        'r_trans_off' => 8, 'td' => 5, 'talent' => 4, 'skill' => 5, 'intangibles' => 3,
+    ];
+    private const CENTER = [
+        'age' => 22, 'oo' => 2, 'od' => 4, 'r_drive_off' => 1, 'dd' => 3, 'po' => 8, 'pd' => 7,
+        'r_trans_off' => 3, 'td' => 4, 'talent' => 3, 'skill' => 2, 'intangibles' => 5,
+    ];
 
     private PlrNewRowRepository $repo;
 
@@ -37,6 +52,21 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         }
 
         return null;
+    }
+
+    /**
+     * @return list<array{int, string|null, int|null}> pid, class row name and fga of each candidate
+     */
+    private function sharedNameCandidates(): array
+    {
+        $found = [];
+        foreach ($this->repo->getRookieCandidates() as $candidate) {
+            if ($candidate['name'] === self::SHARED_NAME) {
+                $found[] = [$candidate['pid'], $candidate['dc_name'], $candidate['fga']];
+            }
+        }
+
+        return $found;
     }
 
     public function testGetRookieCandidatesJoinsDraftClassRow(): void
@@ -62,6 +92,7 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertSame(70, $candidate['games']);
         self::assertSame(30, $candidate['avg_min']);
         self::assertSame(150, $candidate['pf']);
+        self::assertFalse($candidate['dc_name_shared']);
     }
 
     public function testRookieCandidatesCarryDraftRoundAndPick(): void
@@ -87,6 +118,168 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         foreach (['height_in', 'weight_lb', 'peak_age', 'clutch', 'consistency', 'games', 'avg_min', 'pf'] as $column) {
             self::assertNull($candidate[$column], $column);
         }
+    }
+
+    public function testTwoDraftedNamesakesEachGetTheirOwnClassRow(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C'] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, self::SHARED_NAME, 22]],
+            $this->sharedNameCandidates(),
+        );
+    }
+
+    public function testNamesakesDraftedThroughTheDraftCodeKeepTheirOwnClassRow(): void
+    {
+        $guardId = $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $centerId = $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $draft = new DraftRepository($this->db, new TeamIdentityRepository($this->db));
+        // Drafted in reverse id order, so pairing rows by position would swap them.
+        self::assertTrue($draft->createPlayerFromDraftClass($centerId, 'Metros', 2090, 1, 1));
+        self::assertTrue($draft->createPlayerFromDraftClass($guardId, 'Metros', 2090, 1, 2));
+
+        self::assertSame([22, 71], array_column($this->sharedNameCandidates(), 2));
+    }
+
+    public function testDraftedRookieDoesNotGetUndraftedNamesakesClassRow(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 0, 'fga' => 22]);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 71]], $this->sharedNameCandidates());
+    }
+
+    public function testNamesakesWithTheSameRatingsComeBackOnceWithNoClassData(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 22]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, null, null], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+        self::assertTrue($this->candidateByPid(self::ROOKIE_PID)['dc_name_shared'] ?? null);
+    }
+
+    public function testUncertainNamesakeGetsNoneOfTheClassColumns(): void
+    {
+        $classData = [
+            'drafted' => 1, 'fga' => 71, 'fgp' => 45, 'fta' => 31, 'ftp' => 76, 'r_3ga' => 21, 'r_3gp' => 34,
+            'orb' => 11, 'drb' => 12, 'ast' => 13, 'stl' => 14, 'tvr' => 15, 'blk' => 16,
+            'height_in' => 79, 'weight_lb' => 215, 'peak_age' => 26, 'clutch' => 4,
+            'consistency' => 3, 'games' => 70, 'avg_min' => 30, 'pf' => 150,
+        ];
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + $classData);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + $classData);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertNull($candidate['dc_name']);
+        unset($classData['drafted']);
+        foreach (array_keys($classData) as $column) {
+            self::assertNull($candidate[$column], $column);
+        }
+    }
+
+    public function testOneClassRowIsNeverGivenToTwoRookies(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, null, null], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+    }
+
+    public function testOnlyTheMatchingRookieGetsTheOneClassRow(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C'] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+    }
+
+    public function testTheOnlyRookieOnAClassRowKeepsItWhenHisRatingsDiffer(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 22]], $this->sharedNameCandidates());
+        self::assertFalse($this->candidateByPid(self::ROOKIE_PID)['dc_name_shared'] ?? null);
+    }
+
+    /** The draft years differ, so only the count of rookies on the class row shows the name is shared. */
+    public function testTwoRookiesOfDifferentDraftYearsOnOneClassRowAreShared(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C', 'draftyear' => 2089] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+        self::assertTrue($this->candidateByPid(self::VETERAN_PID)['dc_name_shared'] ?? null);
+    }
+
+    /** Every copied column must match. One that differs is enough to rule a namesake's class row out. */
+    #[DataProvider('columnsThatTellNamesakesApart')]
+    public function testOneDifferentColumnTellsNamesakesApart(string $column, int|string $other): void
+    {
+        $same = ['pos' => 'PG'] + self::GUARD;
+        $different = [$column => $other] + $same;
+        foreach ([[$same, 71], [$different, 22]] as [$row, $fga]) {
+            $pos = $row['pos'];
+            unset($row['pos']);
+            $this->insertDraftClassRow(self::SHARED_NAME, $pos, $row + ['drafted' => 1, 'fga' => $fga]);
+        }
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0] + $same);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 71]], $this->sharedNameCandidates());
+    }
+
+    /**
+     * @return array<string, array{string, int|string}>
+     */
+    public static function columnsThatTellNamesakesApart(): array
+    {
+        $cases = ['pos' => ['pos', 'SG']];
+        foreach (self::GUARD as $column => $value) {
+            $cases[$column] = [$column, $value + 1];
+        }
+
+        return $cases;
+    }
+
+    public function testANameSharedInSeveralTablesStillGivesEachRookieHisOwnClassRow(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C', 'draftyear' => 2090] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, self::SHARED_NAME, 22]],
+            $this->sharedNameCandidates(),
+        );
     }
 
     public function testRookieWithoutDraftClassRowHasNullDraftClassName(): void
@@ -268,6 +461,90 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         // No open pick, so only the missing drafted = 1 row keeps the draft unfinished.
         self::assertFalse($this->repo->hasOpenDraftPicks());
         self::assertFalse($this->repo->hasDraftedClassPlayer());
+    }
+
+    public function testNameSharedOnlyByTwoDraftSlotsDropsClassDataWhenRatingsDiffer(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertNull($candidate['dc_name']);
+        self::assertNull($candidate['fga']);
+        self::assertTrue($candidate['dc_name_shared']);
+    }
+
+    public function testNameSharedOnlyByTwoDraftSlotsKeepsClassDataWhenRatingsMatch(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 71]], $this->sharedNameCandidates());
+    }
+
+    public function testRookieCandidateJoinsAThirtyTwoCharacterMultibyteName(): void
+    {
+        $name = str_repeat('a', 31) . 'é';
+        $this->insertDraftClassRow($name, 'SG');
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0]);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertSame($name, $candidate['dc_name']);
+        self::assertFalse($candidate['dc_name_shared']);
+    }
+
+    public function testHeldNamesListAProspectWhosePlayerHasOtherRatings(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Alpha', 'C', self::CENTER);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Alpha', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(['Integration Held Alpha'], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesLeaveOutTheSamePersonAndNamesNoPlayerHas(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Same', 'PG', self::GUARD);
+        $this->insertDraftClassRow('Integration Held Nobody', 'PG', self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Same', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame([], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesListBothClassTwinsWhenOnePlayerMatchesOne(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Twin', 'PG', self::GUARD);
+        $this->insertDraftClassRow('Integration Held Twin', 'C', self::CENTER);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Twin', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(['Integration Held Twin', 'Integration Held Twin'], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesSkipDraftedRowsAndCountNullAsUndraftedInIdOrder(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Zulu', 'C', self::CENTER);
+        $this->insertDraftClassRow('Integration Held Drafted', 'C', self::CENTER + ['drafted' => 1]);
+        $nullId = $this->insertDraftClassRow('Integration Held Alpha', 'C', self::CENTER);
+        // insertRow() binds no NULLs, so set it after the insert.
+        $this->db->query('UPDATE `ibl_draft_class` SET `drafted` = NULL WHERE `id` = ' . $nullId);
+        foreach (['Zulu', 'Drafted', 'Alpha'] as $offset => $suffix) {
+            $this->insertTestPlayer(self::ROOKIE_PID + $offset, 'Integration Held ' . $suffix, ['pos' => 'PG'] + self::GUARD);
+        }
+
+        self::assertSame(['Integration Held Zulu', 'Integration Held Alpha'], $this->repo->getUndraftedNamesHeldByPlayers());
     }
 
     private function clearDraftTables(): void

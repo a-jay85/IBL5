@@ -113,26 +113,26 @@ interface DraftRepositoryInterface
      * Records which team drafted a player in the ibl_draft_class table.
      * The ibl_draft_class table is the source data for available draft prospects.
      *
-     * @param string $playerName The name of the player being drafted
+     * @param int $draftClassId The ibl_draft_class.id of the prospect being drafted
      * @param string $teamName The name of the team that drafted the player
      * @return bool True if update succeeded, false otherwise
      *
      * IMPORTANT BEHAVIORS:
      *  - Sets 'drafted' flag to 1 and records team name in ibl_draft_class
      *  - Uses prepared statements for safety
-     *  - Returns false if database error occurs (e.g., player not found in ibl_draft_class)
+     *  - Returns false if no row has that id
      *  - NEVER throws exceptions
      *
      * Side Effects:
-     *  - Modifies ibl_draft_class table (single row update)
+     *  - Modifies ibl_draft_class table (only the row with that id, never a namesake)
      *  - Prevents same player from being drafted again (via drafted = 1)
      *
      * Examples:
-     *  $success = $repo->updateRookieTable('John Smith', 'New York');
-     *  // Marks John Smith as drafted by New York in ibl_draft_class
-     *  // Returns true on success, false if player not found
+     *  $success = $repo->updateRookieTable(42, 'New York');
+     *  // Marks class row 42 as drafted by New York in ibl_draft_class
+     *  // Returns true on success, false if no row has id 42
      */
-    public function updateRookieTable(string $playerName, string $teamName): bool;
+    public function updateRookieTable(int $draftClassId, string $teamName): bool;
 
     /**
      * Create a new player entry in ibl_plr from `ibl_draft_class` data
@@ -149,7 +149,7 @@ interface DraftRepositoryInterface
      *
      * Also sets draftedby and draftedbycurrentname to the drafting team's name.
      *
-     * @param string $playerName The name of the drafted player (from `ibl_draft_class`)
+     * @param int $draftClassId The ibl_draft_class.id of the drafted prospect
      * @param string $teamName The name of the team that drafted the player
      * @param int $draftYear Season ending year of the draft (written to ibl_plr.draftyear)
      * @param int $draftRound Draft round (ibl_plr.draftround)
@@ -158,7 +158,7 @@ interface DraftRepositoryInterface
      *
      * IMPORTANT BEHAVIORS:
      *  - Generates next available PID in 90000+ range (temporary)
-     *  - Truncates player name to 32 characters (ibl_plr.name column size)
+     *  - Takes the name from the class row and truncates it to 32 characters (ibl_plr.name column size)
      *  - Maps draft class ratings to ibl_plr rating columns
      *  - Sets all contract years (cy, cyt) to 0 (no contract yet)
      *  - Sets bird and exp to 0 (will be updated by plrParser)
@@ -174,31 +174,26 @@ interface DraftRepositoryInterface
      *  - Requires player to exist in ibl_draft_class (retrieves ratings)
      *
      * Examples:
-     *  $success = $repo->createPlayerFromDraftClass('John Smith', 'New York', 2008, 1, 5);
+     *  $success = $repo->createPlayerFromDraftClass(42, 'New York', 2008, 1, 5);
      *  // Creates row in ibl_plr with PID 90001 (or next available)
      *  // Returns true on success, false if team/player not found
      */
-    public function createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool;
+    public function createPlayerFromDraftClass(int $draftClassId, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool;
 
     /**
-     * Check if a player has already been drafted
+     * Get one draft class prospect by its row id
      *
-     * @param string $playerName The name of the player to check
-     * @return bool True if player has been drafted (drafted = 1), false otherwise
+     * Two prospects can share a name, so the pick is looked up by id.
+     *
+     * @param int $draftClassId The ibl_draft_class.id posted by the draft form
+     * @return array{id: int, name: string, drafted: bool}|null Null when no row has that id
      *
      * IMPORTANT BEHAVIORS:
-     *  - Checks 'drafted' flag in ibl_draft_class table
-     *  - Drafted flag value 1 or "1" both return true
-     *  - Returns false if player not found in draft class
+     *  - 'drafted' is true only when the column is 1
+     *  - Returns null for a stale id (the class was re-imported)
      *  - Uses prepared statements for safety
-     *  - NEVER throws exceptions
-     *
-     * Examples:
-     *  $isDrafted = $repo->isPlayerAlreadyDrafted('John Smith');
-     *  // Returns true if John Smith already drafted
-     *  // Returns false if available or doesn't exist in ibl_draft_class
      */
-    public function isPlayerAlreadyDrafted(string $playerName): bool;
+    public function getDraftClassPlayerById(int $draftClassId): ?array;
 
     /**
      * Get all players in the draft class roster

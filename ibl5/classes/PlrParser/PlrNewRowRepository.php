@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PlrParser;
 
+use Draft\ProspectName;
 use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 
 /**
@@ -20,6 +21,17 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
     private const DRAFT_CLASS_OPTIONAL_COLUMNS = [
         'height_in', 'weight_lb', 'peak_age', 'clutch', 'consistency', 'games', 'avg_min', 'pf',
     ];
+
+    /**
+     * True when class row `dc` and player `p` have the ratings, age and position that
+     * createPlayerFromDraftClass() copies. College is left out because a lookup can fill
+     * it after the draft.
+     */
+    private const SAME_PROSPECT_SQL = '(dc.age <=> p.age AND dc.pos <=> p.pos AND dc.oo <=> p.oo AND dc.od <=> p.od
+                     AND dc.r_drive_off <=> p.r_drive_off AND dc.dd <=> p.dd AND dc.po <=> p.po
+                     AND dc.pd <=> p.pd AND dc.r_trans_off <=> p.r_trans_off AND dc.td <=> p.td
+                     AND dc.talent <=> p.talent AND dc.skill <=> p.skill
+                     AND dc.intangibles <=> p.intangibles)';
 
     /**
      * @see PlrNewRowRepositoryInterface::hasOpenDraftPicks()
@@ -98,6 +110,30 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
     }
 
     /**
+     * @see PlrNewRowRepositoryInterface::getUndraftedNamesHeldByPlayers()
+     */
+    public function getUndraftedNamesHeldByPlayers(): array
+    {
+        $rows = $this->fetchAll(
+            'SELECT dc.name
+             FROM `ibl_draft_class` dc
+             JOIN `ibl_plr` p ON p.name = LEFT(dc.name, 32)
+             WHERE (dc.drafted IS NULL OR dc.drafted = 0)
+             GROUP BY dc.id, dc.name
+             HAVING MAX(' . self::SAME_PROSPECT_SQL . ') = 0
+                 OR (SELECT COUNT(*) FROM `ibl_draft_class` twin WHERE LEFT(twin.name, 32) = LEFT(dc.name, 32)) > 1
+             ORDER BY dc.id',
+        );
+
+        $names = [];
+        foreach ($rows as $row) {
+            $names[] = self::scalarToString($row['name']);
+        }
+
+        return $names;
+    }
+
+    /**
      * @see PlrNewRowRepositoryInterface::getRookieCandidates()
      */
     public function getRookieCandidates(): array
@@ -106,23 +142,65 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
             'SELECT p.pid, p.teamid, p.name, p.age, p.pos,
                     p.oo, p.od, p.r_drive_off, p.dd, p.po, p.pd, p.r_trans_off, p.td,
                     p.talent, p.skill, p.intangibles, p.draftround, p.draftpickno,
-                    dc.name AS dc_name,
+                    dc.id AS dc_id, dc.name AS dc_name, s.nm IS NOT NULL AS name_is_shared,
+                    ' . self::SAME_PROSPECT_SQL . ' AS same_prospect,
                     dc.fga, dc.fgp, dc.fta, dc.ftp, dc.r_3ga, dc.r_3gp,
                     dc.orb, dc.drb, dc.ast, dc.stl, dc.tvr, dc.blk,
                     dc.height_in, dc.weight_lb, dc.peak_age, dc.clutch,
                     dc.consistency, dc.games, dc.avg_min, dc.pf
              FROM `ibl_plr` p
-             LEFT JOIN `ibl_draft_class` dc ON dc.name = p.name
+             LEFT JOIN `ibl_draft_class` dc ON LEFT(dc.name, 32) = p.name
+             LEFT JOIN (' . ProspectName::SHARED_NAMES_SQL . ') s ON s.y = p.draftyear AND s.nm = p.name
              WHERE p.exp = 0 AND p.retired = 0 AND p.pid <> 0
-             ORDER BY p.pid',
+             ORDER BY p.pid, dc.id',
         );
 
-        $candidates = [];
+        $rowsByPid = [];
+        $rookiesPerClassRow = [];
+        $matchesPerClassRow = [];
         foreach ($rows as $row) {
-            $candidates[] = self::toCandidate($row);
+            $rowsByPid[self::scalarToInt($row['pid'])][] = $row;
+            if ($row['dc_id'] !== null) {
+                $classId = self::scalarToInt($row['dc_id']);
+                $rookiesPerClassRow[$classId] = ($rookiesPerClassRow[$classId] ?? 0) + 1;
+                $matchesPerClassRow[$classId] = ($matchesPerClassRow[$classId] ?? 0)
+                    + self::scalarToInt($row['same_prospect']);
+            }
+        }
+
+        $candidates = [];
+        foreach ($rowsByPid as $pidRows) {
+            $first = $pidRows[0];
+            $nameIsShared = self::scalarToInt($first['name_is_shared']) === 1
+                || count($pidRows) > 1
+                || ($first['dc_id'] !== null && $rookiesPerClassRow[self::scalarToInt($first['dc_id'])] > 1);
+            if (!$nameIsShared) {
+                $candidates[] = self::toCandidate($first);
+                continue;
+            }
+
+            $own = array_values(array_filter(
+                $pidRows,
+                static fn (array $row): bool => self::scalarToInt($row['same_prospect']) === 1,
+            ));
+            $isCertain = count($own) === 1 && $matchesPerClassRow[self::scalarToInt($own[0]['dc_id'])] === 1;
+            $candidates[] = $isCertain
+                ? self::toCandidate($own[0])
+                : self::toCandidate(self::withoutClassData($first), true);
         }
 
         return $candidates;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function withoutClassData(array $row): array
+    {
+        $classColumns = ['dc_name', ...self::DRAFT_CLASS_RATING_COLUMNS, ...self::DRAFT_CLASS_OPTIONAL_COLUMNS];
+
+        return array_fill_keys($classColumns, null) + $row;
     }
 
     /**
@@ -166,7 +244,7 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
      * @param array<string, mixed> $row
      * @return RookieCandidate
      */
-    private static function toCandidate(array $row): array
+    private static function toCandidate(array $row, bool $nameIsShared = false): array
     {
         $candidate = [
             'pid' => self::scalarToInt($row['pid']),
@@ -188,6 +266,7 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
             'draftround' => self::scalarToInt($row['draftround']),
             'draftpickno' => self::scalarToInt($row['draftpickno']),
             'dc_name' => $row['dc_name'] === null ? null : self::scalarToString($row['dc_name']),
+            'dc_name_shared' => $nameIsShared,
         ];
         foreach (self::DRAFT_CLASS_RATING_COLUMNS as $column) {
             $candidate[$column] = $row[$column] === null ? null : self::scalarToInt($row[$column]);

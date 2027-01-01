@@ -108,7 +108,8 @@ final class DraftNextPickAnnouncementTest extends TestCase
     {
         $repository = self::createStub(DraftRepositoryInterface::class);
         $repository->method('getCurrentDraftSelection')->willReturn(null);
-        $repository->method('isPlayerAlreadyDrafted')->willReturn(false);
+        $repository->method('getDraftClassPlayerById')
+            ->willReturn(['id' => 42, 'name' => 'John Smith', 'drafted' => false]);
         $repository->method('updateDraftTable')->willReturn(true);
         $repository->method('updateRookieTable')->willReturn(true);
         $repository->method('createPlayerFromDraftClass')->willReturn(true);
@@ -156,6 +157,6 @@ final class DraftNextPickAnnouncementTest extends TestCase
             $draftLogger ?? new NullLogger()
         );
 
-        return $controller->handleDraftSelection('Stars', 'John Smith', 1, 5);
+        return $controller->handleDraftSelection('Stars', 42, 1, 5);
     }
 }

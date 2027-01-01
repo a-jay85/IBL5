@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CollegeLookup;
 
+use Draft\ProspectName;
 use SimRecap\ParkPolicy;
 
 /**
@@ -38,21 +39,37 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
         return $query;
     }
 
+    /** The draft year ibl_draft_class belongs to (ProspectName::CLASS_YEAR_SQL). */
+    public function classYear(): int
+    {
+        $row = $this->fetchOne('SELECT ' . ProspectName::CLASS_YEAR_SQL . ' AS `class_year`');
+        if ($row === null || $row['class_year'] === null) {
+            throw new \RuntimeException('no draft pick matches the draft class and the season has no ending year');
+        }
+
+        return self::scalarToInt($row['class_year']);
+    }
+
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
      * class row that still has no college. Returns the number of rows queued.
+     * A shared name (Draft\ProspectName) gets no re-applied college. Only
+     * approvals from the class's own draft year (classYear()) are re-applied.
      */
-    public function enqueueDraftClassMissingCollege(int $draftYear): int
+    public function enqueueDraftClassMissingCollege(): int
     {
+        $classYear = $this->classYear();
         $this->execute(
             "UPDATE `ibl_draft_class` dc
              JOIN `ibl_college_lookups` l
-               ON l.`target_kind` = 'draft_class' AND l.`player_name` = dc.`name`
+               ON l.`target_kind` = 'draft_class' AND LEFT(l.`player_name`, 32) = LEFT(dc.`name`, 32)
               AND l.`draft_year` = ? AND l.`status` = 'approved'
+             LEFT JOIN (" . ProspectName::SHARED_NAMES_SQL . ") s
+               ON s.y = l.`draft_year` AND s.nm = LEFT(dc.`name`, 32)
              SET dc.`college` = l.`approved_college`
-             WHERE COALESCE(dc.`college`, '') = ''",
+             WHERE COALESCE(dc.`college`, '') = '' AND s.nm IS NULL",
             'i',
-            $draftYear
+            $classYear
         );
 
         return $this->execute(
@@ -62,7 +79,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
              WHERE COALESCE(`college`, '') = ''
              ON DUPLICATE KEY UPDATE `ibl_college_lookups`.`id` = `ibl_college_lookups`.`id`",
             'i',
-            $draftYear
+            $classYear
         );
     }
 
@@ -287,12 +304,20 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * it to the target player table. An existing college is never overwritten:
      * only a blank college is filled.
      *
+     * A lookup touches ibl_draft_class only when its draft year is the class year
+     * (ProspectName::CLASS_YEAR_SQL). A lookup from any other year skips the table, so a
+     * new prospect with the same name is neither filled nor counted as a namesake.
+     *
      * Returns:
-     * - approved: a player row or draft class row got the college.
-     * - approved_later: a draft_class row was approved but no player row changed
-     *   yet; the college is kept for the next .plr import or class upload.
-     * - unmatched: the player is gone (plr rows) or already has a college;
-     *   nothing was written and the lookup stays reviewable.
+     * - approved: the player's ibl_plr row got the college.
+     * - approved_prospect: only the draft class row got it. No player row changed.
+     * - approved_later: no player and no class row of that draft has the name. The college
+     *   is kept. A later .plr import can fill it, and so can a class upload when the
+     *   lookup's draft year is the class year.
+     * - shared: two or more rows hold the name (Draft\ProspectName). Nothing was
+     *   written and the lookup stays reviewable.
+     * - unmatched: the player is gone (plr rows), or the player or class row already has a college. Nothing
+     *   was written and the lookup stays reviewable.
      * - invalid: $college failed validation; nothing was written.
      * - stale: the row is not suggested or unresolved; nothing was written.
      */
@@ -314,52 +339,15 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                 return 'stale';
             }
 
-            $name = self::scalarToString($row['player_name']);
-            if ($row['target_kind'] === 'plr') {
-                $changed = $this->execute(
-                    "UPDATE `ibl_plr` SET `college` = ? WHERE `pid` = ? AND COALESCE(`college`, '') = ''",
-                    'si',
-                    $college,
-                    self::scalarToInt($row['pid'])
+            $result = $row['target_kind'] === 'plr'
+                ? $this->fillPlayer(self::scalarToInt($row['pid']), $college, 'unmatched')
+                : $this->fillProspect(
+                    ProspectName::cut(self::scalarToString($row['player_name'])),
+                    self::scalarToInt($row['draft_year']),
+                    $college
                 );
-                if ($changed === 0) {
-                    return 'unmatched';
-                }
-            } else {
-                $changed = $this->execute(
-                    "UPDATE `ibl_draft_class` SET `college` = ? WHERE `name` = ? AND COALESCE(`college`, '') = ''",
-                    'ss',
-                    $college,
-                    $name
-                );
-                // Approving a second college for a class row that has one would leave
-                // two that disagree, and FillCollegeStep then skips the player.
-                if ($changed === 0 && $this->fetchOne(
-                    "SELECT 1 FROM `ibl_draft_class` WHERE `name` = ? LIMIT 1",
-                    's',
-                    $name
-                ) !== null) {
-                    return 'unmatched';
-                }
-                // The draft year keeps an older player with the same name out.
-                $draftYear = self::scalarToInt($row['draft_year']);
-                $match = $this->fetchOne(
-                    "SELECT COUNT(*) AS `n` FROM `ibl_plr`
-                     WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
-                    'si',
-                    $name,
-                    $draftYear
-                );
-                if ($match !== null && self::scalarToInt($match['n']) === 1) {
-                    $changed += $this->execute(
-                        "UPDATE `ibl_plr` SET `college` = ?
-                         WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
-                        'ssi',
-                        $college,
-                        $name,
-                        $draftYear
-                    );
-                }
+            if ($result === 'shared' || $result === 'unmatched') {
+                return $result;
             }
 
             $this->execute(
@@ -371,12 +359,82 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                 $id
             );
 
-            // A draft-class lookup is approved even when no player changed:
-            // FillCollegeStep and enqueueDraftClassMissingCollege re-read approved
-            // lookups, so the college is still used at the next .plr import or
-            // class upload.
-            return $changed > 0 ? 'approved' : 'approved_later';
+            return $result;
         });
+    }
+
+    /**
+     * Write $college to the one player and the one class row that hold a draft_class
+     * lookup's name. Returns the approve() result, before the lookup itself is saved.
+     */
+    private function fillProspect(string $name, int $draftYear, string $college): string
+    {
+        // The queue holds a name because a class re-upload renumbers every row. Two
+        // people with the name cannot be told apart, so write neither.
+        $shared = $this->fetchOne(
+            'SELECT 1 AS `shared` FROM (' . ProspectName::SHARED_NAMES_SQL . ') s
+             WHERE s.nm = ? AND s.y = ? LIMIT 1',
+            'si',
+            $name,
+            $draftYear
+        );
+        if ($shared !== null) {
+            return 'shared';
+        }
+
+        $prospect = $this->fetchOne(
+            "SELECT `id`, COALESCE(`college`, '') AS `college` FROM `ibl_draft_class` WHERE LEFT(`name`, 32) = ?
+             AND ? = " . ProspectName::CLASS_YEAR_SQL,
+            'si',
+            $name,
+            $draftYear
+        );
+        // The draft year keeps an older player with the same name out.
+        $player = $this->fetchOne(
+            "SELECT `pid`, COALESCE(`college`, '') AS `college` FROM `ibl_plr` WHERE `name` = ? AND `draftyear` = ? LIMIT 1",
+            'si',
+            $name,
+            $draftYear
+        );
+        // Approving a second college would leave two that disagree, and FillCollegeStep
+        // then skips the player.
+        foreach ([$prospect, $player] as $holder) {
+            if ($holder !== null && $holder['college'] !== '') {
+                return 'unmatched';
+            }
+        }
+        if ($prospect === null && $player === null) {
+            // FillCollegeStep and enqueueDraftClassMissingCollege re-read approved lookups.
+            return 'approved_later';
+        }
+
+        $result = 'unmatched';
+        if ($prospect !== null) {
+            $changed = $this->execute(
+                "UPDATE `ibl_draft_class` SET `college` = ? WHERE `id` = ? AND COALESCE(`college`, '') = ''",
+                'si',
+                $college,
+                self::scalarToInt($prospect['id'])
+            );
+            $result = $changed === 1 ? 'approved_prospect' : 'unmatched';
+        }
+
+        return $player === null
+            ? $result
+            : $this->fillPlayer(self::scalarToInt($player['pid']), $college, $result);
+    }
+
+    /** Fill one player's blank college. Returns 'approved', or $otherwise when no row changed. */
+    private function fillPlayer(int $pid, string $college, string $otherwise): string
+    {
+        $changed = $this->execute(
+            "UPDATE `ibl_plr` SET `college` = ? WHERE `pid` = ? AND COALESCE(`college`, '') = ''",
+            'si',
+            $college,
+            $pid
+        );
+
+        return $changed === 1 ? 'approved' : $otherwise;
     }
 
     /**

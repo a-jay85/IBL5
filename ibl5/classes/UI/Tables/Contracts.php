@@ -166,9 +166,10 @@ class Contracts implements ContractsTableInterface
     {
         $player = $row['player'];
         $isCashPlayer = $row['isCashRow'] || str_contains($player->getName() ?? '', '|');
-        $hasRookieOption = !$isCashPlayer && $player->canRookieOption($season->phase);
+        $canActOnContract = !$isCashPlayer && !$player->isOnWaivers();
+        $hasRookieOption = $canActOnContract && $player->canRookieOption($season->phase);
         // Pass $season so eligibility reflects the incoming season's state during Draft / Free Agency.
-        $hasExtension = !$isCashPlayer && !$hasRookieOption && $player->canRenegotiateContract($season);
+        $hasExtension = $canActOnContract && !$hasRookieOption && $player->canRenegotiateContract($season);
 
         $hintActionUrl = '';
         $hintActionLabel = '';

@@ -13,24 +13,29 @@ namespace Validation;
 class CommonValidator
 {
     /**
-     * Validates that a player belongs to the specified team
+     * Validates that a player belongs to the specified team and is not on waivers
      *
      * @param object&\Player\Player $player Player object with teamName, position, and name properties
      * @param string $userTeamName The team name to validate against
      */
     public static function validatePlayerOwnership(\Player\Player $player, string $userTeamName): ValidationResult
     {
-        /** @var \Player\Player $player */
         if ($player->getTeamName() !== $userTeamName) {
-            $position = $player->getPosition() ?? '';
-            $name = $player->getName() ?? '';
-            $playerDescription = ($position !== '' && $name !== '')
-                ? "{$position} {$name}"
-                : "This player";
+            return ValidationResult::failure('Sorry, ' . self::describePlayer($player) . ' is not on your team.');
+        }
 
-            return ValidationResult::failure("Sorry, {$playerDescription} is not on your team.");
+        if ($player->isOnWaivers()) {
+            return ValidationResult::failure('Sorry, ' . self::describePlayer($player) . ' is on waivers.');
         }
 
         return ValidationResult::success();
+    }
+
+    private static function describePlayer(\Player\Player $player): string
+    {
+        $position = $player->getPosition() ?? '';
+        $name = $player->getName() ?? '';
+
+        return ($position !== '' && $name !== '') ? "{$position} {$name}" : 'This player';
     }
 }

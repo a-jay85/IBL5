@@ -19,7 +19,7 @@ paths:
   - "ibl5/tests/e2e/vr-manual-rows.ts"
   - "ibl5/tests/e2e/manual-rows.spec.ts"
   - "ibl5/playwright.manual-rows.config.ts"
-last_verified: 2026-12-26
+last_verified: 2027-01-01
 ---
 
 # Visual-review PRs

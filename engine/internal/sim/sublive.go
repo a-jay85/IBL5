@@ -260,16 +260,20 @@ const refillRecords = 15
 // league records there (0x4e03bc to 0x4e03e6), not the game roster, and starts
 // one record early. Team N gets the last record of team N-1, then its own first
 // 14. Nothing checks who dressed, so a player who came in hurt can be put on the
-// floor.
+// floor. The last record of a team held no player in any recorded league file,
+// so no one dressed for the other team has been seen here.
 //
 // A player off the game roster has no rates and no energy in JSB: the league
 // load zeroes them and the game setup fills them only for the roster. A player
 // who dressed earlier in the same JSB process may keep old rates. The engine
 // cannot see that, so he gets zeros too.
+//
+// A stand-in record number says nothing about JSB's record order, so it leaves
+// the pool empty.
 func (t *teamState) buildRefillPool(allPlayers []bundle.Player) {
 	first := (t.teamID - 1) * franchiseRecords
 	for _, p := range allPlayers {
-		if p.Ordinal <= 0 || p.Ordinal < first || p.Ordinal >= first+refillRecords {
+		if p.StandInOrdinal || p.Ordinal <= 0 || p.Ordinal < first || p.Ordinal >= first+refillRecords {
 			continue
 		}
 		if dressed, ok := t.playerByPID[p.PID]; ok {
@@ -289,23 +293,33 @@ func (t *teamState) buildRefillPool(allPlayers []bundle.Player) {
 	slices.SortStableFunc(t.refillPool, func(a, b bundle.Player) int { return a.Ordinal - b.Ordinal })
 }
 
-// withoutRates returns the player with every per-game rate at zero. Composites
-// is set and the count ratings are cleared so that no rating stand-in fills a
-// zero back in.
+// withoutRates returns the player with every per-game rate at zero. JSB's league
+// load clears the rates (+0xD3C to +0xDF4), the teammate term (+0x350) and the
+// energy (+0xDFC). The ratings read from the .plr and the injury rating (+0xDF8)
+// stay, so they stay here too.
+//
+// A zero count over real minutes makes a zero rate, so no rating stand-in fills
+// it back in. That needs at least one minute. FGP is the stand-in for D60 and
+// D64, so it goes too.
 func withoutRates(p bundle.Player) bundle.Player {
-	return bundle.Player{
-		PID: p.PID, Name: p.Name, TeamID: p.TeamID, Ordinal: p.Ordinal, Pos: p.Pos,
-		OO: p.OO, OD: p.OD, DriveOff: p.DriveOff, DD: p.DD,
-		PO: p.PO, PD: p.PD, TransOff: p.TransOff, TD: p.TD,
-		Composites: true,
-	}
+	p.D60, p.D64, p.D68, p.D80 = 0, 0, 0, 0
+	p.D70, p.D78, p.D90, p.DB0, p.DB8 = 0, 0, 0, 0, 0
+	p.DC0, p.DD0, p.DD8, p.DE0, p.DE8, p.DF0 = 0, 0, 0, 0, 0, 0
+	p.DefAST48, p.NonMatchedTerm, p.Stamina = 0, 0, 0
+	p.Composites = true
+
+	p.RealLifeFGA, p.RealLife3GA, p.RealLifeFTA = 0, 0, 0
+	p.RealLifeORB, p.RealLifeSTL, p.RealLifeTVR = 0, 0, 0
+	p.RealLifeMIN = max(p.RealLifeMIN, 1)
+	p.FGP = 0
+	return p
 }
 
 // rosterOrderPicks ports the refill that closes the sweep (0x4e0328 to
 // 0x4e0496): the first five named players in record order who are short of six
 // fouls, one per slot. It reads no injury, depth or energy, and draws nothing.
-// A slot with nobody left stays 0. A bundle without record numbers uses the game
-// roster instead of the records.
+// A slot with nobody left stays 0. A bundle without real record numbers uses the
+// game roster instead of the records.
 func (t *teamState) rosterOrderPicks() [5]int {
 	var picks [5]int
 	n := 0

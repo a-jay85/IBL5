@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
@@ -69,7 +70,9 @@ func TestRefillUndressedPlayerHasNoRates(t *testing.T) {
 	for i := 1; i <= 6; i++ {
 		ps = append(ps, bundle.Player{
 			PID: i, Name: "P", TeamID: 1, Ordinal: i, DCCanPlayInGame: 1,
-			Stamina: 30, RealLifeMIN: 2000, DF0: 4, D90: 9, DefAST48: 3, STL: 50, OD: 7,
+			Stamina: 30, RealLifeMIN: 2000, RealLifeGP: 80, DF0: 4, D90: 9, D64: 480, DefAST48: 3, DE0: 3,
+			RealLifeFGA: 900, RealLife3GA: 200, RealLifeSTL: 90, RealLifeTVR: 120, STL: 50, TVR: 50, FGA: 50, FGP: 50,
+			OD: 7, MatchupRating: 80, Clutch: 3, Consistency: 4, DF8: 2,
 		})
 	}
 	ps[1].InjuryGames = 45
@@ -80,11 +83,26 @@ func TestRefillUndressedPlayerHasNoRates(t *testing.T) {
 	if !ok || hurt.PID != 2 {
 		t.Fatalf("slot 2 holds %d, want the hurt player 2", hurt.PID)
 	}
-	if hurt.DF0 != 0 || hurt.D90 != 0 || hurt.DefAST48 != 0 || hurt.STL != 0 || hurt.RealLifeMIN != 0 || hurt.energy != 0 {
+	if hurt.DF0 != 0 || hurt.DefAST48 != 0 || hurt.energy != 0 {
 		t.Errorf("hurt player kept a rate: %+v", hurt)
 	}
-	if hurt.OD != 7 {
-		t.Errorf("OD = %d, want his own 7", hurt.OD)
+	// The sim's own rate reads, so a rating stand-in shows up as a rate.
+	rookie := hurt
+	rookie.Player = withoutRates(bundle.Player{STL: 50, TVR: 50, FGA: 50, FGP: 50})
+	for _, p := range []onCourt{hurt, rookie} {
+		for name, got := range map[string]float64{
+			"steal": stealRollSTL(p), "career steal": stlRate(p), "steal-roll turnover": stealRollTOV(p),
+			"turnover": tovRate(p), "2pt attempt": twoPARate(p), "2pt weight": twoPtBucketWeight(p),
+			"3pt weight": threePtBucketWeight(p), "3pt attempt": threePARate(p), "2pt make": computeD64Base(p),
+			"putback make": putbackValue2pt(p), "free throw": shotValueFT(p),
+		} {
+			if got != 0 {
+				t.Errorf("%s rate = %v, want 0", name, got)
+			}
+		}
+	}
+	if hurt.OD != 7 || hurt.MatchupRating != 80 || hurt.Clutch != 3 || hurt.Consistency != 4 || hurt.DF8 != 2 {
+		t.Errorf("hurt player lost one of his own ratings: %+v", hurt)
 	}
 	tm.drainAndRecover(90)
 	tm.finalizeMinutes()
@@ -96,5 +114,89 @@ func TestRefillUndressedPlayerHasNoRates(t *testing.T) {
 	}
 	if ps[1].DF0 != 4 {
 		t.Error("the caller's player was changed")
+	}
+}
+
+// Made-up record numbers are in pid order, not JSB's record order. The refill
+// then uses the game roster, so a player the GM sat stays off the floor.
+func TestRefillIgnoresStandInRecordNumbers(t *testing.T) {
+	ps := make([]bundle.Player, 0, 7)
+	for i := 1; i <= 7; i++ {
+		ps = append(ps, bundle.Player{PID: i, Name: "P", TeamID: 1, DCCanPlayInGame: 1, Stamina: 30, RealLifeMIN: 2000})
+	}
+	ps[0].DCCanPlayInGame = 0
+	ps[2].InjuryGames = 9
+	tm := newTeamState(withStandInOrdinals(ps), 1, true)
+	if got, want := tm.rosterOrderPicks(), [5]int{2, 4, 5, 6, 7}; got != want {
+		t.Fatalf("picks = %v, want %v", got, want)
+	}
+	if len(tm.undressed) != 0 {
+		t.Errorf("undressed = %v, want none", tm.undressed)
+	}
+}
+
+// An undressed player's stats count in the total of the team he is playing for
+// and in no player line. Player 70 dresses for team 1 and is also picked by team
+// 2's refill, so each stat follows the team on the event.
+func TestUndressedStatsCountOnlyInTeamTotal(t *testing.T) {
+	visitor := rosterMeta{teamID: 1, players: []playerMeta{{PID: 70, GameMIN: 20}}}
+	home := rosterMeta{
+		teamID: 2, isHome: true,
+		players:   []playerMeta{{PID: 1, GameMIN: 30}, {PID: 2}},
+		undressed: map[int]bool{2: true, 70: true},
+	}
+	events := []result.Event{
+		{Kind: result.EventTurnover, TeamID: 2, PlayerID: 70},
+		{Kind: result.EventTurnover, TeamID: 1, PlayerID: 70},
+		{Kind: result.EventFoul, TeamID: 2, PlayerID: 2},
+		{Kind: result.EventRebound, TeamID: 2, PlayerID: 2},
+		{Kind: result.EventSteal, TeamID: 1, PlayerID: 70, DefenderID: 2},
+		{Kind: result.EventBlock, TeamID: 1, PlayerID: 70, DefenderID: 70},
+		{Kind: result.EventShotMake, Period: 1, TeamID: 2, PlayerID: 1, AssistID: 70, ShotType: result.ShotTwoPoint},
+		{Kind: result.EventFreeThrow, Period: 1, TeamID: 2, PlayerID: 70, FTAttempts: 2, FTMade: 1},
+	}
+	players, teams := aggregateBoxes(events, visitor, home)
+	wantPlayers := []result.PlayerBox{
+		{PID: 70, GameMIN: 20, GameTOV: 1},
+		{PID: 1, GameMIN: 30, Game2GM: 1},
+		{PID: 2},
+	}
+	if !reflect.DeepEqual(players, wantPlayers) {
+		t.Errorf("player rows = %+v, want %+v", players, wantPlayers)
+	}
+	wantTeams := []result.TeamBox{
+		{TeamID: 1, GameTOV: 1, OT: []int{}},
+		{
+			TeamID: 2, IsHome: true, Q1: 3, OT: []int{}, Game2GM: 1, GameFTM: 1, GameFTA: 2, GameDRB: 1,
+			GameAST: 1, GameSTL: 1, GameTOV: 1, GameBLK: 1, GamePF: 1,
+		},
+	}
+	if !reflect.DeepEqual(teams, wantTeams) {
+		t.Errorf("team rows = %+v, want %+v", teams, wantTeams)
+	}
+}
+
+// Over a season with real record numbers, a row with no minutes carries no
+// stats, and each team's quarters add up to the points in its totals.
+func TestSeasonBoxesHoldWithUndressedPlayers(t *testing.T) {
+	err := RunSeason(multiDateBundle(t), seasonSeed, func(g result.GameResult) error {
+		for _, p := range g.PlayerBoxes {
+			if zero := (result.PlayerBox{PID: p.PID, Pos: p.Pos}); p.GameMIN == 0 && p != zero {
+				t.Errorf("row with no minutes has stats: %+v", p)
+			}
+		}
+		for _, tb := range g.TeamBoxes {
+			got := tb.Q1 + tb.Q2 + tb.Q3 + tb.Q4
+			for _, ot := range tb.OT {
+				got += ot
+			}
+			if want := 2*tb.Game2GM + 3*tb.Game3GM + tb.GameFTM; got != want {
+				t.Errorf("team %d quarters add to %d, totals to %d", tb.TeamID, got, want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

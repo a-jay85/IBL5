@@ -59,10 +59,10 @@ type teamState struct {
 	playerByPID map[int]bundle.Player
 
 	// refillPool is the players the closing refill can pick, in .plr record
-	// order (buildRefillPool). Empty on a bundle without record numbers.
+	// order (buildRefillPool). Empty on a bundle without real record numbers.
 	refillPool []bundle.Player
 	// undressed holds the refillPool players who are not on roster. JSB lists no
-	// box line for them.
+	// box line for them, and their stats count only in the team total.
 	undressed map[int]bool
 
 	// sweeps counts the substitution sweeps that set this team's lineup.

@@ -30,6 +30,7 @@ interface TradeValidatorInterface
      * IMPORTANT BEHAVIORS:
      *  - Filters out zero/empty values before checking minimum
      *  - Returns invalid if ANY non-zero value is below 100
+     *  - Returns invalid if ANY value is above TradeValidator::MAX_CASH_PER_SEASON (2000 itself is legal)
      *  - Validates user and partner cash separately with specific error messages
      *  - Empty cash arrays are valid (no cash being sent)
      */

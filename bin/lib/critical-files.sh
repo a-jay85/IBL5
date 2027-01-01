@@ -318,13 +318,13 @@ cf_fence_unbalanced() {
 # cf_parse_section (below), which normalises absolute paths.
 cf_parse_section_raw() {
     cf_section "$1" | grep -E "$CF_LINE_PATTERN" | while IFS= read -r line; do
-        path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
-        [ -z "$path" ] && continue
+        file_path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
+        [ -z "$file_path" ] && continue
         rest=$(printf '%s\n' "$line" | sed -E 's/`[^`]*`//g')
         if cf_is_exempt "$rest"; then
-            printf 'EXEMPT:%s\n' "$path"
+            printf 'EXEMPT:%s\n' "$file_path"
         else
-            printf 'MUST_APPEAR:%s\n' "$path"
+            printf 'MUST_APPEAR:%s\n' "$file_path"
         fi
     done
 }

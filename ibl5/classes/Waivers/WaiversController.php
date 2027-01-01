@@ -119,7 +119,8 @@ class WaiversController implements WaiversControllerInterface
 
         $season = ($this->season ??= \Season\SharedSeason::get($this->db));
 
-        if (!$season->areWaiversAllowed()) {
+        // Olympics skips the closed page so the Olympics refusal shows in every phase.
+        if (!$this->leagueContext->isOlympics() && !$season->areWaiversAllowed()) {
             \PageLayout\PageLayout::header();
             $responder = new \Api\Response\HtmlResponder();
             $responder->html($this->view->renderWaiversClosed());
@@ -190,6 +191,17 @@ class WaiversController implements WaiversControllerInterface
      */
     private function displayWaiverForm(array $userInfo, string $action): void
     {
+        // backlog#2689: the form loads the IBL team from the Olympics tables, which hold no
+        // such team, and throws. Show the refusal instead of the form.
+        if ($this->leagueContext->isOlympics()) {
+            $refusalHtml = $this->view->renderOlympicsRefusal();
+
+            \PageLayout\PageLayout::header();
+            (new \Api\Response\HtmlResponder())->html($refusalHtml);
+            \PageLayout\PageLayout::footer();
+            return;
+        }
+
         $rawDisplay = $this->request->request('display');
         $display = is_string($rawDisplay) ? $rawDisplay : 'ratings';
         $username = is_string($userInfo['username'] ?? null) ? $userInfo['username'] : '';

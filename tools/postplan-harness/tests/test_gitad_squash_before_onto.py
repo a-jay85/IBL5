@@ -403,6 +403,28 @@ def _make_linear_branch(n):
     return d, fork_sha, branch, _rev(d, "HEAD")
 
 
+@pytest.mark.parametrize("pushed", [False, True])
+def test_squash_keeps_an_unpushed_scan_config_commit(pushed):
+    """The squash takes the first subject, which would hide that an agent wrote the change."""
+    d, fork_sha, branch, _ = _make_linear_branch(2)
+    try:
+        _write(d, ".gitleaks.toml", "# b\n")
+        _sh(d, "add", "-A")
+        _sh(d, "commit", "-m", "fix(review): address thread 1 - x")
+        tip = _rev(d, "HEAD")
+        if pushed:
+            _sh(d, "update-ref", f"refs/remotes/origin/{branch}", tip)
+        g = LiveGit(d)
+        new, note, fatal = g._squash_merge_range_for_replay(fork_sha, branch, tip, include_linear=True)
+        assert fatal is False
+        assert bool(new) is pushed
+        assert ("secret-scan config" in note) is not pushed
+        assert (g.head() == tip) is not pushed
+    finally:
+        _cleanup_tmp(branch)
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_linear_squash_net_diff_is_byte_identical():
     d, fork_sha, branch, tip = _make_linear_branch(3)
     try:

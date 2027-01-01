@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import public_cut
 from .conflict import UNRESOLVABLE_LOCKFILE, _CONFLICT_MARKER_PAT
 
 LOCKFILE_REGEN_TIMEOUT = 600  # seconds; bun/composer resolve over the network
@@ -83,7 +84,7 @@ def regen_lockfile(
     except FileNotFoundError:
         raise LockfileRegenError(f"{prefix}regen failed: {cmd}: command not found)")
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-300:]
+        tail = public_cut.cut((proc.stderr or proc.stdout or "").strip(), 300, tail=True)
         raise LockfileRegenError(
             f"{prefix}regen failed: {cmd} exit {proc.returncode}: {tail})")
 

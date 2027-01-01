@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_h
                              docs_refresh_path_ok, docs_refresh_rules_date_only,
                              manual_testing_clearance, all_rows_ticked,
                              manual_testing_verdict)
-from harness.classify import _neutralize_checkboxes
+from harness.plain_brackets import plain_brackets
 from harness.classify import classify, GOLDEN_PATH as CLS_GOLDEN_PATH, JSB_CAPTURE_PREFIX
 from harness.manual_rows import ManualRow, _assert_no_sentinel, render_rows
 from harness.state import Classification, Finding, HarnessError
@@ -553,10 +554,10 @@ def test_narrow_row_shape():
     cond1 = next(c for c in evaluate(inputs(pr_body=_BODY_BARE_BULLET)).conditions
                  if c.number == 1)
     assert cond1.blocked
-    # Neutralized bullet: run the real classify transform instead of hand-writing the
-    # `- (x)` form, so a change to _neutralize_checkboxes' output shape fails here
+    # Neutralized bullet: run the real transform instead of hand-writing the
+    # `- (x)` form, so a change to plain_brackets' output shape fails here
     # rather than leaving the predicate silently untested.
-    neutralized = _neutralize_checkboxes("## Manual Testing\n\n- [x] **Row 1** — a\n")
+    neutralized = plain_brackets("## Manual Testing\n\n- [x] **Row 1** — a\n")
     assert "- (x) **Row 1**" in neutralized
     assert not all_rows_ticked(neutralized)
     cond1 = next(c for c in evaluate(inputs(pr_body=neutralized)).conditions
@@ -911,87 +912,29 @@ def test_condition_19_never_releases_other_holds():
     assert {c.number for c in d.holds} == {3}
 
 
-# --- condition (9): up-migration-only scan with merge-danger deference ---------------------------
+# --- condition (18): destructive-SQL scan surface ------------------------------------------------
 
-_C9_HOLD = ["destructive/schema-tightening migration in realized diff"]
-
-
-def _c9_cls(*files):
-    """files: (path, [added lines]). Real headers, built through classify()."""
-    from harness.classify import classify, files_from_diff
+def _md_derive(*files):
+    """files: (path, [added lines]). Merge danger over a diff with real headers."""
+    from harness.merge_danger import derive_merge_danger
     diff = "".join(
         f"diff --git a/{p} b/{p}\n+++ b/{p}\n@@ -0,0 +1,{len(ls)} @@\n" + "".join(f"+{l}\n" for l in ls)
         for p, ls in files)
-    return classify(files_from_diff(diff), diff)
+    return derive_merge_danger([("A", p) for p, _ in files], diff, [], lambda p: None)
 
 
-def _c9(*files, state="ONE-WAY"):
-    from harness.armable import deterministic_safety_holds
-    return deterministic_safety_holds(_c9_cls(*files), "chore: x", merge_danger_state=state)
+def test_merge_danger_ignores_destructive_text_in_schema_dump_and_class_php():
+    d = _md_derive(("ibl5/migrations/300_x.sql", ["CREATE TABLE x (id INT);"]),
+                   ("ibl5/docs/schema/current-schema.sql", ["DROP TABLE IF EXISTS `x`;"]),
+                   ("ibl5/classes/X.php", ['$db->query("DROP TABLE x");']))
+    assert d.door == "two-way"
+    assert d.triggers == ()
 
 
-_C9_ADDITIVE = ("ibl5/migrations/300_x.sql", ["CREATE TABLE x (id INT);"])
-
-
-def test_condition_9_ignores_schema_dump_drop_with_additive_migration():
-    assert _c9(_C9_ADDITIVE,
-               ("ibl5/docs/schema/current-schema.sql", ["DROP TABLE IF EXISTS `x`;"])) == []
-
-
-def test_condition_9_ignores_destructive_text_in_php_and_md():
-    assert _c9(_C9_ADDITIVE,
-               ("ibl5/classes/X.php", ['$db->query("DROP TABLE x");']),
-               ("ibl5/docs/x.md", ["DROP COLUMN y"])) == []
-
-
-def test_condition_9_ignores_rollback_line_comment():
-    assert _c9(("ibl5/migrations/300_x.sql",
-                ["CREATE TABLE x (id INT);", "-- Rollback: DROP TABLE x;"])) == []
-
-
-def test_condition_9_ignores_block_comments():
-    assert _c9(("ibl5/migrations/300_x.sql",
-                ["/* DROP COLUMN y */", "/*", "DROP TABLE x;", "*/"])) == []
-
-
-def test_condition_9_ignores_down_file():
-    assert _c9(_C9_ADDITIVE,
-               ("ibl5/migrations/300_x.down.sql", ["DROP TABLE x;"])) == []
-
-
-def test_condition_9_holds_real_drop_table():
-    assert _c9(("ibl5/migrations/300_x.sql", ["DROP TABLE x;"])) == _C9_HOLD
-
-
-def test_condition_9_holds_drop_column():
-    assert _c9(("ibl5/migrations/300_x.sql", ["ALTER TABLE t DROP COLUMN c;"])) == _C9_HOLD
-
-
-def test_condition_9_holds_truncate_after_trailing_comment():
-    assert _c9(("ibl5/migrations/300_x.sql", ["SELECT 1; -- keep", "TRUNCATE t;"])) == _C9_HOLD
-
-
-def test_condition_9_holds_teardown_named_migration():
-    assert _c9(("ibl5/migrations/300_teardown.sql", ["DROP TABLE x;"])) == _C9_HOLD
-
-
-def test_condition_9_holds_drop_inside_string_literal():
-    assert _c9(("ibl5/migrations/300_x.sql",
-                ["INSERT INTO t VALUES ('DROP TABLE x');"])) == _C9_HOLD
-
-
-def test_condition_9_holds_unterminated_block_comment():
-    assert _c9(("ibl5/migrations/300_x.sql", ["/* DROP TABLE x;"])) == _C9_HOLD
-
-
-def test_condition_9_defers_to_two_way():
-    assert _c9(("ibl5/migrations/300_x.sql", ["DROP TABLE x;"]), state="TWO-WAY") == []
-
-
-def test_condition_9_default_state_fails_closed():
-    from harness.armable import deterministic_safety_holds
-    cls = _c9_cls(("ibl5/migrations/300_x.sql", ["DROP TABLE x;"]))
-    assert deterministic_safety_holds(cls, "chore: x") == _C9_HOLD
+def test_merge_danger_holds_drop_inside_string_literal():
+    d = _md_derive(("ibl5/migrations/300_x.sql", ["INSERT INTO t VALUES ('DROP TABLE x');"]))
+    assert d.door == "one-way"
+    assert d.triggers == ("destructive-migration:ibl5/migrations/300_x.sql",)
 
 
 # --- condition (2): only Important findings hold ---------------------------------
@@ -1114,3 +1057,11 @@ def test_docs_refresh_rules_date_only_rejects_other_edits(body):
 def test_docs_refresh_rules_date_only_rejects_missing_section_and_non_rules_path():
     assert not docs_refresh_rules_date_only(_RULES_X, None)
     assert not docs_refresh_rules_date_only("ibl5/docs/a.md", "x")
+
+
+@pytest.mark.parametrize("case_id,ticked", [("near-miss-ticked-row", False),
+                                            ("before-near-miss-ticked", True)])
+def test_all_rows_ticked_false_with_open_box_before(case_id, ticked):
+    corpus = Path(__file__).parent / "fixtures" / "manual_testing_gate_corpus.json"
+    bodies = {c["id"]: c["body"] for c in json.loads(corpus.read_text(encoding="utf-8"))}
+    assert all_rows_ticked(bodies[case_id]) is ticked

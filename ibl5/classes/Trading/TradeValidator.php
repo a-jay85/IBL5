@@ -24,6 +24,9 @@ use Validation\ValidationResultWithContext;
  */
 class TradeValidator implements TradeValidatorInterface
 {
+    /** Most cash one team may send in any one season of a trade. */
+    public const MAX_CASH_PER_SEASON = 2000;
+
     protected \mysqli $db;
     protected TradeAssetRepositoryInterface $assetRepository;
     protected TradeFormRepositoryInterface $formRepository;
@@ -51,6 +54,14 @@ class TradeValidator implements TradeValidatorInterface
 
         if ($filteredPartnerSendsCash !== [] && min($filteredPartnerSendsCash) < 100) {
             return ValidationResult::failure('This trade is illegal: the minimum amount of cash that the other team can send in any one season is 100.');
+        }
+
+        if ($filteredUserSendsCash !== [] && max($filteredUserSendsCash) > self::MAX_CASH_PER_SEASON) {
+            return ValidationResult::failure('This trade is illegal: the maximum amount of cash that your team can send in any one season is ' . self::MAX_CASH_PER_SEASON . '.');
+        }
+
+        if ($filteredPartnerSendsCash !== [] && max($filteredPartnerSendsCash) > self::MAX_CASH_PER_SEASON) {
+            return ValidationResult::failure('This trade is illegal: the maximum amount of cash that the other team can send in any one season is ' . self::MAX_CASH_PER_SEASON . '.');
         }
 
         return ValidationResult::success();

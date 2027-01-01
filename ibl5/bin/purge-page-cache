@@ -10,6 +10,8 @@ if (php_sapi_name() !== 'cli') {
 
 $_SERVER['DOCUMENT_ROOT'] = dirname(__DIR__, 2);
 require $_SERVER['DOCUMENT_ROOT'] . '/ibl5/vendor/autoload.php';
+require_once __DIR__ . '/../classes/Bootstrap/LocalClassLoader.php';
+\Bootstrap\LocalClassLoader::register(__DIR__ . '/../classes');
 
 $count = \Cache\PageCache::purge();
 

@@ -9,13 +9,14 @@
 #
 # The marker must be the whole first or last line of the comment, so a comment that
 # quotes the marker mid-body is never found (and never edited or deleted).
+# One trailing claude-attribution footer is dropped before the test (backlog#2699).
 # Only an OWNER/MEMBER/COLLABORATOR or github-actions[bot] comment counts, so a stranger's
 # copy of the marker on this public repo is never edited (backlog#2410).
 
 pr_sticky_find() {   # <pr-number> <marker>  -> prints the comment id, or nothing
     local n="$1" marker="$2"
     PR_STICKY_MARKER="$marker" "${GH_CMD:-gh}" api "repos/{owner}/{repo}/issues/$n/comments" --paginate \
-        --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or (.user.login == "github-actions[bot]" and .user.type == "Bot")) | select((.body // "") | sub("\\s+\\z"; "") | split("\n") | map(sub("\\r\\z"; "")) | (.[0] == env.PR_STICKY_MARKER or .[-1] == env.PR_STICKY_MARKER)) | .id' | head -1 || true
+        --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or (.user.login == "github-actions[bot]" and .user.type == "Bot")) | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | sub("\\s+\\z"; "") | split("\n") | map(sub("\\r\\z"; "")) | (.[0] == env.PR_STICKY_MARKER or .[-1] == env.PR_STICKY_MARKER)) | .id' | head -1 || true
 }
 
 pr_sticky_upsert() { # <pr-number> <marker> <body>

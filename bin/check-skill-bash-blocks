@@ -15,6 +15,14 @@
 # assigns.
 # Rule S: `git` inside `$(...)`, backticks, `<(...)` or `>(...)`, or a `git`
 # command whose own arguments contain one of those openers.
+# Rule D: a variable set to one scratch directory in a bash block and to another
+# in a later block of the same file. A scratch directory is a path under /tmp,
+# /private/tmp, /var/tmp or $TMPDIR, or a `mktemp -d` call. Values that start
+# with a placeholder (`D=<D>`, not `D=/tmp/x/<D>`), re-reads (`d="${D:?...}"`),
+# files with an extension (`/tmp/x.json`), one-command prefixes (`D=/tmp/x cmd`)
+# and two values inside one block do not count. Values are compared as text, so
+# the same `D=$(mktemp -d)` or `D=/tmp/x.$$` in two blocks passes although each
+# run makes a new directory.
 #
 # Fix pattern for new blocks: write a literal `<placeholder>` for a value the
 # model fills in, or guard the variable as `${VAR:?set VAR first}`. Both pass
@@ -80,12 +88,22 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 KEY_END_RE = re.compile(r"[()`|;&<>\n]")
 COMMENT_BOUNDARY = " \t\n;&|()<>"
 ARITH_BOUNDARY = " \t\n;&|"
+# Rule D. A NAME=value word; `NAME+=` and `NAME[i]=` never match.
+PLAIN_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(?!=)")
+DECLARING_COMMANDS = frozenset({"export", "local", "declare", "typeset", "readonly"})
+BRACED_NAME_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+SCRATCH_ROOT_RE = re.compile(r"(?:/(?:private/)?(?:var/)?tmp|\$TMPDIR|\$\{TMPDIR[^}]*\})(?=/|$)")
+MKTEMP_DIR_RE = re.compile(r"(?:\$\(|`)\s*mktemp(?:\s+[^\s)`]+)*?\s+(?:-[A-Za-z]*d[A-Za-z]*|--directory)(?=[\s)`]|$)")
+# `/tmp/x.json` names a file. `/tmp/x.$N` and `/tmp/x.<N>` do not match.
+FILE_SUFFIX_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 
 FIX_HINT = (
     "fix: assign the variable inside the same block, write a literal <placeholder>,\n"
     "or guard it as ${VAR:?set VAR first}. For git, run it on its own line and\n"
     "paste the value, without $(...), backticks or <(...). Each fenced bash block\n"
-    "runs in its own shell (.claude/rules/shell-portability.md)."
+    "runs in its own shell (.claude/rules/shell-portability.md).\n"
+    "For two scratch directories, give the second one its own variable name, or\n"
+    "write the whole value as a <placeholder> for the first."
 )
 
 BASELINE = """\
@@ -486,6 +504,62 @@ def unassigned_hits(lexed):
     return hits
 
 
+def scratch_dir(raw):
+    """The scratch directory an assigned value names, in one spelling, or None."""
+    value = re.sub(r"\s+", " ", raw.replace('"', "").replace("'", ""))
+    value = BRACED_NAME_RE.sub(r"$\1", value)
+    # In `(cd /x && D=/tmp/a)` the last `)` closes the subshell.
+    while value.endswith(")") and value.count(")") > value.count("("):
+        value = value[:-1]
+    if MKTEMP_DIR_RE.match(value):
+        return value
+    value = value.rstrip("/")
+    is_scratch = SCRATCH_ROOT_RE.match(value) and not FILE_SUFFIX_RE.search(value)
+    return value if is_scratch else None
+
+
+def scratch_assignments(lexed):
+    """Return [(name, directory, line)] for depth-0 scratch directory assignments."""
+    code = "".join(lexed.code)
+    found = []
+    for cmd in simple_commands(lexed, lexed.split0):
+        words = cmd.words
+        if cmd.head is not None:
+            a, b = words[cmd.head]
+            # `D=/tmp/x cmd` sets D for that one command only.
+            if cmd.split[a:b] not in DECLARING_COMMANDS:
+                continue
+            words = words[cmd.head + 1:]
+        for a, b in words:
+            m = PLAIN_ASSIGN_RE.match(cmd.split[a:b])
+            directory = scratch_dir(code[a + m.end():b]) if m else None
+            if directory:
+                found.append((m.group(1), directory, lexed.lines[a]))
+    return found
+
+
+def second_dir_hits(lexed, owners):
+    """Rule D: one hit per name per block that leaves the first block's directories.
+
+    owners maps a name to (directories, line) from the file's first block that
+    sets it. This call adds the names it sees for the first time.
+    """
+    by_name = {}
+    for name, directory, line_no in scratch_assignments(lexed):
+        by_name.setdefault(name, []).append((directory, line_no))
+    hits = []
+    for name, found in by_name.items():
+        if name not in owners:
+            owners[name] = ([directory for directory, _ in found], found[0][1])
+            continue
+        directories, first_line = owners[name]
+        for directory, line_no in found:
+            if directory not in directories:
+                hits.append(("D", name, line_no, (directory, directories[0], first_line)))
+                break
+    return hits
+
+
 def shell_blocks(text):
     """Yield (opening line number, [(line number, text)]) for shell fences."""
     fence = None
@@ -525,13 +599,16 @@ def scan(root):
     locations = {}
     for path in files:
         relative = path.relative_to(root).as_posix()
+        owners = {}
         for opened, body in shell_blocks(path.read_text(encoding="utf-8")):
             blocks += 1
             lexed = lex_block(body)
-            for rule, key, line_no in unassigned_hits(lexed) + substitution_hits(lexed):
+            hits = [hit + (None,) for hit in unassigned_hits(lexed) + substitution_hits(lexed)]
+            hits += second_dir_hits(lexed, owners)
+            for rule, key, line_no, detail in hits:
                 row = (relative, rule, key)
                 observed[row] = observed.get(row, 0) + 1
-                locations.setdefault(row, []).append((line_no, opened))
+                locations.setdefault(row, []).append((line_no, opened, detail))
     return files, blocks, observed, locations
 
 
@@ -564,11 +641,15 @@ def report(new, stale, observed, expected, locations, out, backtest=False):
     """Backtest mode drops the block's opening line, so an edit above it still matches the parent run."""
     for row in new:
         path, rule, key = row
-        for line_no, opened in locations[row]:
+        for line_no, opened, detail in locations[row]:
             if rule == "V":
                 message = "[V] $%s read but never assigned in this bash block" % key
                 if not backtest:
                     message += " (block opens at line %d)" % opened
+            elif rule == "D":
+                message = "[D] $%s is set to a second scratch directory: %s, first %s" % (key, detail[0], detail[1])
+                if not backtest:
+                    message += " (line %d)" % detail[2]
             else:
                 message = "[S] git inside a substitution: %s" % key
             out.write("%s:%d: %s\n" % (path, line_no, message))

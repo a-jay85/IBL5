@@ -90,4 +90,13 @@ interface WaiversViewInterface
      * @return string HTML message string
      */
     public function renderWaiversClosed(): string;
+
+    /**
+     * Renders the page shown in Olympics context, where waivers do not exist
+     *
+     * Takes no arguments, so no request value reaches the output.
+     *
+     * @return string HTML with the refusal banner and no form
+     */
+    public function renderOlympicsRefusal(): string;
 }

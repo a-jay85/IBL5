@@ -218,11 +218,11 @@ lookup_one() {
     local src="$WORKDIR/claude.json" err="$WORKDIR/claude.err"
     prompt="$(build_prompt "$claim")"
     name="$(jq -r '.name // ""' <<< "$claim")"
-    ( cd "$WORKDIR" && timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
+    ( cd "$WORKDIR" && timeout --foreground "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
         --model "$CLAUDE_MODEL" --output-format json \
         --tools "WebSearch,WebFetch" --strict-mcp-config --setting-sources "" \
         --allowedTools "WebSearch,WebFetch" ) \
-        > "$src" 2> "$err" || rc=$? # claude-perm-ok: the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
+        > "$src" 2> "$err" || rc=$? # claude-perm-ok(--tools,--allowedTools): the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
     # The classifiers read stdout and stderr together; the JSON parse reads
     # stdout only, so a stderr warning cannot break it.
     out="$(cat "$src" "$err")"

@@ -37,7 +37,9 @@
 # `ibl5/docs/decisions/NNNN-<suffix>` (or four digits) resolves to the changed
 # `ibl5/docs/decisions/<4 digits>-<suffix>`, and a planned
 # `ibl5/migrations/NNN_<suffix>` (or digits) to the changed
-# `ibl5/migrations/<digits>_<suffix>`. The suffix must be identical, the
+# `ibl5/migrations/<digits>_<suffix>`. A migration's undo script gets the same rule
+# inside `ibl5/scripts/undo/`, and never stands in for the migration or the reverse
+# (mirrors _renumbered_undo in conformance.py). The suffix must be identical, the
 # placeholder is literal uppercase, the changed side must be numeric, and
 # exactly one changed path must qualify. A token that is itself in the changed
 # list, or carries `*`, `?` or `[`, gets no tolerance. A resolved token is not a
@@ -85,6 +87,8 @@ fi
 LIB_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=bin/lib/critical-files.sh
 source "$LIB_DIR/critical-files.sh"
+# shellcheck source=bin/lib/plan-matrix-rows.sh
+source "$LIB_DIR/plan-matrix-rows.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -98,11 +102,16 @@ cf_parse_section "$PLAN_FILE" > "$TMP/cf" || true
 sed -E 's/^(MUST_APPEAR|EXEMPT)://' "$TMP/cf" | strip_wt > "$TMP/planned-raw"
 
 # --- matrix test paths join the planned set ---
-# cf_section_named strips fenced blocks width-aware, so a scaffold row inside a
-# fence declares nothing. `\|` becomes the same \001 sentinel the Phase 5.0
-# CLI-row executor uses before the row is split.
-cf_section_named "$PLAN_FILE" "Verification Matrix" \
+# plan_matrix_visible drops the fenced lines of the whole plan before the section
+# is cut out. Cutting first could split a fence and hide the real table below it.
+# A refused plan keeps only its visible rows, which narrows the declared scope.
+# `\|` becomes the same \001 sentinel the Phase 5.0 CLI-row executor uses
+# before the row is split.
+{ plan_matrix_visible "$PLAN_FILE" 2>/dev/null || true; } \
     | awk -F'|' '
+        /^##[ \t]*Verification Matrix/ { sec = 1; next }  # fence-aware: plan_matrix_visible drops fenced lines first
+        /^## / { sec = 0 }
+        !sec { next }
         { gsub(/\\\|/, "\001") }
         {
             n = split($0, f, "|")
@@ -183,12 +192,13 @@ fi
 
 strip_wt < "$CHANGED_ARG" | sed '/^[[:space:]]*$/d' | sort -u > "$TMP/changed"
 
-# resolve_numbered <planned-token> -> prints the one changed ADR or migration
+# resolve_numbered <planned-token> -> prints the one changed ADR, migration or undo script
 # that realises the token under another number; prints nothing for 0 or 2+.
 resolve_numbered() {
     local tok="$1" suffix file_re f hit='' n=0
     local adr_tok_re='^ibl5/docs/decisions/([0-9]{4}|NNNN)-(.+)$'
     local mig_tok_re='^ibl5/migrations/([0-9]+|NNN)_(.+)$'
+    local undo_tok_re='^ibl5/scripts/undo/([0-9]+|NNN)_(.+)$'
     case "$tok" in *'*'* | *'?'* | *'['*) return 0 ;; esac
     if [[ $tok =~ $adr_tok_re ]]; then
         suffix=${BASH_REMATCH[2]}
@@ -196,6 +206,9 @@ resolve_numbered() {
     elif [[ $tok =~ $mig_tok_re ]]; then
         suffix=${BASH_REMATCH[2]}
         file_re='^ibl5/migrations/[0-9]+_(.+)$'
+    elif [[ $tok =~ $undo_tok_re ]]; then
+        suffix=${BASH_REMATCH[2]}
+        file_re='^ibl5/scripts/undo/[0-9]+_(.+)$'
     else
         return 0
     fi

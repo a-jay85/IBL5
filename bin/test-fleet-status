@@ -39,8 +39,8 @@
 #  20  a live runner's details (phase, pid, last progress, log link) print right
 #      under its queue row, and a queued plan gets none. A runner whose plan has
 #      no queue file gets its own row at the top of the queue
-#  21  queue rows carry MODEL / MERGE from the plan's frontmatter, with
-#      bin/automouse/queue's defaults (opus / true) when there is none, and the
+#  21  queue rows carry MODEL from the plan's frontmatter, with
+#      bin/automouse/queue's default (opus) when there is none, and the
 #      plan's title on its own indented line under the row
 #  22  characterization: the AUTOMOUSE QUEUE section sits between its header and
 #      UNACCOUNTED HEADLESS SESSIONS, still counts the 2 stale heartbeats, never
@@ -58,6 +58,8 @@
 #  29  four ended runners -> exactly three rows, newest first, oldest absent;
 #      no ended runner -> no "last stops" header at all
 #  30  a reused pid (alive, not automouse) is ended and reads "unknown"
+#  31  a cloud-build-* job running post-plan in the foreground shows that run's
+#      log, phase and PR through the worktree lock; no live lock -> a plain row
 #
 # Case 13 points FLEET_STATUS_AUTOMOUSE_PLIST at a fixture. Left defaulted it
 # would read the real plist on macOS and take the missing-file branch on CI —
@@ -342,7 +344,6 @@ printf 'plan\n' > "$AM/queue/010-live-plan.md"
 cat > "$AM/queue/020-idle-plan.md" <<'PLAN'
 ---
 impl_model: sonnet
-auto_merge: false
 ---
 # Idle plan title
 PLAN
@@ -432,6 +433,7 @@ while [ $# -gt 0 ]; do
         printf 'demo-slug\t3001\tauto\thttps://github.com/o/r/pull/3001\n'
         printf 'stop-waiting-on-doomed-ci\t3002\tdraft\thttps://github.com/o/r/pull/3002\n'
         printf 'idle-plan\t3003\topen\thttps://github.com/o/r/pull/3003\n'
+        printf 'cloud-slug\t3007\topen\thttps://github.com/o/r/pull/3007\n'
         printf 'live-plan\t3004\topen\thttps://github.com/o/r/pull/3004\n'
         printf 'fixture-wt-branch\t3005\topen\thttps://github.com/o/r/pull/3005\n'
         printf 'resumed-branch\t3006\topen\thttps://github.com/o/r/pull/3006\n'
@@ -567,6 +569,8 @@ if [ -n "\${STUB_SCHEDULED:-}" ]; then
     printf -- '-\t0\tcom.ibl5.demo-recurring\n'
     printf -- '-\t0\tcom.ibl5.wrapped-oneshot\n'
 fi
+# Case 31: a cloud-build wait job, shown only when asked for.
+[ -z "\${STUB_CLOUD_PID:-}" ] || printf '%s\t0\tcom.ibl5.cloud-build-cloud-slug-20260910130000\n' "\$STUB_CLOUD_PID"
 for e in \${STUB_ONESHOT_EPOCHS:-}; do
     printf -- '-\t0\tcom.ibl5.automouse-oneshot-%s\n' "\$e"
 done
@@ -1094,31 +1098,31 @@ assert_has "automouse: attempts surfaced"     "$OUTPUT" 'attempt 2'
 
 # 7 — the lock DIRECTORY marks the plan in progress; no lock reads queued.
 assert_has "queue: lock dir marks plan in progress" \
-    "$OUTPUT" 'live-plan\.md +[^ ]+ +[^ ]+ +in progress'
+    "$OUTPUT" 'live-plan\.md +[^ ]+ +in progress'
 assert_has "queue: unlocked plan reads queued" \
-    "$OUTPUT" 'idle-plan\.md +[^ ]+ +[^ ]+ +queued'
+    "$OUTPUT" 'idle-plan\.md +[^ ]+ +queued'
 # A lock with no live runner is not work in progress.
 assert_has "queue: usage-gate hold with its marker reads paused" \
-    "$OUTPUT" '‖ +paused-plan\.md +[^ ]+ +[^ ]+ +paused \(usage limit\)$'
+    "$OUTPUT" '‖ +paused-plan\.md +[^ ]+ +paused \(usage limit\)$'
 assert_has "queue: usage-gate hold without its marker reads resumed" \
-    "$OUTPUT" '▶ #3006  resumed-plan\.md +[^ ]+ +[^ ]+ +resumed \(post-plan\)$'
+    "$OUTPUT" '▶ #3006  resumed-plan\.md +[^ ]+ +resumed \(post-plan\)$'
 assert_has "queue: resumed hold with no live post-plan reads stale" \
-    "$OUTPUT" '× +resumed-gone-plan\.md +[^ ]+ +[^ ]+ +stale lock \(post-plan gone\)$'
+    "$OUTPUT" '× +resumed-gone-plan\.md +[^ ]+ +stale lock \(post-plan gone\)$'
 assert_has "queue: lock with a dead runner and no hold reads stale" \
-    "$OUTPUT" '× +stale-lock-plan\.md +[^ ]+ +[^ ]+ +stale lock \(runner gone\)$'
+    "$OUTPUT" '× +stale-lock-plan\.md +[^ ]+ +stale lock \(runner gone\)$'
 assert_has "queue: dead lock on a merged PR says the runner clears it" \
-    "$OUTPUT" '× +merged-plan\.md +[^ ]+ +[^ ]+ +PR merged \(runner clears it\)$'
+    "$OUTPUT" '× +merged-plan\.md +[^ ]+ +PR merged \(runner clears it\)$'
 assert_lacks "queue: no dead-runner lock reads in progress" \
     "$OUTPUT" '(paused|resumed|resumed-gone|stale-lock|merged)-plan\.md .*in progress'
 
-# 21 — MODEL / MERGE / TITLE. The bare plan gets bin/automouse/queue's defaults;
+# 21 — MODEL / TITLE. The bare plan gets bin/automouse/queue's defaults;
 # the frontmatter plan gets its own values and its H1.
 assert_has "queue: header row names every column" \
-    "$OUTPUT" '# PR +PLAN +MODEL +MERGE +STATUS$'
-assert_has "queue: bare plan shows the default model and merge" \
-    "$OUTPUT" 'live-plan\.md +opus +true +in progress'
-assert_has "queue: frontmatter model and merge are read" \
-    "$OUTPUT" 'idle-plan\.md +sonnet +false +queued$'
+    "$OUTPUT" '# PR +PLAN +MODEL +STATUS$'
+assert_has "queue: bare plan shows the default model" \
+    "$OUTPUT" 'live-plan\.md +opus +in progress'
+assert_has "queue: frontmatter model is read" \
+    "$OUTPUT" 'idle-plan\.md +sonnet +queued$'
 # The title is the indented line right under its row. Joined to one line because
 # assert_has runs grep -E, which cannot see across lines.
 assert_has "queue: title sits on its own line under the row" \
@@ -1153,7 +1157,7 @@ assert_lacks "queue: a queued plan has no details under it" \
 # 7b — queue ORDER, not alphabetical. live-plan carries prefix 010, so it leads;
 # alphabetically idle-plan would. Collapsed to one line because assert_has runs
 # grep -E, which cannot see across lines.
-QUEUE_ORDER="$(grep -E '(live|idle)-plan\.md +[^ ]+ +[^ ]+ +(queued|in progress)' <<< "$OUTPUT" \
+QUEUE_ORDER="$(grep -E '(live|idle)-plan\.md +[^ ]+ +(queued|in progress)' <<< "$OUTPUT" \
     | sed -E 's/.*(live|idle)-plan\.md.*/\1/' | tr '\n' ' ')"
 assert_has "queue: rows follow queue order, not the alphabet" \
     "$QUEUE_ORDER" '^live idle '
@@ -1298,9 +1302,9 @@ assert_lacks "links: no OSC 8 escapes in a non-tty capture" "$OUTPUT" '\]8;;'
 # vscode://file scheme so the click opens an editor. Patterns use `[^ ]*` to hop
 # the ESC bytes rather than embedding them, since no URI here contains a space.
 assert_has "links: queue row links to the plan file" \
-    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/010-live-plan\.md[^ ]*live-plan\.md[^ ]* +opus +true +in progress'
+    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/010-live-plan\.md[^ ]*live-plan\.md[^ ]* +opus +in progress'
 assert_has "links: queued (unlocked) row links too" \
-    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/020-idle-plan\.md[^ ]*idle-plan\.md[^ ]* +sonnet +false +queued'
+    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/020-idle-plan\.md[^ ]*idle-plan\.md[^ ]* +sonnet +queued'
 # The scheme swap itself. A file:// URI anywhere on the page means some call site
 # was missed, and the whole point is that a click never reaches the OS file-type
 # association. One assertion covers every link at once.
@@ -2001,6 +2005,48 @@ assert_lacks "pr slot: a gh failure blanks every slot" \
     "$OUT_GH_FAIL" '#300[0-9]'
 assert_has "pr slot: a gh failure keeps the row aligned" \
     "$OUT_GH_FAIL" '● post-plan         postplan-now-demo-slug-'
+
+# ── 31: post-plan under a cloud-build job ──────────────────────────────────────
+# bin/cloud-build runs post-plan-now --foreground, so no postplan-now-* label exists. The
+# worktree lock names the run. Its pid is a child of the job.
+CLOUD_REPO="$TMP/cloud-repo"
+git init -q "$CLOUD_REPO"
+git -C "$CLOUD_REPO" symbolic-ref HEAD refs/heads/cloud-slug
+sleep 120 & CLOUD_RUN_PID=$!
+CLOUD_RUN="cloud-slug-20260910-140000-$CLOUD_RUN_PID"
+mkdir -p "$OUT/live-$CLOUD_RUN" "$OUT/live-cloud-slug-20260910-120000-$CLOUD_RUN_PID"
+printf '[14:00:01] phase6: CLOUD-PROGRESS\n' > "$OUT/live-$CLOUD_RUN/audit.log"
+printf '[12:00:01] phase1: OLD-CLOUD-PROGRESS\n' > "$OUT/live-cloud-slug-20260910-120000-$CLOUD_RUN_PID/audit.log"
+printf 'cloud log line\n' > "$LOGS/post-plan-now-$CLOUD_RUN.log"
+printf 'old\n' > "$LOGS/post-plan-now-cloud-slug-20260910-120000-$CLOUD_RUN_PID.log"
+cloud_row() {  # [NAME=value ...]: the cloud-build row and its detail lines
+    run_fleet STUB_CLOUD_PID="$$" FLEET_STATUS_WORKTREE_REPO="$CLOUD_REPO" "$@" \
+        | grep -A2 'cloud-build-cloud-slug-20260910130000'
+}
+CLOUD_WAITING="$(cloud_row)"
+mkdir "$CLOUD_REPO/.git/post-plan-now.lock"
+echo "$CLOUD_RUN_PID" > "$CLOUD_REPO/.git/post-plan-now.lock/pid"
+CLOUD_LIVE="$(cloud_row FLEET_STATUS_FORCE_LINKS=1)"
+mv "$OUT/live-$CLOUD_RUN" "$OUT/hidden"
+CLOUD_LOG_ONLY="$(cloud_row FLEET_STATUS_FORCE_LINKS=1)"
+mv "$OUT/hidden" "$OUT/live-$CLOUD_RUN"
+# The holder is alive but this job did not start it.
+echo "$PPID" > "$CLOUD_REPO/.git/post-plan-now.lock/pid"
+CLOUD_OTHER="$(cloud_row)"
+kill "$CLOUD_RUN_PID" 2>/dev/null
+wait "$CLOUD_RUN_PID" 2>/dev/null
+echo "$CLOUD_RUN_PID" > "$CLOUD_REPO/.git/post-plan-now.lock/pid"
+CLOUD_DEAD="$(cloud_row)"
+assert_has "cloud-build: waiting job shows its PR" "$CLOUD_WAITING" '● cloud +#3007  cloud-build-cloud-slug-'
+assert_has "cloud-build: live post-plan named as post-plan" "$CLOUD_LIVE" '● post-plan +.*#3007.* +cloud-build-cloud-slug-'
+assert_has "cloud-build: live post-plan shows its phase" "$CLOUD_LIVE" 'phase6: CLOUD-PROGRESS'
+assert_has "cloud-build: live post-plan links its audit log" "$CLOUD_LIVE" "live-$CLOUD_RUN/audit\.log"
+assert_has "cloud-build: before the first phase it links the post-plan log" \
+    "$CLOUD_LOG_ONLY" "post-plan-now-$CLOUD_RUN\.log"
+assert_has "cloud-build: before the first phase it shows the log line" "$CLOUD_LOG_ONLY" 'cloud log line'
+assert_has "cloud-build: a run it did not start is not its own" "$CLOUD_OTHER" '● cloud '
+assert_lacks "cloud-build: a run it did not start lends no phase" "$CLOUD_OTHER" 'CLOUD-PROGRESS'
+assert_has "cloud-build: a dead lock holder is no run" "$CLOUD_DEAD" '● cloud '
 
 # ── paused jobs section ────────────────────────────────────────────────────────
 PAUSED_BLOCK="$(sed -n '/PAUSED JOBS/,$p' <<< "$OUTPUT")"

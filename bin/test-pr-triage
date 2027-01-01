@@ -8,6 +8,14 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+BODY_HOLD_ONLY=0
+UI_SIGNOFF_ONLY=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--body-hold-only) BODY_HOLD_ONLY=1 ;;
+    1:--ui-signoff) UI_SIGNOFF_ONLY=1 ;;
+    *) echo "Usage: bin/test-pr-triage [--body-hold-only | --ui-signoff]" >&2; exit 2 ;;
+esac
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
@@ -83,6 +91,9 @@ case "$1 $2" in
       *actions/runs/*/jobs*) id="$(printf '%s' "$*" | sed -E 's#.*/actions/runs/([0-9]+)/jobs.*#\1#')"
                        if [ -f "$FIX/jobs-$id.rc" ]; then exit "$(cat "$FIX/jobs-$id.rc")"; fi
                        if [ -f "$FIX/jobs-$id.json" ]; then cat "$FIX/jobs-$id.json"; else echo '{"jobs":[]}'; fi ;;
+      *actions/runs/*) id="$(printf '%s' "$*" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')"
+                       if [ -f "$FIX/run-$id.json" ]; then cat "$FIX/run-$id.json"; else echo '{}'; fi
+                       if [ -f "$FIX/run-$id.rc" ]; then exit "$(cat "$FIX/run-$id.rc")"; fi ;;
       *check-runs/*/annotations*) id="$(printf '%s' "$*" | sed -E 's#.*/check-runs/([0-9]+)/annotations.*#\1#')"
                        if [ -f "$FIX/annotations-$id.rc" ]; then exit "$(cat "$FIX/annotations-$id.rc")"; fi
                        if [ -f "$FIX/annotations-$id.json" ]; then cat "$FIX/annotations-$id.json"; else echo '[]'; fi ;;
@@ -213,6 +224,164 @@ status_json() {
                    created_at: "2026-10-25T02:02:43Z", updated_at: "2026-10-25T02:02:43Z"}]}'
 }
 STATUS_EMPTY_JSON='{"state":"pending","statuses":[],"total_count":0}'
+
+# --- UG: a green human-signoff status from the gate's own run clears the UI path hold
+# (backlog#2708, live case PR #4715). Every other status shape keeps the hold. ---
+UG_RUNS="https://github.com/a-jay85/IBL5-test/actions/runs"
+
+# ug_pr <num> <status-state> <target-url> [context] [description]: fixtures for one unlabeled UI-path PR
+# whose head has green Tests/E2E check runs and human-signoff only as a commit status.
+# Prints the PR object.
+ug_pr() {
+    local sha; sha="$(printf '%040d' "$1")"
+    checks_json success success success \
+        | jq -c 'del(.check_runs[] | select(.name == "human-signoff"))' > "$FIX/checks-$sha.json"
+    status_json "$2" "${4:-human-signoff}" 1 "${5-verdict: pass}" \
+        | jq --arg u "$3" '.statuses[0].target_url = $u' > "$FIX/status-$sha.json"
+    echo '[[{"filename":"ibl5/classes/Standings/StandingsView.php","status":"modified"}]]' \
+        > "$FIX/rest-files-$1.json"
+    pr_json "$1" BLOCKED "$BODY_CLEAR"
+}
+
+# ug_run <run-id> <path> <head-branch> <event>: one runs-API payload (fields from run 49476956501).
+ug_run() {
+    jq -n --argjson id "$1" --arg p "$2" --arg b "$3" --arg e "$4" \
+        '{id: $id, path: $p, head_branch: $b, event: $e}' > "$FIX/run-$1.json"
+}
+
+ui_signoff_cases() {
+    local gate=".github/workflows/human-signoff.yml" n
+    FIX="$(mktemp -d -p "$TMP")"
+    ug_run 9001 "$gate" master workflow_run
+    ug_run 9005 ".github/workflows/other.yml" master workflow_run
+    ug_run 9006 "$gate" feature-x workflow_run
+    ug_run 9007 "$gate" master pull_request
+    ug_run 9008 "$gate" master workflow_run
+    echo 1 > "$FIX/run-9008.rc"
+    ug_run 9017 "$gate" master workflow_dispatch
+    {
+        ug_pr 301 success "$UG_RUNS/9001"
+        ug_pr 302 pending "$UG_RUNS/9001"
+        ug_pr 303 failure "$UG_RUNS/9001"
+        ug_pr 304 error   "$UG_RUNS/9001"
+        ug_pr 305 success "$UG_RUNS/9005"
+        ug_pr 306 success "$UG_RUNS/9006"
+        ug_pr 307 success "$UG_RUNS/9007"
+        ug_pr 308 success "$UG_RUNS/9008"
+        ug_pr 309 success "$UG_RUNS/9001/attempts/1"
+        ug_pr 310 success "https://github.com/someone-else/IBL5-test/actions/runs/9001"
+        ug_pr 311 success "$UG_RUNS/9001" "human-signoff pending"
+        ug_pr 312 success "$UG_RUNS/9001"
+        ug_pr 313 success "$UG_RUNS/9001"
+        ug_pr 314 success "$UG_RUNS/9001"
+        ug_pr 315 success "$UG_RUNS/9001"
+        ug_pr 316 success "$UG_RUNS/9001"
+        ug_pr 317 success "$UG_RUNS/9017"
+        # 319 and 320 rest on the human-approved label, which this PR no longer carries.
+        ug_pr 319 success "$UG_RUNS/9001" human-signoff "verdict: keep"
+        ug_pr 320 success "$UG_RUNS/9001" human-signoff "verdict: record"
+        ug_pr 321 success "$UG_RUNS/9001" human-signoff "verdict: drop"
+        ug_pr 322 success "$UG_RUNS/9001" human-signoff ""
+    } | jq -s . > "$FIX/prs.json"
+    # 311, 312, 316: a green human-signoff CHECK RUN, so only the status rule can hold them.
+    for n in 311 312 316; do
+        checks_json success success success > "$FIX/checks-$(printf '%040d' "$n").json"
+    done
+    rm -f "$FIX/status-$(printf '%040d' 312).json"
+    echo 1 > "$FIX/rest-files-rc-313"
+    checks_json success success failure > "$FIX/checks-$(printf '%040d' 314).json"
+    for n in 315 316; do
+        local f; f="$FIX/status-$(printf '%040d' "$n").json"
+        if [ "$n" = 315 ]; then jq '.statuses += .statuses | .total_count = 2' "$f" > "$f.new"
+        else jq '.total_count = 2' "$f" > "$f.new"; fi
+        mv "$f.new" "$f"
+    done
+
+    run_triage "$FIX" --arm
+    assert_match  "UG1 green gate status is ARMABLE"      '^ARMABLE$'                    "$(row_bucket "$OUT" 301)"
+    assert_absent "UG1 no UI hold token"                  '^#301  .*ui-awaiting-signoff' "$OUT"
+    assert_match  "UG2 dispatched gate run is ARMABLE"    '^ARMABLE$'                    "$(row_bucket "$OUT" 317)"
+    for n in 302 303 304 305 306 307 308 309 310 311 312 314 315 316 319 320 322; do
+        assert_match "UG3 #$n keeps the UI hold" "^#$n  .*ui-awaiting-signoff" "$OUT"
+    done
+    assert_match  "UG2 a drop verdict is ARMABLE"         '^ARMABLE$'                    "$(row_bucket "$OUT" 321)"
+    assert_match  "UG4 classifier error is never cleared" '^#313  .*ui-classifier-error' "$OUT"
+    assert_match  "UG5 only 301, 317 and 321 are armed"   '^301,317,321$' \
+        "$(awk '$1 == "pr" && $2 == "merge" { print $3 }' "$FIX/calls.log" | sort -n | paste -sd, -)"
+    assert_status "UG exit 0" 0 "$ST"
+
+    # The status read fails: a green check run alone never clears the hold.
+    FIX="$(mktemp -d -p "$TMP")"
+    ug_run 9001 "$gate" master workflow_run
+    ug_pr 318 success "$UG_RUNS/9001" | jq -s . > "$FIX/prs.json"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' 318).json"
+    echo 1 > "$FIX/status-rc"
+    run_triage "$FIX" --arm
+    assert_match  "UG6 unreadable status keeps the UI hold" '^#318  .*ui-awaiting-signoff' "$OUT"
+    assert_absent "UG6 never arms" '^pr merge' "$(cat "$FIX/calls.log")"
+}
+
+[ "$BODY_HOLD_ONLY" = 1 ] || ui_signoff_cases
+# --ui-signoff stops after the UG cases, so a mutation check finishes inside its time limit.
+[ "$UI_SIGNOFF_ONLY" = 0 ] || h_done
+
+# --- BH: body holds. DNM counts only as a whole word outside the plan-checks block (backlog#2581) ---
+# bh_run <pr-number> <text>  — an otherwise armable PR whose body opens with this text, run
+# under --arm.
+bh_run() {
+    FIX="$(mktemp -d -p "$TMP")"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' "$1").json"
+    local body="$2"$'\n\n'"$BODY_CLEAR" key
+    pr_json "$1" BLOCKED "$body" | jq -s . > "$FIX/prs.json"
+    # Manual-testing clearance reads GitHub's HTML by body hash. Text above the section does
+    # not change its verdict, so one short page stands in for a recorded render. The reader
+    # opens the body in text mode, which turns CRLF into LF before hashing.
+    key="$(printf '%s' "${body//$'\r'/}" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    printf '%s\n' '<h2>Manual Testing</h2><p>No manual testing needed (covered by automated tests).</p>' > "$FIX/$key.html"
+    IBL5_MANUAL_HTML_FIXTURES="$FIX" run_triage "$FIX" --arm
+}
+# bh_held <name> <pr-number> <text> / bh_arms <name> <pr-number> <text>
+bh_held() {
+    bh_run "$2" "$3"
+    assert_match  "$1 bucket=HELD" '^HELD$'    "$(row_bucket "$OUT" "$2")"
+    assert_match  "$1 body-hold"   'body-hold' "$OUT"
+    assert_absent "$1 never arms"  'pr merge'  "$(cat "$FIX/calls.log")"
+}
+bh_arms() {
+    bh_run "$2" "$3"
+    assert_match  "$1 bucket=ARMABLE" '^ARMABLE$'               "$(row_bucket "$OUT" "$2")"
+    assert_absent "$1 no body-hold"   'body-hold'               "$OUT"
+    assert_match  "$1 arms"           "^pr merge $2 --squash --auto" "$(cat "$FIX/calls.log")"
+}
+BH_BEGIN='<!-- plan-checks:begin -->'
+BH_END='<!-- plan-checks:end -->'
+BH_B64='eJzFdnM64QmFzZQ+dnM/Zm9v=='
+BH_BLOCK="$BH_BEGIN"$'\n'"$BH_B64"$'\n'"$BH_END"
+
+bh_arms "BH1 base64 dnM in the block"           101 "$BH_BLOCK"
+bh_arms "BH2 base64 dnM in a CRLF block"        102 "$BH_BEGIN"$'\r\n'"$BH_B64"$'\r\n'"$BH_END"$'\r\n'
+bh_arms "BH3 letters around dnM, no block"      103 $'blob eJzFdnM64Qm end'
+bh_held "BH4 DNM on its own line"               104 $'DNM'
+bh_held "BH5 lowercase dnm: with punctuation"   105 $'**dnm:** wait for the sim'
+bh_held "BH6 DNM before a closed block"         106 $'DNM\n\n'"$BH_BLOCK"
+bh_held "BH7 DNM after a closed block"          107 "$BH_BLOCK"$'\n\nDNM'
+bh_held "BH8 DNM after an unclosed begin"       108 "$BH_BEGIN"$'\nDNM'
+bh_held "BH9 DNM after a begin named in prose"  109 $'The `'"$BH_BEGIN"$'` marker opens it.\nDNM\n'"$BH_END"
+bh_held "BH10 DNM between two begin lines"      110 "$BH_BEGIN"$'\nDNM\n'"$BH_BLOCK"
+bh_held "BH11 human reviewer beside a block"    111 $'Needs a human reviewer.\n\n'"$BH_BLOCK"
+
+# BH12: when the strip itself fails, the whole body is still searched.
+BH_AWK="$(command -v awk)"
+cat > "$TMP/stubs/awk" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *plan-checks:begin*) exit 1 ;; esac
+exec "$BH_AWK" "\$@"
+STUB
+chmod +x "$TMP/stubs/awk"
+bh_held "BH12 DNM when the strip fails"         112 $'DNM'
+rm -f "$TMP/stubs/awk"
+
+[ "$BODY_HOLD_ONLY" = 0 ] || h_done
 
 # --- C1: DRAFT + cleared + green under --arm is NOT-MERGEABLE ---
 FIX="$(mktemp -d -p "$TMP")"
@@ -554,9 +723,9 @@ OUT="$(hp_check_reasons <<< "$(checks_json success success failure)")"
 assert_status "H10 sign-off-only failure -> nothing" 0 "${#OUT}"
 
 H_GREEN="$(checks_json success success success)"
-OUT="$(hp_live_reasons DIRTY HELD "golden-changed ui-awaiting-signoff" "$H_GREEN" "manual-testing rows unticked")"
+OUT="$(hp_live_reasons DIRTY HELD "golden-changed ui-awaiting-signoff" "$H_GREEN" "open box in or around Manual Testing")"
 assert_match  "H11 DIRTY reason"                     '^merge conflict \(DIRTY\)$'          "$OUT"
-assert_match  "H11 manual-testing reason"            '^manual-testing rows unticked$'      "$OUT"
+assert_match  "H11 manual-testing reason"            '^open box in or around Manual Testing$'      "$OUT"
 assert_absent "H11 old catch-all reason gone"        'rows unresolved'                     "$OUT"
 assert_match  "H11 HOLDS token golden-changed"       '^golden-changed$'                    "$OUT"
 assert_match  "H11 HOLDS token ui-awaiting-signoff" '^ui-awaiting-signoff$'            "$OUT"
@@ -567,7 +736,7 @@ assert_status "H11 clean PR -> nothing"              0 "${#OUT}"
 # shellcheck source=bin/lib/pr-armable.sh
 source "$SCRIPT_DIR/lib/pr-armable.sh"
 OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\n- [ ] click the button\n')")"
-assert_match  "H-MT1 unchecked box -> rows unticked"   '^manual-testing rows unticked$' "$OUT"
+assert_match  "H-MT1 unchecked box in the section"     '^open box in or around Manual Testing$' "$OUT"
 OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\nRan it locally.\n')")"
 assert_match  "H-MT2 prose, no sentinel -> no rows"    '^manual-testing section has no sentinel and no ticked rows$' "$OUT"
 OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\nNo manual testing needed - covered by e2e tests.\n')" "bin/foo.sh")"
@@ -1666,6 +1835,29 @@ assert_match  "K6 flattened label found"     'live-run: com\.ibl5\.postplan-now-
 assert_absent "K6 decoy slug not matched"    'card-309-extra' "$OUT"
 assert_absent "K6 other fleet PR not matched" 'fleet-3099' "$OUT"
 
+# K6b: a --foreground run has no label; the worktree lock is its only sign
+k_fixture 309
+: > "$FIX/launchctl.txt"
+git init -q "$FIX/lockwt"
+mkdir -p "$FIX/lockwt/.git/post-plan-now.lock"
+echo "$$" > "$FIX/lockwt/.git/post-plan-now.lock/pid"
+printf 'worktree %s\nHEAD abc\nbranch refs/heads/feat/card-309\n\n' "$FIX/lockwt" > "$FIX/wtl.txt"
+PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 309
+assert_match  "K6b lock shown as live"       "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+# A mid-rebase worktree is listed as detached; the rebase's head-name names its branch.
+mkdir -p "$FIX/lockwt/.git/rebase-merge"
+echo "refs/heads/feat/card-309" > "$FIX/lockwt/.git/rebase-merge/head-name"
+printf 'worktree %s\nHEAD abc\ndetached\n\n' "$FIX/lockwt" > "$FIX/wtl-detached.txt"
+PR_TRIAGE_WTL="$FIX/wtl-detached.txt" run_triage "$FIX" --card 309
+assert_match  "K6b rebasing worktree live"   "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+assert_match  "K6b rebasing worktree path"   '^worktree: .*/lockwt$' "$OUT"
+rm -rf "$FIX/lockwt/.git/rebase-merge"
+sleep 0 & k6_dead=$!
+wait "$k6_dead"
+echo "$k6_dead" > "$FIX/lockwt/.git/post-plan-now.lock/pid"
+PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 309
+assert_match  "K6b stale lock reads none"    '^live-run: none$' "$OUT"
+
 # K7: visual URLs from comments, worktree from the porcelain seam
 k_fixture 310
 jq -n '[{author_association:"NONE",body:"Visual review: https://a-jay85.github.io/IBL5/pr-310/index.html and more"}]' > "$FIX/comments-310.json"
@@ -2325,6 +2517,22 @@ SZ_BEFORE="$(git -C "$SZ_REPO" status --porcelain)"
 SZ_BOTH="$(review_size_tree "$SZ_REPO" HEAD)"
 [ "$SZ_BOTH" -gt "$((SZ_EDIT + 1000))" ] && pass "SZ4 untracked file counts" || failcase "SZ4 untracked file counts - got $SZ_BOTH after $SZ_EDIT"
 assert_status "SZ4 status unchanged" "$SZ_BEFORE" "$(git -C "$SZ_REPO" status --porcelain)"
+# A same-size edit made in the second git wrote the index still counts. touch pins both mtimes, and
+# the two settings turn off the ctime and inode checks, which touch cannot set.
+SZ_RACE="$(mktemp -d -p "$TMP")"
+git init -q "$SZ_RACE"
+git -C "$SZ_RACE" config user.name t
+git -C "$SZ_RACE" config user.email t@example.com
+git -C "$SZ_RACE" config core.trustctime false
+git -C "$SZ_RACE" config core.checkStat minimal
+echo a > "$SZ_RACE/a"
+touch -t 202001010000 "$SZ_RACE/a"
+git -C "$SZ_RACE" add a
+git -C "$SZ_RACE" commit -qm base
+echo b > "$SZ_RACE/a"
+touch -t 202001010000 "$SZ_RACE/a" "$SZ_RACE/.git/index"
+SZ_SAME="$(review_size_tree "$SZ_RACE" HEAD)"
+[ "$SZ_SAME" -gt 0 ] && pass "SZ4 same-second edit counts" || failcase "SZ4 same-second edit counts - got $SZ_SAME"
 
 # SZ5: the commit measure equals git's own diff, and an absent commit returns 1.
 git -C "$SZ_REPO" add a new

@@ -1508,6 +1508,61 @@ case_loop_hold_queued_plan() {
     h_contains "queued plan: note names the item" "$(slurp "$S/log/inbox-note.argv")" "queue route-fix"
 }
 
+# native_repo: $S/jsbnative as a git repo. NATIVE_IN is a commit on its HEAD, and
+# NATIVE_OUT is a commit on a branch HEAD does not contain.
+native_repo() {
+    local r="$S/jsbnative"
+    git init -q -b main "$r"
+    pr_git "$r" commit -q --allow-empty -m landed
+    NATIVE_IN=$(git -C "$r" rev-parse HEAD)
+    pr_git "$r" checkout -q -b open
+    pr_git "$r" commit -q --allow-empty -m "not landed"
+    NATIVE_OUT=$(git -C "$r" rev-parse HEAD)
+    pr_git "$r" checkout -q main
+    pr_git "$r" commit -q --allow-empty -m later
+}
+
+case_loop_targets_native_landed() {
+    sandbox targets_landed
+    native_repo
+    local mark='**jsb-native commit:**' none="loop target: none" held="loop target: tools/parity_loop/"
+    local cf=('## Critical Files' '- `jsb-native/tools/parity_loop/route.py`, `tools/vm/x.py` (new)')
+    targets "landed" 1 "$none" '## Outcome' "$mark $NATIVE_IN" "${cf[@]}"
+    targets "landed, Outcome last" 1 "$none" "${cf[@]}" '## Outcome' "$mark $NATIVE_IN"
+    # The plan's IBL5 half still holds, on the same line or another one.
+    targets "landed, engine on the same line" 0 "loop target: engine/" \
+        '## Outcome' "$mark $NATIVE_IN" '## Critical Files' '- `tools/vm/x.py`,`engine/sim.go`'
+    targets "landed, watcher path below" 0 "loop target: bin/jsb-" \
+        '## Outcome' "$mark $NATIVE_IN" "${cf[@]}" '- `bin/jsb-parity-watch`'
+    targets "landed, IBL5 tools/jsb-parity" 0 "loop target: tools/jsb-parity/" \
+        '## Outcome' "$mark $NATIVE_IN" '## Critical Files' '- `tools/jsb-parity/x.py`'
+    # Anything short of a commit the running checkout has keeps the hold.
+    targets "no commit line" 0 "$held" '## Outcome' 'x' "${cf[@]}"
+    targets "pending" 0 "$held" '## Outcome' "$mark pending" "${cf[@]}"
+    targets "not on HEAD" 0 "$held" '## Outcome' "$mark $NATIVE_OUT" "${cf[@]}"
+    targets "unknown commit" 0 "$held" '## Outcome' "$mark ${NATIVE_IN//[0-9a-f]/0}" "${cf[@]}"
+    targets "short sha" 0 "$held" '## Outcome' "$mark ${NATIVE_IN:0:12}" "${cf[@]}"
+    targets "text after the sha" 0 "$held" '## Outcome' "$mark $NATIVE_IN or later" "${cf[@]}"
+    targets "two commit lines" 0 "$held" '## Outcome' "$mark $NATIVE_IN" "$mark pending" "${cf[@]}"
+    targets "outside Outcome" 0 "$held" '## Notes' "$mark $NATIVE_IN" "${cf[@]}"
+    rm -rf "$S/jsbnative"
+    targets "no checkout" 0 "$held" '## Outcome' "$mark $NATIVE_IN" "${cf[@]}"
+}
+
+case_loop_hold_queued_plan_native_landed() {
+    hold_sandbox hold_queued_landed
+    native_repo
+    loop_queued
+    printf '\n## Outcome\n\n**jsb-native commit:** %s\n' "$NATIVE_OUT" >> "$S/automouse/queue/001-route-fix.md"
+    run_watch
+    held "queued plan, not landed" "queue route-fix tools/parity_loop/"
+    # The same plan once its commit is in the checkout the loop runs from.
+    pr_git "$S/jsbnative" merge -q --no-edit open
+    reset_logs
+    run_watch
+    fires "queued plan, landed"
+}
+
 case_loop_hold_automouse_run() {
     hold_sandbox hold_automouse
     printf '4242 bash bin/automouse/run plan foul-fix\n' > "$S/fix/pgrep-lf"
@@ -1555,6 +1610,38 @@ case_loop_hold_postplan_planless_worktree() {
     postplan_job wt-new
     run_wt_watch
     held "planless post-plan, untracked" "post-plan wt-new bin/jsb-"
+}
+
+# wt_lock <worktree> <pid>: the lock a post-plan-now --foreground run holds. No label is made.
+wt_lock() { mkdir "$1/.git/post-plan-now.lock"; echo "$2" > "$1/.git/post-plan-now.lock/pid"; }
+
+case_loop_hold_postplan_foreground() {
+    local w dead
+    hold_sandbox hold_fg_live
+    w=$(planless_wt fg-fix)
+    git -C "$w" symbolic-ref HEAD refs/heads/fg-branch
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    wt_lock "$w" "$$"
+    run_wt_watch
+    held "foreground post-plan, no label" "post-plan fg-branch bin/jsb-"
+    hold_sandbox hold_fg_dead
+    w=$(planless_wt fg-fix)
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    ( : ) & dead=$!
+    wait "$dead"
+    wt_lock "$w" "$dead"
+    run_wt_watch
+    fires "foreground post-plan that died"
+    hold_sandbox hold_fg_own
+    w=$(planless_wt own-dir)
+    git -C "$w" symbolic-ref HEAD refs/heads/jsb-port-pl-0005
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    wt_lock "$w" "$$"
+    run_wt_watch
+    fires "foreground post-plan of the loop's own branch"
 }
 
 case_loop_hold_postplan_planless_no_hold() {

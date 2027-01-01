@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +20,8 @@ NOW = 1_790_000_000
 DAY = 86400
 SHA_A = "a" * 40
 SHA_B = "b" * 40
+_GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                      "GIT_OBJECT_DIRECTORY")
 
 
 # ---------------------------------------------------------------------------
@@ -487,6 +491,38 @@ def test_replay_clone_hides_future_history(tmp_path):
         assert (rc.plans_dir / ".drafts").is_dir()
 
 
+def test_replay_clone_ignores_inherited_git_dir(tmp_path, monkeypatch):
+    repo, a, b, c = _abc_repo(tmp_path)
+    _git_out(repo, "worktree", "add", "-q", "-b", "caller", str(tmp_path / "wt"), c)
+    refs = _git_out(repo, "for-each-ref")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git" / "worktrees" / "wt"))
+    try:
+        with pe.ReplayClone(repo, b) as rc:
+            pass
+    finally:
+        monkeypatch.delenv("GIT_DIR")
+        assert _git_out(repo, "for-each-ref") == refs
+
+
+def test_launch_worker_drops_inherited_git_location(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeProc:
+        pid = 4242
+
+        def __init__(self, argv, **kw):
+            seen.update(kw["env"])
+
+    for name in _GIT_LOCATION_VARS:
+        monkeypatch.setenv(name, str(tmp_path / "caller"))
+    monkeypatch.setattr(pe.subprocess, "Popen", FakeProc)
+    spec = {"case_id": "c1", "run": 1, "cache_dir": str(tmp_path), "corpus": "c.json",
+            "repo": str(tmp_path), "model": "m", "timeout": 1, "source_root": str(tmp_path)}
+    assert pe.launch_worker(spec) == 4242
+    assert seen["PYTHONPATH"].startswith(str(pe.HARNESS_DIR))
+    assert not set(_GIT_LOCATION_VARS) & set(seen)
+
+
 def test_replay_clone_prunes_future_objects(tmp_path):
     repo, a, b, c = _abc_repo(tmp_path)
     subprocess.run(["git", "-C", str(repo), "gc", "-q"], check=True)
@@ -558,6 +594,131 @@ def test_canned_plan_passes_check_plan():
         r = subprocess.run([str(REPO_ROOT / tool), str(plan)], cwd=str(REPO_ROOT),
                            capture_output=True, text=True)
         assert r.returncode == 0, (tool, r.stdout, r.stderr)
+
+
+def _probe(tmp_path, check_plan_body):
+    """Run overlay_probe on a tiny repo whose working-tree bin/check-plan has this body."""
+    repo = _mk_repo(tmp_path)
+    for rel, text in {
+        "bin/check-plan": "#!/usr/bin/env bash\n" + check_plan_body,
+        "bin/check-plan-staleness": "#!/usr/bin/env bash\nexit 0\n",
+        pe.CANNED_PLAN: "# canned\n",
+    }.items():
+        p = repo["root"] / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        p.chmod(0o755)
+    return pe.overlay_probe(repo["root"], {"cases": [_mk_case(base_sha=repo["base"])]})
+
+
+@pytest.mark.parametrize("body, needle", [
+    ('source "$(dirname "$0")/lib/gone.sh"\necho "check-plan: OK"\nexit 0\n', "lib/gone.sh"),
+    ('set -u\nx="$(echo "$GONE_VAR")" || true\necho "check-plan: OK"\nexit 0\n', "GONE_VAR"),
+])
+def test_overlay_probe_fails_on_shell_error_at_rc0(tmp_path, body, needle):
+    errors = _probe(tmp_path, body)
+    assert len(errors) == 1, errors
+    assert "bin/check-plan rc=0" in errors[0]
+    assert needle in errors[0]
+
+
+def test_overlay_probe_ignores_ordinary_stderr(tmp_path):
+    body = ('echo "[N] checked 1 row(s) across 1 matrix block(s)" >&2\n'
+            'echo "WARN plan.md: line 12: near the cap" >&2\nexit 0\n')
+    assert _probe(tmp_path, body) == []
+
+
+def test_overlay_probe_reports_nonzero_rc(tmp_path):
+    errors = _probe(tmp_path, 'echo "check-plan: 1 violation" >&2\nexit 1\n')
+    assert len(errors) == 1 and "rc=1: check-plan: 1 violation" in errors[0]
+
+
+HARNESS_PKG = "tools/postplan-harness/harness"
+# "$SCRIPT_DIR/lib/x.sh", "$REPO_ROOT/bin/x", "$(cd ... && pwd)/lib/x" and
+# "$pkg/harness/x.py" all match.
+_GATE_REF_RE = re.compile(r'(?:\$\{?[A-Za-z_]+\}?|\))"?/((?:bin/|lib/|harness/)*\w[\w.-]*)')
+# Gate [NC] runs these two for a size advisory. A replay clone has no master ref,
+# so that gate skips before it reaches them.
+_NOT_IN_SURFACE = {"bin/check-rules-byte-budget", "bin/test-architect-contract-split"}
+
+
+def _module_refs(rel):
+    """Harness modules that one harness module needs before it can be imported."""
+    out = set()
+    for node in ast.parse((REPO_ROOT / rel).read_text()).body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            names = [node.module] if node.module else [a.name for a in node.names]
+            out.update(f"{HARNESS_PKG}/{n.replace('.', '/')}.py" for n in names)
+    return out
+
+
+def _gate_refs(rel):
+    """Files that one gate loads: under bin/ by a directory variable, or a harness module."""
+    if rel.startswith(f"{HARNESS_PKG}/"):
+        return _module_refs(rel)
+    out = set()
+    for line in (REPO_ROOT / rel).read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for m in _GATE_REF_RE.finditer(line):
+            for cand in (m[1], f"{os.path.dirname(rel)}/{m[1]}", f"bin/{m[1]}", f"bin/lib/{m[1]}",
+                         f"tools/postplan-harness/{m[1]}"):
+                if cand.startswith(("bin/", f"{HARNESS_PKG}/")) and (REPO_ROOT / cand).is_file():
+                    out.add(cand)
+                    break
+    return out
+
+
+def test_surface_covers_every_file_the_gates_load():
+    surface = set(pe.expand_surface(pe.worktree_lister(REPO_ROOT)))
+    queue = ["bin/check-plan", "bin/check-plan-staleness", "bin/plan-tier-hint"]
+    seen = set(queue)
+    while queue:
+        new = _gate_refs(queue.pop()) - _NOT_IN_SURFACE - seen
+        seen |= new
+        queue.extend(new)
+    assert "bin/lib/workflow-wiring.sh" in seen  # the scan still finds a known source line
+    assert f"{HARNESS_PKG}/jsb_proof.py" in seen  # and a harness module a gate imports
+    assert f"{HARNESS_PKG}/planfile.py" in seen  # and what that module imports
+    assert sorted(seen - surface) == []
+
+
+def test_surface_covers_every_shared_doc_the_architect_reads():
+    docs = [".claude/skills/plan/SKILL.md", ".claude/skills/plan/_architect-contract.md",
+            ".claude/agents/plan-architect.md", ".claude/agents/plan-architect-sonnet.md",
+            ".claude/agents/plan-architect-xhigh.md"]
+    cited = set()
+    for rel in docs:
+        cited.update(re.findall(r"\.claude/review-shared/[\w.-]+\.md",
+                                (REPO_ROOT / rel).read_text()))
+    assert ".claude/review-shared/_engineering-principles.md" in cited
+    assert sorted(cited - set(pe.PLAN_SURFACE_ENTRIES)) == []
+
+
+def test_surface_runs_alone_in_an_empty_repo(tmp_path):
+    """No base commit can lack a gate file when the surface alone runs clean."""
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    pe.overlay_surface(REPO_ROOT, clone)
+    _commit(clone, "base", NOW, {"README.md": "x\n"})
+    text = (REPO_ROOT / pe.CANNED_PLAN).read_text()
+    assert text.count("## Critical Files\n") == 1
+    plan = tmp_path / "plan.md"
+    # A tooling-only change target makes gate [OC] call bin/outcome-verdict.
+    plan.write_text(text.replace("## Critical Files\n",
+                                 "## Critical Files\n\n- `bin/check-plan`\n"))
+    r = subprocess.run([str(clone / "bin/check-plan"), str(plan)], cwd=str(clone),
+                       capture_output=True, text=True)
+    assert pe.shell_errors(r.stderr) == []
+    assert "[OC]" not in r.stdout + r.stderr
+    assert "[JCL]" not in r.stdout + r.stderr
+    # jsb-native work with no commit line must still be reported. Gate [JCL] skips itself
+    # without a message when its harness module is absent.
+    plan.write_text(text.replace("## Critical Files\n",
+                                 "## Critical Files\n\n- `tools/vm/run.py` (new)\n"))
+    r = subprocess.run([str(clone / "bin/check-plan"), str(plan)], cwd=str(clone),
+                       capture_output=True, text=True)
+    assert "[JCL] the plan shows jsb-native work" in r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------------------

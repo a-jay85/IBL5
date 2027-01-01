@@ -74,6 +74,9 @@ var recordingGoldens = []struct {
 	// 0 recorded minutes.
 	{name: "rec-20261231-2339", file: "rec-20261231-2339.golden.json.gz", presses: 57, games: 212, loads: []int{1, 45},
 		zeroMinPoints: map[[3]int]int{{43, 0, 9}: 2}},
+	// 24 playoff dates, every game of one postseason, from the first round to the
+	// finals: 15 series. The recording starts after the regular season.
+	{name: "rec-20270101-1702", file: "rec-20270101-1702.golden.json.gz", presses: 33, games: 76, loads: []int{1}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and

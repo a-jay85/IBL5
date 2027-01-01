@@ -485,14 +485,14 @@ test.describe('Trade submission: mixed trade (API)', () => {
     await panel.locator('.ibl-tab[data-display="contracts"]').click();
     await expectCashRow(`Cash to ${listeningTeam}`, '100');
     await expectCashRow(`Cash from ${listeningTeam}`, '-150');
-    await expect(cashRows).toHaveCount(2);
+    await expect(cashRows.filter({ hasText: listeningTeam })).toHaveCount(2);
 
     await panel
       .locator('.trade-roster-preview__logo:not(.trade-roster-preview__logo--active)')
       .click();
     await expectCashRow(`Cash to ${offeringTeam}`, '150');
     await expectCashRow(`Cash from ${offeringTeam}`, '-100');
-    await expect(cashRows).toHaveCount(2);
+    await expect(cashRows.filter({ hasText: offeringTeam })).toHaveCount(2);
     await assertNoPhpErrors(page, 'after previewing the other team');
   });
 

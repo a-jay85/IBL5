@@ -162,14 +162,15 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
      * @param array<string, string|list<string>> $get
      * @return array<string, mixed>
      */
-    private function invoke(array $get): array
+    private function invoke(array $get, ?\Season\Season $season = null): array
     {
         $_GET = $get;
         ob_start();
         $handler = new \Trading\TradeRosterPreviewApiHandler(
             $this->db,
             new \Trading\TradeAssetRepository($this->db),
-            self::TEAM_ID
+            self::TEAM_ID,
+            $season
         );
         $handler->handle();
         $json = (string) ob_get_clean();
@@ -607,5 +608,45 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
         $select = $this->captionSelectFor(['display' => 'split', 'split' => 'not-a-split']);
 
         self::assertSame('ratings', $this->selectedValue($select));
+    }
+
+    // ── Cash lands under the season it was offered for ─────────────
+
+    #[DataProvider('cashYearPhaseProvider')]
+    public function testCashShowsUnderItsOwnSeasonInEveryPhase(string $phase, string $startYear, string $expected): void
+    {
+        $season = new \Season\Season($this->db);
+        $season->phase = $phase;
+
+        $decoded = $this->invoke([
+            'teamid' => '99',
+            'display' => 'contracts',
+            'userTeam' => 'CharTest',
+            'partnerTeam' => 'CharPartner',
+            'userTeamId' => '99',
+            'cashStartYear' => $startYear,
+            'cashEndYear' => '6',
+            'userCash2' => '100',
+            'userCash3' => '33',
+        ], $season);
+
+        self::assertSame(1, preg_match('~<tr[^>]*data-cash-row.*?</tr>~s', (string) ($decoded['html'] ?? ''), $row));
+        preg_match_all('~<td class="[^"]*col-salary[^"]*">([^<]*)~', $row[0], $cells);
+        self::assertSame($expected, implode(',', $cells[1]));
+    }
+
+    /**
+     * The Draft and Free Agency table starts at next season, so year 2 is its first column.
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function cashYearPhaseProvider(): array
+    {
+        return [
+            'Regular Season' => ['Regular Season', '1', '0,100,33,0,0,0'],
+            'Playoffs' => ['Playoffs', '2', '0,100,33,0,0,0'],
+            'Draft' => ['Draft', '2', '100,33,0,0,0,0'],
+            'Free Agency' => ['Free Agency', '2', '100,33,0,0,0,0'],
+        ];
     }
 }

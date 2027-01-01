@@ -82,7 +82,12 @@ f="$T/gh.json"
 cat "$f"
 EOF
     printf '0' > "$T/launchctl.rc"
+    # `list` only reads the job table, so it is neither logged nor failed by launchctl.rc.
     write_stub "$B/launchctl" <<'EOF'
+if [ "${1:-}" = list ]; then
+    [ ! -f "$T/launchctl.list" ] || cat "$T/launchctl.list"
+    exit "$(cat "$T/launchctl.list.rc" 2>/dev/null || echo 0)"
+fi
 printf '%s\n' "$*" >> "$T/logs/launchctl.argv"
 exit "$(cat "$T/launchctl.rc")"
 EOF
@@ -92,8 +97,12 @@ cat >> "$T/logs/dm.msg"
 printf '\n' >> "$T/logs/dm.msg"
 EOF
     write_stub "$M/bin/post-plan-now" <<'EOF'
-printf '%s|headless=%s|pwd=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" >> "$T/logs/postplan.log"
+printf '%s|headless=%s|pwd=%s|not-fleet=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" "${POSTPLAN_NOT_FLEET-unset}" >> "$T/logs/postplan.log"
 printf '%s' "$PLANS_DIR" > "$T/logs/postplan.plans"
+# The claim as it stands while post-plan runs.
+cat "$T/nightly/skipped/demo.md.cloud-shipped" > "$T/logs/claim.during" 2>/dev/null || :
+# Like the real one: a detached run returns 0 at once; --foreground hands back its status.
+case " $* " in *' --foreground '*) ;; *) exit 0 ;; esac
 [ ! -f "$T/pp.rc" ] || exit "$(cat "$T/pp.rc")"
 EOF
 }
@@ -244,6 +253,8 @@ case_rules() {
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
+    rule_case 'stack bare list item' '1. `bin/wt-stack start demo`' 'starts a local stack'
+    rule_case 'stack bring up' 'Bring up the stack: `bin/wt-up demo`.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
     rule_case 'run wt-preview' 'Run `bin/wt-preview demo` so the owner can compare both views.' 'starts a local stack'
     rule_case 'wt-preview of a PR' 'Then `bin/wt-preview #3890`.' 'starts a local stack'
@@ -728,7 +739,7 @@ case_interrupt() {
     } > "$T/curl.hook"
     run_cb demo
     h_eq "queue during send: the send finishes" 0 "$RC"
-    h_eq "queue during send: queue refuses" 1 "$(slurp "$T/requeue.rc")"
+    h_eq "queue during send: queue refuses" 3 "$(slurp "$T/requeue.rc")"
     h_contains "queue during send: says why" "$(slurp "$T/requeue.out")" "is sending demo.md to a cloud session right now"
     h_absent "queue during send: not in the queue" "$N/queue/010-demo.md"
     h_contains "queue during send: status" "$(slurp "$T/live.status")" "bin/cloud-build is sending it now"
@@ -852,7 +863,11 @@ case_poll_ship() {
     h_eq "poll-ship: exit 0" 0 "$RC"
     h_eq "poll-ship: post-plan once" 1 "$(calls postplan.log)"
     log=$(slurp "$L/postplan.log")
-    h_eq "poll-ship: args, env and dir" "--allow-test-only --auto --pr 77|headless=unset|pwd=$M" "$log"
+    h_eq "poll-ship: args, env and dir" "--allow-test-only --foreground --auto --pr 77|headless=unset|pwd=$M|not-fleet=1" "$log"
+    # The claim holds while post-plan runs, and records the end only after it.
+    h_contains "claim holds while post-plan runs: pid" "$(slurp "$L/claim.during")" "pid="
+    h_not_contains "claim holds while post-plan runs: not ended" "$(slurp "$L/claim.during")" "started=1"
+    h_contains "post-plan end is recorded" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "started=1"
     status_next "poll-ship: status" "nothing; a cloud session built it"
     h_eq "poll-ship: four looks" 4 "$(calls gh.argv)"
     poll_cb
@@ -1033,7 +1048,8 @@ case_poll_fail() {
     h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "PR 77. Fix the cause, then run: bin/cloud-build --wait demo"
     h_contains "poll-fail: DM says where to put a fix" "$(slurp "$L/dm.msg")" "in the PR's worktree on this laptop"
     h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
-    status_next "poll-fail: status" "post-plan did not start"
+    h_contains "poll-fail: marker says failed" "$(slurp "$N/skipped/demo.md.cloud")" "state=failed"
+    status_next "poll-fail: status" "post-plan failed or did not start"
     rm "$T/pp.rc"
     run_cb --wait demo
     h_eq "poll-fail: wait again" 0 "$RC"
@@ -1052,7 +1068,7 @@ EOF
     { poll_cb; } 2>/dev/null
     h_eq "poll-killed: killed" 137 "$RC"
     h_exists "poll-killed: claim left behind" "$N/skipped/demo.md.cloud-shipped"
-    status_next "poll-killed: status" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait demo"
+    status_next "poll-killed: status" "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait demo"
     run_cb --wait demo
     h_eq "poll-killed: wait again" 0 "$RC"
     h_absent "poll-killed: dead claim cleared" "$N/skipped/demo.md.cloud-shipped"
@@ -1067,15 +1083,180 @@ EOF
     h_exists "poll-killed: live claim kept" "$N/skipped/demo.md.cloud-shipped"
 }
 
-case_poll_paused() {
+# The branch "demo" checked out in a worktree of a scratch repo, as bin/post-plan-now leaves it.
+mk_demo_worktree() {
+    git init -q -b master "$T/repo"
+    git -C "$T/repo" -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m init
+    git -C "$T/repo" worktree add -q -b demo "$T/wt"
+    mkdir -p "$T/wt/bin"
+    write_stub "$T/wt/bin/post-plan-now" <<< 'exit 0'
+    export CLOUD_CLAIM_REPO="$T/repo"
+}
+
+PAUSE_SID=0a1b2c3d-1111-4222-8333-444455556666
+gate_lib() { # <function> [args]: run one function of the usage gate against this case's state
+    env IBL5_USAGE_GATE_STATE_DIR="$T/gate" "$BASH" -c '. "$1"; shift; "$@"' _ "$REPO/bin/lib/usage-gate.sh" "$@"
+}
+
+# Drives the first half for real: the wait job claims the PR, and post-plan pauses. The pause
+# marker comes from the usage gate's own writer.
+pause_demo() {
     mk_sent fired
+    mk_demo_worktree
+    export IBL5_USAGE_GATE_STATE_DIR="$T/gate"
+    mkdir -p "$T/gate"
     pr_json 77 false > "$T/gh.json"
     printf '75' > "$T/pp.rc"
     poll_cb
+    gate_lib usage_marker_write "$PAUSE_SID" post-plan-now "$T/wt/bin/post-plan-now" \
+        usage-pause drain 94 five_hour ''
+    h_exists "pause: marker written" "$T/gate/markers/$PAUSE_SID.json"
+}
+
+case_poll_paused() {
+    local gate_was=${IBL5_USAGE_GATE_STATE_DIR-}
+    pause_demo
     h_eq "poll-paused: exit 0" 0 "$RC"
     h_contains "poll-paused: says it resumes" "$OUT" "resumes by itself"
-    status_next "poll-paused: status" "nothing; a cloud session built it"
+    h_contains "poll-paused: claim says paused" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
+    h_not_contains "poll-paused: claim is not an end" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "started=1"
     h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-paused: status" "nothing; post-plan paused for the usage limit on its cloud PR and resumes by itself"
+    run_cb --wait demo
+    h_eq "poll-paused: a wait during the pause is refused" 3 "$RC"
+    h_contains "poll-paused: it says why" "$OUT" "post-plan is paused for the usage limit on its PR and resumes by itself"
+    h_exists "poll-paused: claim kept" "$N/skipped/demo.md.cloud-shipped"
+
+    # A pause record that cannot be read could be this one.
+    printf '{"runner":' > "$T/gate/markers/$PAUSE_SID.json"
+    status_next "poll-paused unreadable: status" "cannot tell whether post-plan still runs"
+    run_cb --wait demo
+    h_eq "poll-paused unreadable: refused" 3 "$RC"
+    h_contains "poll-paused unreadable: says so" "$OUT" "cannot tell whether post-plan still runs"
+    h_exists "poll-paused unreadable: claim kept" "$N/skipped/demo.md.cloud-shipped"
+
+    # The coordinator resumed it. The marker is gone and the run is a launchd job.
+    gate_lib usage_marker_clear "$PAUSE_SID"
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    status_next "poll-paused resumed: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-paused resumed: wait refused" 3 "$RC"
+    h_contains "poll-paused resumed: says so" "$OUT" "post-plan is running on its PR now"
+    rm "$T/launchctl.list"
+
+    # Next its worktree lock is the sign.
+    sleep 60 &
+    local live=$!
+    mkdir "$T/repo/.git/worktrees/wt/post-plan-now.lock"
+    printf '%s\n' "$live" > "$T/repo/.git/worktrees/wt/post-plan-now.lock/pid"
+    status_next "poll-paused locked: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-paused locked: wait refused" 3 "$RC"
+    kill "$live"; wait "$live" 2>/dev/null || true
+    rm -r "$T/repo/.git/worktrees/wt/post-plan-now.lock"
+
+    printf '1' > "$T/launchctl.list.rc"
+    status_next "poll-paused no job table: status" "cannot tell whether post-plan still runs"
+    run_cb --wait demo
+    h_eq "poll-paused no job table: refused" 3 "$RC"
+    rm "$T/launchctl.list.rc"
+
+    # The resumed run ended badly: no marker, no run, no end in the claim.
+    h_eq "poll-paused: no wait job so far" 0 "$(calls launchctl.argv)"
+    status_next "poll-paused resumed and failed: status" "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait demo"
+    run_cb --wait demo
+    h_eq "poll-paused resumed and failed: wait accepted" 0 "$RC"
+    h_eq "poll-paused resumed and failed: one wait job" 1 "$(calls launchctl.argv)"
+    h_absent "poll-paused resumed and failed: claim cleared" "$N/skipped/demo.md.cloud-shipped"
+    printf '1' > "$T/pp.rc"
+    poll_cb
+    h_eq "poll-paused: a real failure still fails" 8 "$RC"
+
+    # The resumed run ended well. bin/post-plan-now records that with this call;
+    # bin/test-post-plan-now-worktree-lock --case cloud-claim drives the real script.
+    pause_demo
+    gate_lib usage_marker_clear "$PAUSE_SID"
+    "$BASH" -c '. "$1"; cloud_claim_finish "$2" demo.md' _ "$REPO/bin/lib/automouse-queue-order.sh" "$N/skipped"
+    status_next "poll-paused resumed and done: status" "nothing; a cloud session built it and post-plan has its PR"
+    run_cb --wait demo
+    h_eq "poll-paused resumed and done: wait refused" 3 "$RC"
+    h_contains "poll-paused resumed and done: says so" "$OUT" "post-plan already ran for this plan"
+    h_eq "poll-paused resumed and done: no wait job" 0 "$(calls launchctl.argv)"
+    unset CLOUD_CLAIM_REPO
+    if [ -n "$gate_was" ]; then export IBL5_USAGE_GATE_STATE_DIR=$gate_was; else unset IBL5_USAGE_GATE_STATE_DIR; fi
+}
+
+case_poll_other_run() {
+    # Somebody started post-plan by hand before the wait job saw the PR.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    poll_cb
+    h_eq "poll-other-run: exit 0" 0 "$RC"
+    h_eq "poll-other-run: no second run" 0 "$(calls postplan.log)"
+    h_eq "poll-other-run: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-other-run: status" "nothing; post-plan is running on its cloud PR"
+    rm "$T/launchctl.list"
+    status_next "poll-other-run: status once it died" "post-plan stopped before it finished on its cloud PR"
+
+    # It started after the look: post-plan-now refuses with exit 6.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    write_stub "$M/bin/post-plan-now" <<'STUB'
+printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+exit 6
+STUB
+    poll_cb
+    h_eq "poll-other-run late: exit 0" 0 "$RC"
+    h_eq "poll-other-run late: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-other-run late: status" "nothing; post-plan is running on its cloud PR"
+
+    # The job table cannot be read: run nothing, and say so.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    printf '1' > "$T/launchctl.list.rc"
+    poll_cb
+    h_eq "poll-other-run unreadable: exit 8" 8 "$RC"
+    h_eq "poll-other-run unreadable: nothing run" 0 "$(calls postplan.log)"
+    h_contains "poll-other-run unreadable: DM says so" "$(slurp "$L/dm.msg")" "cannot tell whether post-plan still runs"
+    h_absent "poll-other-run unreadable: no claim" "$N/skipped/demo.md.cloud-shipped"
+
+    # A wait that failed, then a run by hand: the failed record must not outlive that run.
+    # Hand-built marker: only the readers are under test.
+    mk_sent failed
+    mk_demo_worktree
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    status_next "poll-other-run after a failure: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-other-run after a failure: wait refused" 3 "$RC"
+    rm "$T/launchctl.list"
+    "$BASH" -c '. "$1"; cloud_claim_finish "$2" demo.md' _ "$REPO/bin/lib/automouse-queue-order.sh" "$N/skipped"
+    status_next "poll-other-run after a failure: status at the end" "nothing; a cloud session built it"
+    unset CLOUD_CLAIM_REPO
+}
+
+case_poll_locked() {
+    # bin/automouse/queue holds the queue lock from its last look at the markers to their
+    # delete, so the wait job may not claim the PR in between.
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    sleep 60 &
+    local holder=$!
+    mkdir "$N/queue/.normalize.lock"
+    printf '%s\n' "$holder" > "$N/queue/.normalize.lock/owner"
+    ( sleep 4; rm -f "$N/skipped/demo.md.cloud"; rm -r "$N/queue/.normalize.lock" ) &
+    local releaser=$!
+    poll_cb
+    wait "$releaser" || true
+    kill "$holder"; wait "$holder" 2>/dev/null || true
+    h_eq "poll-locked: exit 0" 0 "$RC"
+    h_contains "poll-locked: sees the queued plan" "$OUT" "the plan was queued, sent or cleared again"
+    h_eq "poll-locked: nothing run" 0 "$(calls postplan.log)"
+    h_absent "poll-locked: no claim" "$N/skipped/demo.md.cloud-shipped"
+    h_absent "poll-locked: lock released" "$N/queue/.normalize.lock"
 }
 
 case_poll_env() {
@@ -2089,10 +2270,250 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
-    model state state-gh dry-run creds payload fire secret
+case_gh_words() {  # which words belong to a gh call: shell quoting, nesting and comments
+    local body
+    read -r -d '' body <<'PLAN' || true
+Run `grep -n "gh pr list" f; bash -c "git -C /x status"` now.
+PLAN
+    tests_only_case 'gh-words: a search string is no call' "$body"
+    # With the space, a call read past the closing quote keeps the verb "list" and picks up -C.
+    tests_only_case 'gh-words: a search string ends at its quote' "${body/pr list\"/pr list \"}"
+    tests_only_case 'gh-words: plain prose is no call' 'The words "gh pr list" and "git -C /x" in plain prose'
+    rule_case 'gh-words: flag inside bash -c' 'Run `bash -c "gh pr list -C x --json number"`.' \
+        'uses a gh pr list flag the cloud lacks: -C'
+    read -r -d '' body <<'PLAN' || true
+Run `bash -c "gh pr list --search \"a -C b\" -Z"; git -C /x` now.
+PLAN
+    new_env
+    mk_plan "$body"
+    run_cb demo --dry-run
+    h_eq "gh-words: nested quotes: exit 3" 3 "$RC"
+    h_contains "gh-words: a flag after the escaped quotes is read" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: -Z'
+    h_not_contains "gh-words: a flag inside the escaped quotes is no flag" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: -C'
+    read -r -d '' body <<'PLAN' || true
+Don't run it.
+Run `gh pr list -Q` now.
+PLAN
+    rule_case 'gh-words: a prose apostrophe opens no quote' "$body" 'uses a gh pr list flag the cloud lacks: -Q'
+
+    read -r -d '' body <<'PLAN' || true
+```bash
+# don't gh pr view 1 -Q
+gh pr list -R x --bogus y
+```
+PLAN
+    new_env
+    mk_plan "$body"
+    run_cb demo --dry-run
+    h_eq "gh-words: a fence comment: exit 3" 3 "$RC"
+    h_contains "gh-words: the call in a comment is still read" "$OUT" \
+        'refuse: uses a gh pr view flag the cloud lacks: -Q'
+    h_contains "gh-words: a comment apostrophe hides nothing below it" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: --bogus'
+
+    read -r -d '' body <<'PLAN' || true
+```bash
+gh pr create --title "a -b" \
+  --body "one
+two -x" --draft
+```
+PLAN
+    tests_only_case 'gh-words: a multi-line quoted body holds no flag' "$body"
+    read -r -d '' body <<'PLAN' || true
+```bash
+red="$(gh pr view "$pr_num" --json statusCheckRollup \
+  --jq .x)"
+```
+PLAN
+    # An apostrophe in a comment after a call must not open a quote that hides the next call's flags.
+    rule_case 'gh-words: a comment after a call opens no quote' \
+        $'```bash\ngh pr view 1 # don\'t\ngh pr list --jq \'.x\' -C y\n```' 'uses a gh pr list flag the cloud lacks: -C'
+    rule_case 'gh-words: a comment inside a substitution opens no quote' \
+        $'```bash\ngh pr view $(cat n # don\'t\n) --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    tests_only_case 'gh-words: a flag in a trailing comment is no flag' $'```bash\ngh pr view 1 # not --comments\n```'
+    rule_case 'gh-words: a # inside a word opens no comment' 'Run `gh pr view a#1 --comments`.' \
+        'uses a gh pr view flag the cloud lacks: --comments'
+    # A call named in a comment or a here-document ends with its line, so an apostrophe in it
+    # must not hide the flags of the next call.
+    rule_case 'gh-words: an apostrophe after a call in a comment' \
+        $'```bash\n# gh pr view 1 doesn\'t show the field\ngh pr list --jq \'.x\' --bogus y\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: an apostrophe after a call in a here-document' \
+        $'```bash\ncat <<\'EOF\'\ngh pr view 1 doesn\'t show the field\nEOF\ngh pr list --jq \'.x\' --bogus y\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: an apostrophe in a here-document a call reads' \
+        $'```bash\ngh pr create --body-file - <<EOF\nIt isn\'t done\nEOF\ngh pr list --jq \'.x\' --bogus y\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a string that closes on a later line' \
+        $'```bash\nx="a\n"; gh pr view 1 --jq ".x" --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    rule_case 'gh-words: a stray apostrophe on an earlier line' \
+        $'```\nit doesn\'t matter\ngh pr view 1 --jq \'.x\' --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    tests_only_case 'gh-words: a flag in a here-document string is no flag' \
+        $'```bash\ngh pr create --title x --body "$(cat <<\'EOF\'\nadds a --bogus y\nEOF\n)" --head demo\n```'
+    read -r -d '' body <<'PLAN' || true
+```bash
+red="$(gh pr view "$pr_num" --json statusCheckRollup \
+  --jq .x)"
+```
+PLAN
+    rule_case 'gh-words: call inside a quoted substitution' "$body" \
+        'reads a PR field the cloud lacks: statusCheckRollup'
+    rule_case 'gh-words: substitution behind env' 'Run `x="$(env -u A gh pr view "$n" --json mergeCommit)^"` now.' \
+        'reads a PR field the cloud lacks: mergeCommit'
+    # "$( )" inside another call starts its own quoting, so quotes in it close nothing outside it.
+    rule_case 'gh-words: call nested in a quoted substitution of a call' \
+        $'```bash\ngh pr view "$(gh pr list --head "$b" --json statusCheckRollup)" --json body\n```' \
+        'reads a PR field the cloud lacks: statusCheckRollup'
+    rule_case 'gh-words: the outer call goes on after a nested call' \
+        $'```bash\ngh pr view "$(gh pr list --head "$b" --json number)" --json mergeCommit\n```' \
+        'reads a PR field the cloud lacks: mergeCommit'
+    rule_case 'gh-words: nested call after another command' \
+        $'```bash\ngh pr view "$(echo "a" | jq "x"; gh pr list --head "$b" --bogus y)" --json body\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: nested call two levels down' \
+        $'```bash\ngh pr view "$(echo "$(gh pr list --head "$b" --bogus y)")" --json body\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: nested call inside bash -c' \
+        $'```bash\nbash -c \'gh pr view "$(gh pr list --head "$b" --bogus y)" --json body\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after an escaped quote in a quoted script' \
+        $'```bash\nbash -c \'gh pr list --jq \'\\\'\'.x\'\\\'\' --bogus y\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a double-quoted quote in a quoted script' \
+        $'```bash\nbash -c \'gh pr list --jq \'"\'"\'.x\'"\'"\' --bogus y\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a nested call after an escaped quote' \
+        $'```bash\nbash -c \'gh pr view "$(echo \'\\\'\'a\'\\\'\'; gh pr list --bogus y)"\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a substitution with an escaped quote' \
+        $'```bash\nbash -c \'gh pr view "$(echo \'\\\'\'a)\'\\\'\')" --bogus y\'\n```' \
+        'uses a gh pr view flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a here-document in a substitution' \
+        $'```bash\ngh pr create --title x --body "$(cat <<\'EOF\'\nIt isn\'t "done\nEOF\n)" --bogus y\n```' \
+        'uses a gh pr create flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a substitution that never closes hides no later call' \
+        $'```bash\ngh pr view "$(echo\ngh pr list --bogus y\n```' 'uses a gh pr list flag the cloud lacks: --bogus'
+    tests_only_case 'gh-words: a flag of another command in a substitution is no flag' \
+        $'```bash\ngh pr view "$(jq -r --bogus "x" f)" --json body\n```'
+}
+
+# A text tool that fails while a shared context file is read must not read as "no stack in it".
+case_shared_stack_unreadable() {
+    local tool
+    for tool in grep tr awk; do
+        new_env
+        mk_plan 'Add one test.'
+        printf 'Run `bin/wt-up foo` before the tests.\n' > "$P/demo-shared-context.md"
+        cat > "$B/$tool" <<EOF
+#!/usr/bin/env bash
+case "$tool \$*" in
+    grep*\$'\001'* | "tr -d \\001" | awk*'wt-up|wt-stack start'*) cat > /dev/null; exit 2 ;;
+esac
+exec $(command -v "$tool") "\$@"
+EOF
+        chmod +x "$B/$tool"
+        run_cb demo --dry-run
+        h_eq "shared-stack $tool fails: exit 3" 3 "$RC"
+        h_contains "shared-stack $tool fails: refused" "$OUT" \
+            'refuse: a text tool failed, so this plan could not be checked'
+    done
+}
+
+# grep cuts its match by bytes, which can split a character. The next tool must not choke on it.
+case_shared_stack_split_char() {
+    local loc="" name all a arrows
+    # GNU tr reads bytes in every locale, so only BSD tr shows the old bug.
+    all=$(locale -a 2>/dev/null) || all=""
+    for name in C.UTF-8 en_US.UTF-8 C.utf8 en_US.utf8; do
+        if grep -qxF -- "$name" <<< "$all"; then loc=$name; break; fi
+    done
+    if [ -z "$loc" ]; then
+        echo "SKIP: shared-stack split character: NO UTF-8 LOCALE on this machine, so nothing was checked"
+        return 0
+    fi
+    a=$(printf 'a%.0s' {1..58})
+    arrows=$(printf '→%.0s' {1..25})
+    for name in "$a→ then test." "a$arrows then test."; do
+        new_env
+        mk_plan 'Add one test.'
+        printf 'Run bin/wt-up %s\n' "$name" > "$P/demo-shared-context.md"
+        OUT=$(cb_env LC_ALL="$loc" LANG="$loc" -- "$CB" demo --dry-run 2>&1)
+        RC=$?
+        h_eq "shared-stack split character ${name:0:3}: exit 3" 3 "$RC"
+        h_contains "shared-stack split character ${name:0:3}: the real reason" "$OUT" \
+            'refuse: a shared context file starts a local stack: demo-shared-context.md: Run bin/wt-up a'
+        h_not_contains "shared-stack split character ${name:0:3}: no false tool error" "$OUT" 'a text tool failed'
+    done
+}
+
+case_shared_stack() {  # a shared context file that tells the reader to start a local stack is refused
+    local body
+    for body in 'Run `bin/wt-up foo` before the tests.' \
+        '- First, start the stack with `bin/wt-stack start foo`.' \
+        $'```bash\n$ bin/wt-up foo --seed\n```' \
+        $'Before each E2E pass, run\n`bin/wt-up foo` and wait.' \
+        '- Run specs with `bin/e2e-wt <slug>` after `bin/wt-up <slug> --seed`.' \
+        '4. Corpus diff: run the export before and after the change on a worktree stack (`bin/wt-stack start <slug>`).' \
+        '**Run** `bin/wt-up foo` before the tests.' \
+        '**Run:** `bin/wt-up foo` before the tests.' \
+        $'## Verification\nRun `bin/wt-up foo` before the tests.' \
+        $'- ```bash\n  echo hi\n  ```\n\nRun `bin/wt-up foo` before the tests.' \
+        $'> ```bash\n> echo hi\n> ```\n\nRun `bin/wt-up foo` before the tests.' \
+        $'````md\n```bash\necho hi\n````\n\nRun `bin/wt-up foo` before the tests.' \
+        'Set "seed" data, then run `bin/wt-up foo`.' \
+        'Run `bash bin/wt-up foo` first.' \
+        'Run `SEED=1 bin/wt-up foo` first.' \
+        'Run `cd ibl5 && SEED=1 sh ./bin/wt-up foo` first.' \
+        'Run bin/wt-up.' \
+        $'```bash\nbash bin/wt-up foo\n```' \
+        'You need to run `bin/wt-up foo`.'; do
+        new_env
+        mk_plan 'Add one test.'
+        printf '%s\n' "$body" > "$P/demo-shared-context.md"
+        run_cb demo --dry-run
+        assert_refused "shared-stack [$body]" 'a shared context file starts a local stack: demo-shared-context.md: '
+    done
+    for body in 'automouse runs `bin/wt-up` itself.' \
+        'Do not run `bin/wt-up` here.' \
+        'Never run `bin/wt-stack start` in the cloud.' \
+        '`bin/wt-up` starts the containers.' \
+        'See bin/wt-up:120 and run the unit tests.' \
+        'The old doc said to run `bin/wt-up` by hand.' \
+        $'```\nbin/wt-up:30: echo hi\n```' \
+        $'| step | note |\n|---|---|\n| 1 | Run `bin/wt-up x` |' \
+        '`doc.md:43` says "Run `bin/wt-up --seed` as direct Bash calls".' \
+        'job.out ends in `FAIL DB unreachable. Start the worktree stack (bin/wt-stack start <slug>)`.' \
+        'Do not **run** `bin/wt-up foo` here.' \
+        $'````md\n```bash\n```\nRun `bin/wt-up foo` before the tests.\n````' \
+        'Do not run specs after `bin/wt-up` here.' \
+        'You do not need to run `bin/wt-up` here.' \
+        '`bash bin/wt-up foo` starts the containers.' \
+        'Run the check in bin/wt-up.test instead.'; do
+        new_env
+        mk_plan 'Add one test.'
+        printf '%s\n' "$body" > "$P/demo-shared-context.md"
+        run_cb demo --dry-run
+        # "text checks: pass" prints before the shared file is read, so check the refusal list too.
+        h_eq "shared-stack background [$body]: exit 0" 0 "$RC"
+        h_not_contains "shared-stack background [$body]: no refusal" "$OUT" 'refuse:'
+    done
+    new_env
+    mk_creds
+    mk_plan 'Add one test.'
+    printf 'Run `bin/wt-up foo` before the tests.\n' > "$P/demo-shared-context.md"
+    run_cb demo
+    h_eq "shared-stack real run: exit 3" 3 "$RC"
+    h_eq "shared-stack real run: no send" 0 "$(calls curl.argv)"
+    h_eq "shared-stack real run: no marker" "" "$(ls -A "$N/skipped")"
+    h_exists "shared-stack real run: still queued" "$N/queue/010-demo.md"
+}
+
+ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
+    model state state-gh dry-run creds payload shared-stack shared-stack-split-char shared-stack-unreadable fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
-    wait-twice park-date poll-fail poll-killed poll-paused
+    wait-twice park-date poll-fail poll-killed poll-paused poll-other-run poll-locked
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"
@@ -2103,6 +2524,54 @@ for name in "$@"; do
         exit 2
     fi
 done
+# These cases only check how a plan's text is read, so they do not depend on timing
+# and can share the machine. Longest first. The rest run one at a time.
+PARALLEL_CASES=(stack-blocked stack-review-wordings stack-wordings stack-e2e-refused stack-slips stack-unexplained rules
+    stack-pw-flags stack-e2e-order matrix shared-stack stack-e2e stack-db-tests stack-row-cells unreadable gh-words gh-flags)
+
+# run_parallel <case...>: each case in its own process, four at a time. Prints every
+# case's lines in the order given and adds its counts to this run's. A case that
+# ends without a result line, or whose status and count disagree, is a failure.
+run_parallel() {
+    local dir name rc last bad total
+    h_tmp dir
+    # shellcheck disable=SC2016 # the inner bash expands these
+    printf '%s\n' "$@" | xargs -P 4 -I{} "$BASH" -c \
+        '"$1" "$2" "$3" > "$4/$3.out" 2>&1 < /dev/null; echo "$?" > "$4/$3.rc"' \
+        _ "$BASH" "$SELF_DIR/test-cloud-build" {} "$dir"
+    for name in "$@"; do
+        rc=$(cat "$dir/$name.rc" 2>/dev/null) || rc=none
+        last=$(tail -n 1 "$dir/$name.out" 2>/dev/null)
+        if [ "$rc" = 0 ] && [[ $last =~ ^'RESULT: all passed ('([0-9]+)' assertions)'$ ]]; then
+            bad=0 total=${BASH_REMATCH[1]}
+        elif [ "$rc" = 1 ] && [[ $last =~ ^'RESULT: FAILED ('([0-9]+)' of '([0-9]+)' assertions failed)'$ ]]; then
+            bad=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+        else
+            [ ! -f "$dir/$name.out" ] || cat "$dir/$name.out"
+            h_fail "$name: the case ran to its end" "status $rc, last line [$last]"
+            continue
+        fi
+        sed '$d' "$dir/$name.out"
+        H_PASS=$((H_PASS + total - bad))
+        H_FAIL=$((H_FAIL + bad))
+    done
+}
+
+if [ $# -gt 1 ]; then
+    together=() alone=()
+    for name in "$@"; do
+        case " ${PARALLEL_CASES[*]} " in
+            *" $name "*) ;;
+            *) alone+=("$name") ;;
+        esac
+    done
+    for name in "${PARALLEL_CASES[@]}"; do
+        case " $* " in *" $name "*) together+=("$name") ;; esac
+    done
+    [ "${#together[@]}" -eq 0 ] || run_parallel "${together[@]}"
+    # The empty-array form keeps bash 4.3 and older quiet under set -u.
+    set -- ${alone[@]+"${alone[@]}"}
+fi
 for name in "$@"; do
     "case_${name//-/_}"
 done

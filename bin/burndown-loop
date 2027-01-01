@@ -83,6 +83,8 @@ export IBL5_USAGE_BURN_DEADLINE_OFF=1
 . "$ROOT/bin/lib/usage-gate.sh"
 # shellcheck source=lib/branch-base.sh
 . "$ROOT/bin/lib/branch-base.sh"
+# shellcheck source=lib/worktree-lock.sh
+. "$ROOT/bin/lib/worktree-lock.sh"
 
 [ -n "${HOME:-}" ] || { echo "burndown-loop: HOME is unset" >&2; exit 2; }
 
@@ -778,12 +780,14 @@ bl_pr_snapshot() {
 # bl_unblock_candidates: reads PR_JSON and the loaded launchd labels, prints
 # N:conflict,M:red (at most BL_UNBLOCK_MAX), or nothing. Skips feat: titles, drafts,
 # armed PRs, mergeable=UNKNOWN, and PRs with a post-plan run or fleet rescue in flight.
+# bin/cloud-build runs post-plan with --foreground, which has no label, so a live
+# post-plan-now lock on the PR's worktree also counts as in flight.
 bl_unblock_candidates() {
-    local labels
+    local labels rows item branch out="" n=0
     labels=$(launchctl list 2>/dev/null | awk '{print $3}' || true)
-    jq -r --arg labels "$labels" --argjson max "$BL_UNBLOCK_MAX" '
+    rows=$(jq -r --arg labels "$labels" '
       ($labels | split("\n")) as $L
-      | [ .[]
+      | .[]
           | select((.title | test("^feat[(!:]")) | not)
           | select(.isDraft | not)
           | select(.autoMergeRequest == null)
@@ -796,8 +800,15 @@ bl_unblock_candidates() {
                    | any(. == "FAILURE" or . == "ERROR" or . == "TIMED_OUT"
                          or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE"))
              then "red" else empty end) as $why
-          | "\($n):\($why)" ]
-      | .[:$max] | join(",")' <<< "$PR_JSON"
+          | "\($n):\($why)\t\($b)"' <<< "$PR_JSON") || return 1
+    while IFS=$'\t' read -r item branch; do
+        [ -n "$item" ] || continue
+        [ "$n" -lt "$BL_UNBLOCK_MAX" ] || break
+        wtlock_branch_live "$branch" "$ROOT" >/dev/null && continue
+        out="${out:+$out,}$item"
+        n=$((n + 1))
+    done <<< "$rows"
+    printf '%s\n' "$out"
 }
 
 # bl_work_gate: prints exactly one line and always returns 0 (it runs inside $(...)).

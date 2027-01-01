@@ -1,6 +1,6 @@
 ---
 description: The visual-review comment classifies a failed VR cell as a genuine pixel diff only when it carries a *-diff.png screenshot attachment; failed cells with no triplet are labeled navigation/render failures with a re-run remedy, never "changed pixels / apply update-baselines".
-last_verified: 2026-10-29
+last_verified: 2026-12-30
 ---
 
 # ADR-0073: Distinguish infra/render failures from pixel diffs in the visual-review comment
@@ -55,6 +55,10 @@ rather than producing infra-failure cells at all. The classifier handles the res
 red on any genuine failure (a non-transient broken page exhausts the retries; a real pixel diff
 fails the comparison) — neither the retry nor the relabeling auto-greens a real failure.
 
+## Addendum — gallery classification (2026-12-30) <!-- slop-ok -->
+
+The Decision above sorts failed cells by their `*-diff.png` attachment, under a "This PR changed pixels" headline. ADR-0074 replaced that selection step. `bin/vr-build-gallery` now compares the PR's renders with master's committed baseline and lists flaky or missing renders separately. The comment builder no longer reads Playwright attachments, and `extractCells` and `specHasPixelDiff` are gone. The VR spec still navigates with `gotoWithRetry`.
+
 ## Alternatives Considered
 
 - **Add Playwright `retries` instead of `gotoWithRetry`.** Rejected: a screenshot-comparison retry
@@ -76,7 +80,7 @@ fails the comparison) — neither the retry nor the relabeling auto-greens a rea
 
 ## References
 
-- `ibl5/tests/e2e/vr-review-comment.ts` — `extractCells`, `specHasPixelDiff`, `buildComment`.
+- `ibl5/tests/e2e/vr-review-comment.ts`: `buildComment`.
 - `ibl5/tests/ts-unit/vr-review-comment.test.ts` — classification + gating tests.
 - `ibl5/tests/e2e/smoke/visual-regression.spec.ts` — `gotoWithRetry` navigation.
 - `ibl5/playwright.visual.config.ts` — `trace: 'retain-on-failure'`.

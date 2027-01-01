@@ -1,6 +1,6 @@
 ---
 description: Rivalries module, scoring franchise and GM head-to-head pairs and rendering league, pair, GM, and Team-card views.
-last_verified: 2026-10-29
+last_verified: 2026-12-30
 ---
 
 # Rivalries
@@ -13,7 +13,7 @@ All routes live under `modules.php?name=Rivalries`.
 - **`op=teams&a=<id>&b=<id>`.** The franchise pair page. Each id must be an integer from 1 to `League::MAX_REAL_TEAMID`. The two ids must differ.
 - **`op=gms&a=<name>&b=<name>`.** The GM pair page. Each name must be 60 characters or fewer and must exist in `ibl_gm_tenures`. The two names must differ.
 - **`op=team&team=<id>`.** One franchise's rival list and its current GM's rival list, stacked. Linked from the My Team menu as "Rivalries" and from the Team page card. The id follows the same rules as the franchise pair page.
-- **`op=gm&gm=<name>`.** One GM's rival list. The name follows the same rules as the GM pair page.
+- **`op=gm&gm=<name>`.** One GM's rival list. The name follows the same rules as the GM pair page. With no `gm` parameter, the page shows the viewer's own GM rivals.
 
 Rivalry cells in the rank lists use the pair page's two-color gradient.
 
@@ -76,3 +76,4 @@ It is an optional `TeamService` dependency.
 - `ibl5/classes/Rivalries/Contracts/` holds the four interfaces.
 - `ibl5/tests/Rivalries/` holds the unit tests.
 - `ibl5/tests/DatabaseIntegration/RivalriesRepositoryIntegrationTest.php` checks the SQL against a real database.
+- `ibl5/tests/DatabaseIntegration/RivalriesPairCharacterizationTest.php` pins pair query results against a real database.

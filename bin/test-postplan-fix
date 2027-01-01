@@ -1164,6 +1164,16 @@ need "rc 20" test "$RC" = 20
 need "final line" final_is "$STDOUT" skip-live-postplan-now
 need "no claude call" no_args
 need "no ledger file" no_ledger
+# A --foreground run has no label: only the worktree lock.
+: > "$TMP/launchctl.list"
+hr_lock="$(git -C "$WTH" rev-parse --absolute-git-dir)/post-plan-now.lock"
+mkdir -p "$hr_lock"
+printf '%s\n' "$$" > "$hr_lock/pid"
+hr_run
+need "lock: rc 20" test "$RC" = 20
+need "lock: final line" final_is "$STDOUT" skip-live-postplan-now
+need "lock: no claude call" no_args
+rm -rf "$hr_lock"
 printf '124\t0\tcom.ibl5.post-plan-fleet-77\n' > "$TMP/launchctl.list"
 export CLAUDE_STUB_REPLY="$TMP/reply-hr-nothing"
 hr_run

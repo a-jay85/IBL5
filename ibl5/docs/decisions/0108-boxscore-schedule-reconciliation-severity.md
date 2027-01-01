@@ -1,6 +1,6 @@
 ---
 description: Boxscore/schedule reconciliation treats orphan boxscores and duplicate triples as errors but missing boxscores as warnings, because a missing boxscore is the normal mid-sim state and a strict check would be muted within a week.
-last_verified: 2026-10-29
+last_verified: 2026-12-30
 ---
 
 # ADR-0108: Asymmetric Severity for Boxscore/Schedule Reconciliation
@@ -33,6 +33,10 @@ Every check is **scoped to a single season**. All-Star team ids and `OFF_SCHEDUL
 
 The audit has **no write path**. It reports; a human repairs. `ScheduleReconciliationAudit` exposes no delete or repair method, and adding one is out of scope for this class.
 
+## Addendum — duplicate check scope (2026-12-30) <!-- slop-ok -->
+
+The Decision above says every check is scoped to a single season, and Consequences says there is no all-seasons sweep mode. Today `ibl5/bin/check-boxscore-schedule-run --duplicates-only` sweeps all seasons when `--season` is omitted. The duplicate check also covers all game types. The orphan and missing checks still run one season at a time.
+
 ## Alternatives Considered
 
 - **Both directions strict.** Symmetric, simpler to explain, and it would catch a genuinely lost boxscore by exit code. Rejected because: it exits 1 on every run made while a sim is in progress, which is most runs. A signal that fires constantly during normal operation carries no information, and the predictable end state is a muted or deleted check — strictly worse than a check that is quiet but trusted.
@@ -52,4 +56,4 @@ The audit has **no write path**. It reports; a human repairs. `ScheduleReconcili
 - `ibl5/classes/Boxscore/ScheduleReconciliationAudit.php` — the two-sided audit implementing this severity policy.
 - `ibl5/classes/Boxscore/ScheduleMembershipGuard.php` — the import-time guard; source of the shared exemption constants.
 - `ibl5/bin/check-boxscore-schedule-run` — the CLI entry point that surfaces `exitCode()`.
-- `ibl5/tests/DatabaseIntegration/ScheduleReconciliationAuditTest.php` — pins the 618 / 3 counts and the warning-only missing direction against real data shape.
+- `ibl5/tests/DatabaseIntegration/ScheduleReconciliationAuditTest.php`: covers the seeded orphan error, the exemptions, and the warning-only missing direction against a real database.

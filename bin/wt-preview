@@ -11,8 +11,10 @@
 #    A stack stays up when an agent may be using it:
 #      - bin/wt-stack started it (its marker in $HOME/.cache/ibl5-wt-stack matches), or
 #      - an automouse queue entry names the worktree or its slug, or
+#      - a post-plan-now run holds its post-plan-now.lock, or
 #      - a com.ibl5.* launchd label ends in -<name> or .<name> (name or slug),
-#        or is com.ibl5.postplan-now-<name>-<number>. A short name can match an
+#        or is com.ibl5.postplan-now-<name>-<number> or
+#        com.ibl5.cloud-build-<name>-<number>. A short name can match an
 #        unrelated label; that only keeps a stack up.
 #    So does a stack that bin/wt-down cannot show to be this checkout's (exit 3).
 #    _pool-* slots are left alone.
@@ -41,6 +43,8 @@ GH="${WT_PREVIEW_GH:-gh}"
 GIT="${WT_PREVIEW_GIT:-git}"
 # shellcheck source=bin/lib/git-helpers.sh
 source "$BIN_DIR/lib/git-helpers.sh"
+# shellcheck source=bin/lib/worktree-lock.sh
+source "$BIN_DIR/lib/worktree-lock.sh"
 
 print_usage() {
   echo "usage: bin/wt-preview <worktree-name | PR number> [--fresh] [bin/wt-up args...]"
@@ -135,7 +139,7 @@ refuse_failed_start() {
 
 # in_use <name> <slug>: prints why an agent may be using the stack; returns 1 when idle.
 in_use() {
-  local name="$1" slug="$2" recorded live entry label
+  local name="$1" slug="$2" recorded live entry label holder
   if [ -f "$MARKER_DIR/$slug" ]; then
     recorded=$(head -n 1 "$MARKER_DIR/$slug")
     live=$(docker inspect -f '{{.Id}}' "ibl5-php-$slug" 2>/dev/null | head -n 1)
@@ -148,10 +152,13 @@ in_use() {
       [ -e "$entry" ] && { echo "automouse queue entry $(basename "$entry")"; return 0; }
     done
   fi
+  if holder=$(wtlock_wt_live "$WT_PARENT/$name"); then
+    echo "post-plan-now run (pid $holder)"; return 0
+  fi
   while IFS= read -r entry; do
     label="${entry##*[[:space:]]}"
     case "$label" in
-      com.ibl5.*[.-]"$name"|com.ibl5.*[.-]"$slug"|com.ibl5.postplan-now-"$name"-[0-9]*|com.ibl5.postplan-now-"$slug"-[0-9]*) echo "launchd job $label"; return 0 ;;
+      com.ibl5.*[.-]"$name"|com.ibl5.*[.-]"$slug"|com.ibl5.postplan-now-"$name"-[0-9]*|com.ibl5.postplan-now-"$slug"-[0-9]*|com.ibl5.cloud-build-"$name"-[0-9]*|com.ibl5.cloud-build-"$slug"-[0-9]*) echo "launchd job $label"; return 0 ;;
     esac
   done < <("$LAUNCHCTL" list 2>/dev/null)
   return 1

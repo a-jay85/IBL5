@@ -428,7 +428,7 @@ unread() { STEP=unread WHY="$1. Launch nothing and fire nothing. Name the PR in 
 
 # live_since <launchctl list output>: sets LIVE_WHAT and LIVE_AT (epoch, or "" when nothing dates it).
 live_since() {
-  local pid status label age rest
+  local pid status label age rest holder
   LIVE_WHAT="" LIVE_AT=""
   label=$(run_live_label "$1") || label=""
   while IFS=$'\t' read -r pid status rest; do
@@ -444,6 +444,13 @@ live_since() {
       *) case "$pid" in ''|*[!0-9]*) ;; *) age=$(pid_age "$pid") && LIVE_AT=$((NOW - age)) ;; esac ;;
     esac
   done <<< "$1"
+  # A `post-plan-now --foreground` run has no label. A holder with no readable age counts as new,
+  # so it reads as live and never as hung.
+  if [ -z "$LIVE_WHAT" ] && holder=$(run_live_lock); then
+    LIVE_WHAT="post-plan-now.lock (pid $holder)" LIVE_AT="$NOW"
+    case "$holder" in ''|*[!0-9]*) ;; *) if age=$(pid_age "$holder"); then LIVE_AT=$((NOW - age)); fi ;; esac
+  fi
+  return 0
 }
 
 main() {
@@ -492,6 +499,7 @@ main() {
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   ROOT="$(cd "$here/.." && pwd)"
+  WT="" # run_live_lock finds the worktree from PRF_BRANCH
   HARNESS_DIR="$ROOT/tools/postplan-harness"
   # shellcheck source=bin/lib/launchd-job.sh
   . "$here/lib/launchd-job.sh"

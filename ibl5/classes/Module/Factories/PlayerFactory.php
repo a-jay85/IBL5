@@ -59,11 +59,11 @@ final class PlayerFactory implements ModuleFactoryInterface
         return new \Topics\News\NewsRepository($this->services->db());
     }
 
-    public function extensionController(string $serverName): \Extension\ExtensionController
+    public function extensionController(): \Extension\ExtensionController
     {
         return new \Extension\ExtensionController(
             $this->services->teamIdentity(),
-            new \Extension\ExtensionService($this->services->db(), $serverName, negotiationService: $this->negotiationService()),
+            new \Extension\ExtensionService($this->services->db(), negotiationService: $this->negotiationService()),
         );
     }
 

@@ -6,6 +6,7 @@ namespace Bootstrap;
 
 use Api\Response\JsonResponder;
 use Discord\Discord;
+use Utilities\ServerEnvironment;
 
 /**
  * Composition root for API (api.php) bootstrap.
@@ -18,8 +19,7 @@ final class ApiApplicationFactory
 {
     public static function build(string $basePath): Application
     {
-        $serverName = $_SERVER['SERVER_NAME'] ?? '';
-        Discord::init(is_string($serverName) ? $serverName : '');
+        Discord::init(ServerEnvironment::detect()->isLiveSite());
         $app = new Application();
         $container = $app->getContainer();
 

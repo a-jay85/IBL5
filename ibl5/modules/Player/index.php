@@ -29,11 +29,10 @@ switch ($pa) {
     case "negotiate":
         $actionController = $factory->actionController();
         $username = $authService->getUsername() ?? '';
-        $serverName = $_SERVER['SERVER_NAME'] ?? null;
         $debugCookie = $_COOKIE[\Debug\DebugSession::COOKIE_NAME] ?? null;
         $debugSession = \Debug\DebugSession::forRequest(
             $username,
-            is_string($serverName) ? $serverName : null,
+            \Utilities\ServerEnvironment::detect()->isDevelopment(),
             is_string($debugCookie) ? $debugCookie : null,
         );
         PageLayout\PageLayout::header();

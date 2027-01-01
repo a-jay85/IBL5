@@ -74,8 +74,7 @@ echo more >> "$R/NOTES.md"; save "$R" m4
 check "smoke-prod: docs edit stays docs-only" docs-only "$(smoke_verdict "$R")"
 
 # --- e2e-tests.yml: Compute VR coverage from changed files ---
-# Listing only, so this file runs in the Plan checks job, which has no bun for
-# this row. bin/test-no-renames-vr-coverage feeds the listing to the classifier.
+# Listing only, so this test needs no bun. bin/test-no-renames-vr-coverage feeds the listing to the classifier.
 l=$(one_line "$E2E_YML" '"$VRCTX_BASE_SHA"...HEAD') || die "VR coverage listing"
 VR_LIST=$(diff_cmd <<< "$l"); [ -n "$VR_LIST" ] || die "VR coverage listing command"
 vr_names() {
@@ -163,7 +162,7 @@ wt docs-move; move "$WTP/docs-move" ibl5/docs/One.md ibl5/docs/Uno.md
 save "$WTP/docs-move" m; run_e2e docs-move
 check "e2e-for-pr: docs rename still skips E2E" "0:" "$RC:$OUT"
 
-# A mapped spec is found in the main checkout, so it must also exist in the worktree.
+# A mapped spec is looked up in the worktree, whatever the main checkout has.
 wt kept-module; echo more >> "$WTP/kept-module/ibl5/classes/Foo/Probe.php"
 echo more >> "$WTP/kept-module/ibl5/classes/Extension/Probe.php"
 save "$WTP/kept-module" m; run_e2e kept-module
@@ -184,6 +183,19 @@ git -C "$WTP/gone-shared" rm -q ibl5/tests/e2e/flows/cross-module-navigation.spe
 save "$WTP/gone-shared" m; run_e2e gone-shared
 check "e2e-for-pr: a deleted cross-cutting spec is not added" \
     "0:tests/e2e/flows/parameter-edge-cases.spec.ts tests/e2e/flows/probe-flow.spec.ts" "$RC:${OUT//$'\n'/ }"
+wt no-base; echo more >> "$WTP/no-base/ibl5/classes/Foo/Probe.php"
+save "$WTP/no-base" m; git -C "$MAIN" update-ref -d refs/remotes/origin/master; run_e2e no-base
+check "e2e-for-pr: a failed listing runs the full suite" "2:" "$RC:$OUT"
+git -C "$MAIN" update-ref refs/remotes/origin/master master
+
+# Last, because it moves master: the branch still has the specs under their old names.
+wt old-names; echo more >> "$WTP/old-names/ibl5/classes/Foo/Probe.php"
+echo more >> "$WTP/old-names/ibl5/classes/Extension/Probe.php"; save "$WTP/old-names" m
+move "$MAIN" ibl5/tests/e2e/smoke/foo.spec.ts ibl5/tests/e2e/smoke/foo-page.spec.ts
+move "$MAIN" ibl5/tests/e2e/smoke/contract-extension.spec.ts ibl5/tests/e2e/smoke/contract-extension-page.spec.ts
+save "$MAIN" renamed; git -C "$MAIN" update-ref refs/remotes/origin/master HEAD; run_e2e old-names
+check "e2e-for-pr: specs that master renamed later are still listed" \
+    "0:tests/e2e/smoke/contract-extension.spec.ts tests/e2e/smoke/foo.spec.ts" "$RC:${OUT//$'\n'/ }"
 
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

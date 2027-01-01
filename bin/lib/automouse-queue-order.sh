@@ -31,6 +31,11 @@
 # in the 900-999 band between its phases, and next_prefix skips that band, so an
 # append that ran mid-renumber would reuse a prefix the renumber is about to give out.
 #   lstat_mtime <path>             epoch mtime of the path itself (cutover only)
+#
+# Cloud plans (bin/cloud-build). The claim is skipped/<slug>.md.cloud-shipped:
+#   cloud_run_state <slug>.md      what post-plan does on that branch: running|paused|none|unknown
+#   cloud_claim_state <skipped_dir> <slug>.md  the claim: none|ended|running|paused|stopped|unknown
+#   cloud_claim_finish <skipped_dir> <slug>.md record that post-plan ended well on the PR
 
 # bin/automouse/lib-queue-order is a symlink to this file, and test fixtures copy it, so
 # the sibling claim-file.sh is found through the symlink target; a bare copy has none and
@@ -43,6 +48,7 @@ if [ -f "$(dirname "$_qo_self")/claim-file.sh" ]; then
 elif ! declare -F claim_file >/dev/null 2>&1; then
     claim_file() { (set -C; : > "$1") 2>/dev/null; }
 fi
+_QO_LIB_DIR=$(cd "$(dirname "$_qo_self")" 2>/dev/null && pwd -P) || _QO_LIB_DIR=""
 unset _qo_self
 
 if stat -c '%Y' / >/dev/null 2>&1; then
@@ -126,6 +132,93 @@ cloud_build_pid() {  # <pid>: rc 0 when a live bin/cloud-build has it
 cloud_has_plan() {  # <skipped_dir> <slug>.md
     [ -e "$1/$2.cloud" ] || return 1
     ! grep -qE '^state=(parked|no-pr)$' "$1/$2.cloud" 2>/dev/null || cloud_send_running "$1" "$2"
+}
+
+# cloud_run_state <slug>.md: prints what bin/post-plan-now is doing on the branch <slug>.
+#   running  a launchd job or a worktree lock is live
+#   paused   the usage gate holds the run, and bin/usage-gate-coordinator resumes it
+#   none     neither
+#   unknown  one of the checks could not be read, so a caller must not start a run
+# A paused run resumes in a job that the cloud claim never hears about, so the claim alone
+# cannot answer this. The pause is read before and after the live check: a run writes its
+# pause marker before it lets go of its lock. A resume clears the marker a moment before its
+# job shows up. bin/post-plan-now refuses a second run (exit 6) in that moment.
+# Subshell body: the libs it loads leave nothing behind in the caller.
+cloud_run_state() (
+    set +eu
+    slug=$(entry_to_slug "$1")
+    for lib in launchd-job.sh usage-gate.sh worktree-lock.sh; do
+        # shellcheck source=/dev/null
+        if [ -z "$_QO_LIB_DIR" ] || ! . "$_QO_LIB_DIR/$lib" 2>/dev/null; then echo unknown; exit 0; fi
+    done
+    rc=0
+    # CLOUD_CLAIM_REPO is a test seam. By default the worktrees are those of this repo.
+    wt=$(wtlock_wt_for_branch "$slug" ${CLOUD_CLAIM_REPO:+"$CLOUD_CLAIM_REPO"}) || rc=$?
+    if [ "$rc" -gt 1 ]; then echo unknown; exit 0; fi
+    _cloud_pause_state "$wt"
+    if command -v launchctl >/dev/null 2>&1; then
+        jobs=$(launchctl list 2>/dev/null) || { echo unknown; exit 0; }
+        if ljob_postplan_now_live "$(ljob_safe_slug "$slug")" "$jobs" >/dev/null; then echo running; exit 0; fi
+    fi
+    if [ -n "$wt" ]; then
+        rc=0
+        wtlock_wt_live "$wt" >/dev/null || rc=$?
+        case "$rc" in 0) echo running; exit 0 ;; 1) ;; *) echo unknown; exit 0 ;; esac
+    fi
+    _cloud_pause_state "$wt"
+    echo none
+)
+
+# Only for cloud_run_state: ends its subshell when a pause is found or cannot be ruled out.
+# usage_worktree_paused passes over a marker it cannot parse, so look for one first.
+_cloud_pause_state() {  # <worktree, may be empty>
+    local f dir
+    [ -n "$1" ] || return 0
+    dir=$(usage_markers_dir)
+    if [ -d "$dir" ] && ! { [ -r "$dir" ] && [ -x "$dir" ]; }; then echo unknown; exit 0; fi
+    for f in "$dir"/*.json; do
+        [ -e "$f" ] || continue
+        if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1 && [ -e "$f" ]; then echo unknown; exit 0; fi
+    done
+    if usage_worktree_paused "$1"; then echo paused; exit 0; fi
+}
+
+# cloud_claim_state <skipped_dir> <slug>.md: prints the state of the claim on a cloud PR.
+#   none     no claim
+#   ended    post-plan finished
+#   running, paused, unknown  as cloud_run_state, or the bin/cloud-build job itself is live
+#   stopped  the run ended before it finished, so bin/cloud-build --wait may start a new one
+cloud_claim_state() {
+    local claim="$1/$2.cloud-shipped" text state
+    [ -e "$claim" ] || { echo none; return 0; }
+    text=$(cat "$claim" 2>/dev/null) || { echo unknown; return 0; }
+    if grep -q '^started=1$' <<< "$text"; then echo ended; return 0; fi
+    if cloud_build_pid "$(sed -n 's/^pid=//p' <<< "$text")"; then echo running; return 0; fi
+    state=$(cloud_run_state "$2")
+    if [ "$state" = none ]; then
+        # The run may have ended between the first read and the check.
+        if grep -qs '^started=1$' "$claim"; then state=ended; else state=stopped; fi
+    fi
+    printf '%s\n' "${state:-unknown}"
+}
+
+# cloud_claim_finish <skipped_dir> <slug>.md: post-plan ended well on the PR of this branch, so
+# say so in the claim. bin/post-plan-now calls it, because a resumed run or one the owner
+# started has no bin/cloud-build job to do it. A plan that never went to the cloud, or that was
+# queued again, has no marker and gets no claim.
+cloud_claim_finish() {
+    local claim="$1/$2.cloud-shipped" locked=0 rc=0
+    [ -e "$1/$2.cloud" ] || [ -e "$claim" ] || return 0
+    # The same lock a re-queue holds while it deletes the markers. Without it, write anyway:
+    # a lost end would make --wait run post-plan again.
+    if [ -d "${1%/*}/queue" ] && queue_lock "${1%/*}/queue"; then locked=1; fi
+    if [ -e "$claim" ]; then
+        grep -q '^started=1$' "$claim" 2>/dev/null || printf 'started=1\n' >> "$claim" || rc=1
+    elif grep -qE '^state=(no-pr|failed)$' "$1/$2.cloud" 2>/dev/null; then
+        printf 'started=1\n' > "$claim" || rc=1
+    fi
+    if [ "$locked" = 1 ]; then queue_unlock "${1%/*}/queue"; fi
+    return "$rc"
 }
 
 # queue_entry_started <queue_dir> <name> — exit 0 when the entry has started:

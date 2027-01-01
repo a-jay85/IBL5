@@ -226,6 +226,7 @@ check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$1
 # bin/pr-next-step reads the pre-job head from this comment when /tmp was cleared.
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
+check "live-run check reads the worktree lock" has_f "wtlock_wt_live \"\$2\"' _ /Users/ajaynicolas/GitHub/IBL5/bin/lib/worktree-lock.sh $(cd "$TMP/wts/plain-branch" && pwd -P) (exit 1 means no run holds it" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"
 check "thread clause keeps the verified-commit exception" has_f 'you verified an existing commit on this branch already does' "$P"
 check "judgment line" has_f 'If a chore needs a judgment the plan does not settle' "$P"
@@ -269,6 +270,7 @@ P=$(prompt 101)
 check "no worktree exits 0" is_rc 0
 check "prompt says to create it" has_f 'Create it with bin/wt-new' "$P"
 check "no pgrep without a path" lacks_f 'pgrep' "$P"
+check "no lock check without a path" lacks_f 'wtlock' "$P"
 
 # ---- plans ----
 setup_case plan_found

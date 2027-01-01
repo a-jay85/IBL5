@@ -425,19 +425,22 @@ _pra_wt_for_name() {
 }
 
 # _pra_live_label <branch> <pr-number> <launchctl-list-text>: print the label of
-# a live post-plan-now run for <branch> or a live fleet rescue for <pr-number>.
-# Returns 0 when one is live, 1 otherwise.
+# a live post-plan-now run for <branch> or a live fleet rescue for <pr-number>,
+# or "post-plan-now.lock (pid N)" when a run with no label holds the branch's
+# worktree lock. Returns 0 when one is live, 1 otherwise.
 _pra_live_label() {
-    local br="$1" pr="$2" snap="$3" _pid _st label
+    local br="$1" pr="$2" snap="$3" _pid _st label holder
     ljob_postplan_now_live "$(ljob_safe_slug "$br")" "$snap" && return 0
-    [ -n "$pr" ] || return 1
-    while IFS=$'\t' read -r _pid _st label; do
-        case "$label" in
-            com.ibl5.post-plan-fleet-"$pr"|com.ibl5.post-plan-fleet-"$pr"-*)
-                printf '%s\n' "$label"; return 0 ;;
-        esac
-    done <<< "$snap"
-    return 1
+    if [ -n "$pr" ]; then
+        while IFS=$'\t' read -r _pid _st label; do
+            case "$label" in
+                com.ibl5.post-plan-fleet-"$pr"|com.ibl5.post-plan-fleet-"$pr"-*)
+                    printf '%s\n' "$label"; return 0 ;;
+            esac
+        done <<< "$snap"
+    fi
+    holder=$(wtlock_branch_live "$br" "$WT_GC_REPO_ROOT") || return 1
+    printf 'post-plan-now.lock (pid %s)\n' "$holder"
 }
 
 # _pra_unique_shas <branch>: print, newest first, the commits on refs/heads/<branch>

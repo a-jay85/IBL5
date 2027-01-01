@@ -621,6 +621,8 @@ _LIB_DIR="$SELF_DIR/../lib"
 . "$_LIB_DIR/login-preflight.sh"
 # shellcheck source=../lib/session-id.sh
 . "$_LIB_DIR/session-id.sh"
+# shellcheck source=../lib/worktree-lock.sh
+. "$_LIB_DIR/worktree-lock.sh"
 AUTOMOUSE_BIN="$(cd "$(dirname "$0")" && pwd)/run"
 NIGHTLY_DIR="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse"
 LOG_DIR="$NIGHTLY_DIR/logs"
@@ -755,10 +757,15 @@ if [ "${1:-}" = "plan" ]; then
         # Not already queued — queue it now, reusing automouse-queue's
         # resolution (INPUT / $PLANS_DIR/$INPUT / $PLANS_DIR/$INPUT.md) and its
         # evict_dispositions() cleanup of stale skipped/ + done/ sidecars.
-        if ! NIGHTLY_DIR="$NIGHTLY_DIR" PLANS_DIR="$PLANS_DIR" \
-                "$REPO/bin/automouse/queue" "$slug"; then
-            echo "automouse-run plan: cannot resolve or queue '$slug' — " \
-                 "no such plan under $PLANS_DIR" >&2
+        # It prints the reason for every refusal, so name no cause here. Exit 3 is a cloud
+        # refusal, whose text already says what to run next.
+        queue_rc=0
+        NIGHTLY_DIR="$NIGHTLY_DIR" PLANS_DIR="$PLANS_DIR" \
+            "$REPO/bin/automouse/queue" "$slug" || queue_rc=$?
+        if [ "$queue_rc" -ne 0 ]; then
+            if [ "$queue_rc" -ne 3 ]; then
+                echo "automouse-run plan: '$slug' was not queued, so nothing ran. The reason is above." >&2
+            fi
             exit 1
         fi
     fi
@@ -2157,7 +2164,7 @@ dispose_plan_done() {
 # it to done/ instead of skipping it or stealing the lock and re-running it.
 # rc 0 = disposed (the CALLER removes the lock); rc 1 = untouched. Every doubt is
 # rc 1: a live marker, a clear younger than the grace window, an in-flight or
-# unreadable launchctl listing, a failed PR lookup. Prints nothing on stdout, because
+# unreadable launchctl listing, a live or unreadable worktree lock, a failed PR lookup. Prints nothing on stdout, because
 # claim_next_plan's stdout is the claimed plan path.
 dispose_resumed_postplan_lock() {
     local plan_name=$1 lock=$2 slug sid stamp at now branch crumb listing pr
@@ -2194,6 +2201,10 @@ dispose_resumed_postplan_lock() {
             esac
         done
     done <<< "$listing"
+    # A post-plan-now --foreground run (bin/cloud-build, or one started by hand) has no label.
+    # Its worktree lock is the only sign of it.
+    if wtlock_branch_live "$branch" >/dev/null; then return 1; fi
+    if [ "$slug" != "$branch" ] && wtlock_branch_live "$slug" >/dev/null; then return 1; fi
     pr=$(automouse_pr_state "$branch") || return 1
     dispose_plan_done "$plan_name" "$slug" "${pr%% *}" "${pr#* }" resumed-postplan
 }

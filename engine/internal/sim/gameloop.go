@@ -328,7 +328,7 @@ func teamOf(b bundle.Bundle, teamID int) *bundle.Team {
 // rosterMetaOf snapshots a team's roster metadata (identity, position, finalized
 // minutes) in bundle order for the box aggregator.
 func rosterMetaOf(t *teamState) rosterMeta {
-	rm := rosterMeta{teamID: t.teamID, isHome: t.isHome, players: make([]playerMeta, 0, len(t.boxes))}
+	rm := rosterMeta{teamID: t.teamID, isHome: t.isHome, players: make([]playerMeta, 0, len(t.boxes)), undressed: t.undressed}
 	for _, b := range t.boxes {
 		rm.players = append(rm.players, playerMeta{PID: b.PID, Pos: b.Pos, GameMIN: b.GameMIN})
 	}

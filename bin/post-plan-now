@@ -746,9 +746,9 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     exit 6
   fi
   # A fleet rescue holds com.ibl5.post-plan-fleet-<PR> and runs this script with
-  # --foreground. Only a detaching run checks for one: the fleet's own runner is the
-  # --foreground caller and must not refuse its own slot.
-  if [ "${FOREGROUND:-0}" -eq 0 ]; then
+  # --foreground. The fleet's own runner must not refuse its own slot, so a --foreground
+  # run checks only when its caller says it is not the fleet (bin/cloud-build does).
+  if [ "${FOREGROUND:-0}" -eq 0 ] || [ "${POSTPLAN_NOT_FLEET:-}" = 1 ]; then
     FLEET_LABEL=$(postplan_fleet_slot_label "$SLUG" "${PR_NUM:-}")
     if [ -n "$FLEET_LABEL" ]; then
       echo "post-plan-now: a fleet rescue for PR #${FLEET_LABEL##*-} is already in flight ($FLEET_LABEL)."
@@ -757,6 +757,7 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     fi
   fi
 fi
+unset POSTPLAN_NOT_FLEET  # for this run only, not for a run that a child starts
 
 # Overridable ONLY so tools/postplan-harness/tests/test_post_plan_now_fallback.py,
 # bin/test-post-plan-now-pr-creates-worktree and bin/test-post-plan-now-worktree-lock can
@@ -1120,6 +1121,10 @@ FAILDM_SEG="if [ \"\$pp_rc\" != 0 ] && [ \"\$pp_rc\" != 3 ] && [ \"\$pp_rc\" != 
 # rc normalisation; bin/test-usage-gate splices this line, so keep it on one physical line.
 RC_SEG="pp_rc=\$?; if [ \"\${_sigterm_received:-0}\" -eq 1 ]; then pp_rc=143; fi; if [ \"\${rc:-0}\" = 3 ]; then pp_rc=3; elif [ \"\${rc:-0}\" = 76 ]; then pp_rc=76; elif [ \"\$pp_rc\" = 0 ] && [ -n \"\${rc:-}\" ] && [ \"\$rc\" != 0 ] && [ \"\$rc\" != 7 ]; then pp_rc=\$rc; fi; "
 PAUSE_SEG="if postplan_postrun_pause $(shq "$SESSION_ID") $(shq "$ROOT/bin/post-plan-now") \"\$pp_rc\" \"\${_sigterm_received:-0}\" $(shq "$LOG"); then pp_rc=75; fi; "
+# A cloud plan's claim must hear that post-plan ended well, also from a run that resumed after a
+# usage pause or that somebody started by hand (cloud_claim_finish). The lib comes from this
+# script's own dir, since $ROOT can be an older worktree without the function.
+FINISH_SEG="if [ \"\$pp_rc\" = 0 ]; then ( . $(shq "$PPN_SELF_DIR/lib/automouse-queue-order.sh") && cloud_claim_finish $(shq "${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}/skipped") $(shq "$SLUG.md") ) || echo 'post-plan-now: could not record this run for bin/cloud-build'; fi; "
 RELEASE_SEG="usage_token_release $(shq "$SESSION_ID") 2>/dev/null || true; "
 # The far side of $CMD takes over the worktree lock with its own long-lived pid (\$\$),
 # the same hand-off ACQUIRE_SEG does for the drain token. Foreground: exec keeps the pid,
@@ -1131,7 +1136,7 @@ PP_UNLOCK_TRAP="; wtlock_release \"\$PP_WTLOCK\" \$\$"
 # so usage_token_reclaim_dead keeps it alive while the run is in flight. No-op when the
 # session does not hold the token (normal-zone runs never acquire it).
 ACQUIRE_SEG="if [ \"\$(usage_token_holder)\" = $(shq "$SESSION_ID") ]; then usage_token_acquire $(shq "$SESSION_ID") \$\$ 2>/dev/null || true; fi; "
-CMD="export PATH=\"/usr/local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:\$PATH\"; ${PLAN_SLUG_SEG}${LOCK_SEG}export POSTPLAN_LABEL=$(shq "$LABEL") POSTPLAN_STARTED=$(shq "$STARTED") POSTPLAN_BADGE_MARKER=$(shq "$POSTPLAN_BADGE_MARKER") POSTPLAN_RUNNING_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL") POSTPLAN_FAILURE_MARKER=$(shq "$POSTPLAN_FAILURE_MARKER") POSTPLAN_LOG_FILE=$(shq "$LOG") FAILDM_FIRER_PIDS=$(shq "$FIRER_PIDS") POSTPLAN_HARNESS_DIR=$(shq "$HARNESS") POSTPLAN_STATUS_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL"); ${BADGE_FN}_sigterm_received=0; trap 'conclude_status_badge \"\${pp_rc:-1}\"${PP_UNLOCK_TRAP}' EXIT INT HUP; trap '_sigterm_received=1; conclude_status_badge \"\${pp_rc:-1}\"' TERM; cd \"$ROOT\" && { . \"$ROOT/bin/lib/usage-gate.sh\"; postplan_sweep_stale_badge \"\$(postplan_badge_pr_number)\"; ${ACQUIRE_SEG}${OUTCOME_FN}${HARNESS_SEG}${POST_HARNESS_SEG}${OUTCOME_SEG}}; ${RC_SEG}${PAUSE_SEG}${FAILDM_SEG}${RELEASE_SEG}${CMD_TAIL}"
+CMD="export PATH=\"/usr/local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:\$PATH\"; ${PLAN_SLUG_SEG}${LOCK_SEG}export POSTPLAN_LABEL=$(shq "$LABEL") POSTPLAN_STARTED=$(shq "$STARTED") POSTPLAN_BADGE_MARKER=$(shq "$POSTPLAN_BADGE_MARKER") POSTPLAN_RUNNING_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL") POSTPLAN_FAILURE_MARKER=$(shq "$POSTPLAN_FAILURE_MARKER") POSTPLAN_LOG_FILE=$(shq "$LOG") FAILDM_FIRER_PIDS=$(shq "$FIRER_PIDS") POSTPLAN_HARNESS_DIR=$(shq "$HARNESS") POSTPLAN_STATUS_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL"); ${BADGE_FN}_sigterm_received=0; trap 'conclude_status_badge \"\${pp_rc:-1}\"${PP_UNLOCK_TRAP}' EXIT INT HUP; trap '_sigterm_received=1; conclude_status_badge \"\${pp_rc:-1}\"' TERM; cd \"$ROOT\" && { . \"$ROOT/bin/lib/usage-gate.sh\"; postplan_sweep_stale_badge \"\$(postplan_badge_pr_number)\"; ${ACQUIRE_SEG}${OUTCOME_FN}${HARNESS_SEG}${POST_HARNESS_SEG}${OUTCOME_SEG}}; ${RC_SEG}${PAUSE_SEG}${FINISH_SEG}${FAILDM_SEG}${RELEASE_SEG}${CMD_TAIL}"
 
 if [ "$FOREGROUND" -eq 1 ]; then
     echo "post-plan-now: foreground mode on branch '$SLUG' — engine: $ENGINE"

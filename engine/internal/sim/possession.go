@@ -202,6 +202,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	// The opening: a rand_int(2) on every possession, then a slot pick and a
 	// break roll while flag +0x4be4 is armed. Call it exactly once per possession.
 	op := transitionOpening(offense, gs.gameType, fbPending, gs.rng)
+	gs.openingCoin = op.coin
 	if fbPending {
 		if prev == possDRB || prev == possGameStart {
 			gs.drbPushFired = op.fired // code-7 clock class
@@ -235,7 +236,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// loop, so an offensive rebound rolls it again for the new handler. The
 		// shot-type pick and the net advantage read the moved ratings. Every other
 		// read of the handler uses bh.
-		bhPlan := offenseGamePlan(bh, gs.rng)
+		bhPlan := gs.staffOffense(offenseGamePlan(bh, gs.rng), trip, offense, defense)
 		pt := call.pickShotType(trip > 0, bh, bhPlan, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
 		gs.setAssister(offense, pass, trip)
@@ -319,7 +320,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// The slot-matched defender's game plan settings move their defense
 		// ratings here, whatever the outcome code. guard feeds the net advantage
 		// only; every later read of the defender uses def.
-		guard := defenseGamePlan(defense.guardAtSlot(def), gs.rng)
+		guard := gs.staffDefense(defenseGamePlan(defense.guardAtSlot(def), gs.rng), defense)
 		net := netAdvantage(pt, shifted, guard, penalty, false, gs.gameType)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go): live values in the normal/baseline path, league-mean

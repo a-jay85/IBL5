@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -92,6 +92,8 @@ The route has three commands. `seat run --seat a|e` makes one paid Sonnet call p
 The runner builds each prompt at run time from `.claude/skills/pr-review/SKILL.md` and the agent files it names. A changed prompt table exits 2 before any paid call.
 
 A finding counts when it is new and important. `recall_any` also counts nits and pre-existing findings. No Haiku scoring runs, so `false_alarms` is neither an upper nor a lower bound on what `/pr-review` would post. The live scorer drops some important findings, and it posts a nit as Important when it gives a behavior finding 80 or more. The seats run without Bash or git history, so Agent A's Section 4 is off.
+
+The reply parser reads layout and ignores wording. Text that owns a metadata line is a finding. An entry in the output format with no metadata line makes the case degraded. Any other line that names a file and a line number is `unclear`. The score line counts unclear lines and stderr prints each one. An unclear line never makes a clean case fail. It does degrade a missed bug case when it names the bug's own place, because it can be the hit that lost its metadata line.
 
 A case the live skill would not launch the seat on is `skipped` and leaves the denominator. So does a bug that Agent E's prompt tells it not to report, because every expected place is outside shell, workflow and skill files. On 2026-12-26 Agent E would launch on 4 of the 15 confirmed bug cases. Two of those bugs are in PHP files, so Agent E is scored on 2 cases and its recall moves in 50% steps. Agent A ran on 14 of them. One of those, `table-dropdown-unencoded-param`, has a diff over the 100,000-byte cap. It counts as degraded and as a miss, so a full Agent A run exits 1.
 

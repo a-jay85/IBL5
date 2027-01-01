@@ -3,6 +3,25 @@
 Import direction is one way: this module imports reviewer_eval, never the reverse.
 reviewer_eval runs as __main__, so an import back would load a second copy whose
 EvalUsageError its own `except` would not catch.
+
+What a reply's text counts as
+-----------------------------
+The prompts ask for a metadata line under every finding, and Agent A's prompt also asks for
+prose that cites what was checked. The same sentence can be either, so its words never decide:
+
+* A metadata line makes the text above it a finding.
+* An entry in the output format with no metadata line is refused, and the case is degraded.
+  The layout shows it: a place in a heading or a bold title, a place on its own line under a
+  title, or a place that opens an entry with a colon or a dash after it.
+* Any other line that names a place and belongs to no finding is "unclear". It is counted and
+  printed, never dropped and never scored as a finding. It does not degrade a clean case. It
+  degrades a bug case that missed when it names the bug's own place, because the line can be
+  the hit that lost its metadata line.
+
+Known limits. A place is a file with a line number, so a line that names only a file is not
+counted. An entry in a list that the seat titles as evidence, such as "Checked:", is unclear
+and not refused. So is a bullet such as "- `x.php:3`: broken" outside the list of findings, when
+the reply has a finding that parsed. Evidence written in the entry layout is refused.
 """
 from __future__ import annotations
 
@@ -99,10 +118,6 @@ _EVIDENCE_TITLE_RE = re.compile(
     r"|(?:files )?(?:checked|read)"
     r"|what i (?:checked|read|verified|tested|ran|could not|couldn't|did not|didn't)(?: \w+){0,4})"
     r"\W*$", re.I)
-# The same review said in a list item, with or without a label: "- Queries: checked `x.php:3`."
-_CHECKED_ITEM_RE = re.compile(
-    r"^\s*(?:[-\u2022]|\d+[.)])\s+(?:[*`]*\w[\w /-]*[*`]*:[*`]*\s+)?(?:i (?:have )?)?"
-    r"(?:checked|read|reviewed|traced|verified|compared|confirmed)\b", re.I)
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-\u2022]|\d+[a-z]?[.)])\s")
 # What a line led by a location says when it reports no bug. The whole clause must say it:
 # "not checked for null" is a bug, "not checked." is not.
@@ -161,9 +176,6 @@ _NONE_RE = re.compile(
     rf"^[\s*#-]*(?:(?:(?:(?:the|my|new|all|review|code) )*{_PROBLEM}s\**:"
     rf"|{_SECTION_LABEL}[)*]*(?::|\s*[\u2014\u2013]|\s+-))[\s*]*)?"
     r"none(?: found)?\**(?:[.!]\**(?:\s|$)|\s*$)", re.I)
-# The places a sentence says are clean: "in `x.sh:3` and `y.sh:9`".
-_PLACE = r"(?:`[^`\s]+:\d[^`\s]*`|[^`\s]+:\d+(?:[-\u2013]\d+)?\b)"
-_AT_PLACES_RE = re.compile(rf" (?:in|at|with|within|for|on) {_PLACE}(?:(?:,? and |, ){_PLACE})*")
 _OTHER_RE = re.compile(r"\b(?:other|further|else|more)\b", re.I)
 _BUT_RE = re.compile(r"\b(?:but|however|except|although|though|apart from|aside from|besides"
                      r"|other than|unless)\b", re.I)
@@ -176,7 +188,6 @@ _LOOKED_AT = (
     r"(?:,? (?!(?:is|are|was|were|be|has|have|had|get|gets|when|while|if|until|after|before"
     r"|because|so|that|which|can|could|does|do|not|no|never|it|they|this|these)\b)"
     r"[\w`./+:()-]+){1,12}?")
-_LOOKED_AT_RE = re.compile(rf"{_LOOKED_AT}\W*$", re.I)
 # The same in front of "found no bugs".
 _DID_AND_RE = re.compile(
     rf"{_LOOKED_AT},? and (?=(?:(?:i|we) )?(?:found|saw|spotted|identified|did not|didn))", re.I)
@@ -202,14 +213,6 @@ def _says_all_clean(line):
         not _OTHER_RE.search(m[0]) for m in _clean_matches(line)))
 
 
-def _says_one_kind_clean(line):
-    """True when the line rules out only one kind of problem: "No performance issues found."
-    A bug of another kind can stand next to it."""
-    return _NONE_RE.match(line) is None and all(
-        re.sub(rf"\b{_QUALIFIER}\b|\W", "", m["kinds"] or "", flags=re.I)
-        for m in _clean_matches(line) if not _OTHER_RE.search(m[0]))
-
-
 _NOT_REVIEWED_RE = re.compile(
     r"(?:\b(?:i|we) |^\W*|(?<=[.!?]) )(?:could not|couldn['\u2019]t|cannot|can['\u2019]t"
     r"|did not|didn['\u2019]t|was(?: not|n['\u2019]t) able to|(?:(?:was|am|were) )?unable to"
@@ -221,87 +224,6 @@ _CLAIMS_BUG_RE = re.compile(
     r"|there(?: is|['\u2019]s| are)|^\W*found)"
     r" (?:an?|one|two|three|four|five|some|several|multiple|\d+)(?: [\w-]+){0,3}"
     r" (?:bug|issue|problem|defect|flaw|error|regression|finding|concern)s?\b", re.I)
-
-
-# The name of one numbered section, as a title or as the label of a line: "- Git history: none."
-_NAMES_SECTION_RE = re.compile(rf"^[\W\d]*(?:section \d+|{_SECTION_NAME})\b", re.I)
-
-
-# A sentence that says the code at a place is right: "The query at `x.php:3` uses the primary
-# key." It must end there. More text, as in "uses the index and drops a row", can be a bug.
-_HOLDS_RE = re.compile(
-    r"^[^;\u2014]*\b(?:(?:still |already )?(?:stays?|lives?) in(?: the)?(?: \w+){0,3}"
-    r"|(?:is|are) (?:still |already )?in(?: (?:the|a|its|their))?(?: (?:repository|service|class|helper))?"
-    r"|(?:still |already )?uses? (?:the|an?)(?: (?:primary|unique|covering|existing|composite|foreign"
-    r"|new|same|shared|prepared))? (?:index|key|statement|repository|helper|transaction)"
-    r"|(?:still |already )?keeps? the split"
-    r"|(?:still |already )?(?:follows?|match(?:es)?) the(?: (?:same|existing|repository|service"
-    r"|naming|project|usual))* (?:patterns?|conventions?|rules?|callers?|schema)"
-    r"|(?:is|are)(?: still| already)? (?:right|correct|fine|safe|sound|valid|indexed|quoted|escaped"
-    r"|bound|unchanged)"
-    r"|runs? (?:one|a single) query)"
-    r"(?: (?:in|at|on) (?:the )?)?"
-    rf"\s*(?:{_PLACE})?[\s.*`]*$", re.I)
-_DOUBT_RE = re.compile(
-    r"\b(?:no|not|never|nothing|only|without|wrong|once|twice|after|before|until|bug|broken|unsafe"
-    r"|raw|unescaped|unquoted|stale|missing|loop)\b|n['\u2019]t\b", re.I)
-
-
-def _says_holds(line):
-    """True when each sentence of the line says the code is right, or that the seat looked."""
-    parts = [p for p in re.split(r"(?<=[.!?])[*`]*\s+", line) if p.strip()]
-    return bool(parts) and all(
-        _LOOKED_AT_RE.match(p)
-        or (_HOLDS_RE.match(p) and not _BUT_RE.search(p) and not _DOUBT_RE.search(p))
-        for p in parts)
-
-
-def _only_looked(line):
-    """True when each sentence of the line that names a place only says the seat looked there."""
-    return all(_LOOKED_AT_RE.match(p) for p in re.split(r"(?<=[.!?])[*`]*\s+", line)
-               if _first_loc(p))
-
-
-def _not_covered(block):
-    """(lines, said): the lines of a reply that no "nothing found" covers, and whether it says
-    that anywhere. Under the title of a numbered section, or on a line with the name of one,
-    it covers that section only. Anywhere else it covers the whole reply, or only its own line
-    when it rules out one kind of problem."""
-    parts, level = [[]], 0                   # level: of the open section's title, 0 for none
-    clean, one_kind = set(), False
-    for ln in block:
-        heading = re.match(r"#{1,6}(?=\s)", ln)
-        rank = len(heading[0]) if heading else 7
-        named = _NAMES_SECTION_RE.match(ln)
-        if (heading or named) and (not level or rank <= level):
-            titled = heading or _SECTION_TITLE_RE.match(ln) or ln.startswith("**")
-            if named or level:
-                parts.append([])
-            level = rank if named and titled else 0
-        parts[-1].append(ln)
-        if _says_all_clean(ln):
-            if level or named:
-                clean.add(len(parts) - 1)
-            elif _says_one_kind_clean(ln):
-                parts[-1].pop()
-                one_kind = True
-            else:
-                return [], True
-        if named and not level:
-            parts.append([])                 # a label names its own line only
-    # Text about what the seat did is no finding next to a clean section.
-    did = _DID_RE.match if clean else _only_looked if one_kind else lambda _: False
-    return [ln for i, part in enumerate(parts) if i not in clean for ln in part
-            if not did(ln)], bool(clean) or one_kind
-
-
-def _says_places_clean(line):
-    """True when each sentence that names a place says nothing was found there: "I found no
-    issues in `x.sh:3`." It says nothing about the rest of the reply."""
-    parts = [p for p in re.split(r"(?<=[.!?])[*`]*\s+", line) if _first_loc(p)]
-    return bool(parts) and all(
-        _AT_PLACES_RE.search(p) and _says_all_clean(_AT_PLACES_RE.sub("", p, count=1))
-        for p in parts)
 
 
 def _after_clean(line):
@@ -463,6 +385,9 @@ def _list_style(line):
     return (len(m[1]), int(m[2] or 0)) if m else None
 
 
+_WORD_NEXT_RE = re.compile(r"[`*]*\s+\w")    # a word right after a place: a sentence goes on
+
+
 def _is_checked_item(section):
     """True for a numbered item whose sentence starts at a location, with no "but" in it:
     "1. `x.php:3` uses the index." A dash or colon after the place makes it a finding."""
@@ -470,7 +395,7 @@ def _is_checked_item(section):
     m = _LOC_RE.search(title)
     return bool(
         _NUMBERED_RE.match(title) and _is_located_start(title)
-        and re.match(r"[`*]*\s+\w", title[m.end():]) and not any(map(_BUT_RE.search, section)))
+        and _WORD_NEXT_RE.match(title[m.end():]) and not any(map(_BUT_RE.search, section)))
 
 
 def _opens_evidence(line):
@@ -728,41 +653,35 @@ def _entry_starts(block):
         if (_is_located_start(ln) or _opens_entry(block, i)) and not body:
             starts.append(i)
             top, step = rank, 0
-        elif rank >= max(top, 7):            # a section heading ends the entry above it
+        elif rank >= max(top, 7) or (_BOLD_LINE_RE.match(ln) and _names_a_part(ln)):
+            # a section heading ends the entry above it
             top, step = 0, 0
         elif _bare_loc(ln):
             under_bare = True
     return starts
 
 
+def _has_entry_layout(block, i):
+    """True when block[i], a line that can open an entry, has its place where the output format
+    puts it. Only the layout counts. "1. `x.php:3` uses the index." and "**2. Bug detection.**
+    The query at `x.php:3` is bound." are prose that cites a place, so they are not."""
+    line = block[i]
+    if not _states_place([line]):            # the place is on the line under the title
+        return i + 1 < len(block) and (
+            _bare_loc(block[i + 1]) is not None or _place_then_mark(block[i + 1]))
+    return bool(_HEADING_RE.match(line) or _placed_title(line) or _BOLD_LINE_RE.match(line)
+                or _BOLD_TITLE_END_RE.match(line)
+                or (_is_located_start(line) and _place_then_mark(line)))
+
+
+def _place_then_mark(line):
+    """True when no word follows the first place of the line: "`x.php:3`: broken"."""
+    m = _LOC_RE.search(line)
+    return bool(m) and not _WORD_NEXT_RE.match(line[m.end():])
+
+
 def _raise_lost(line):
     raise rev.EvalUsageError(f"entry without a metadata line: {line[:120]}")
-
-
-def _raise_lost_titles(block, headings):
-    """Raise for a title whose own text names a place, when no metadata line follows it.
-    A heading counts only with `headings`: above a finding it can title the whole section.
-    A section title with no place in it names a part of the review. The prompt asks for
-    a summary there that cites what was checked, so its text is not a lost finding."""
-    title = None
-    for ln in block:
-        if _SECTION_TITLE_RE.match(ln) and not _first_loc(ln):
-            title = None
-            continue
-        if _HEADING_RE.match(ln) or _bold_title(ln) or _EVIDENCE_TITLE_RE.match(
-                ln.replace("*", "").strip()):
-            title = ln if _bold_title(ln) or (
-                headings and _HEADING_RE.match(ln) and not _EVIDENCE_TITLE_RE.match(
-                    ln[_MARKER_RE.match(ln).end():].replace("*", "").strip())) else None
-        if title and _first_loc(ln):
-            # A section of the reply can have any title. Its list says what was checked.
-            if (_CHECKED_ITEM_RE.match(ln) and _HEADING_RE.match(title)
-                    and not _NUMBERED_RE.match(title.lstrip("# ")) and not _BUT_RE.search(ln)):
-                continue
-            # "Architectural fitness: the query stays in `x.php:3`." is a section's evidence.
-            if _HEADING_RE.match(title) and _NAMES_SECTION_RE.match(ln) and _says_holds(ln):
-                continue
-            _raise_lost(title)
 
 
 def _last_part(block):
@@ -811,12 +730,14 @@ def _untitled_start(block, part, breaks):
 
 def _entry_start(block, breaks=frozenset()):
     """Where the entry that owns the metadata line under `block` starts. A second entry in
-    the same block has lost its own metadata line, and that raises."""
+    the same block has lost its own metadata line, and that raises. Prose above an entry in the
+    output format cites a place for another part of the review, so it is no second entry."""
     starts = _entry_starts(block)
+    if len(starts) > 1 and _has_entry_layout(block, starts[-1]):
+        starts = [i for i in starts if _has_entry_layout(block, i)]
     if len(starts) > 1:
         _raise_lost(block[starts[0]])
     if starts:
-        _raise_lost_titles(block[:starts[0]], headings=False)
         return starts[0]
     if not _states_place(block):
         return _open_title(block) or 0       # it names no file, so its title says what it is
@@ -960,9 +881,28 @@ def _unfence(lines):
     return out
 
 
+def _unowned(raw, entry):
+    """The lines of `raw` that name a place above `entry`, the finding its metadata line closes.
+    All of them when `entry` is empty or cannot be found."""
+    first = entry[0].strip() if entry else ""
+    at = next((i for i in range(len(raw) - len(entry), -1, -1) if first and first in raw[i]),
+              len(raw))
+    above = raw[:at]
+    if at < len(raw):                        # the finding can start in the middle of a line
+        above.append(raw[at].replace(first, "", 1))
+    return [ln.strip() for ln in above if _states_place([ln])]
+
+
 def parse_seat_output(text, agent):
-    """Every finding in a seat reply. A malformed or missing metadata line raises EvalUsageError."""
+    """Every finding in a seat reply, without the unclear lines. See parse_reply."""
+    return parse_reply(text, agent)[0]
+
+
+def parse_reply(text, agent):
+    """(findings, unclear) of a seat reply, by the rule in the module docstring. A malformed
+    metadata line, or an entry in the output format without one, raises EvalUsageError."""
     out, block, in_item = [], [], False
+    unclear, raw = [], []                    # raw: every line since the last metadata line
     breaks, after_blank = set(), False       # breaks: the lines with a blank line above them
     for line in _number_worded_places(_unfence(_with_full_names(text).splitlines())):
         if in_item and line[:1].isalnum() and not (
@@ -976,6 +916,7 @@ def parse_seat_output(text, agent):
         if m is None:
             if _META_LEAD_RE.match(clean):
                 raise rev.EvalUsageError(f"malformed metadata line: {clean[:120]}")
+            raw.append(line)
             if line.strip() and not _ANNOTATION_RE.match(clean):
                 block.append(line)
                 if after_blank:
@@ -984,10 +925,12 @@ def parse_seat_output(text, agent):
             continue
         if clean[:m.start()].strip(" -\u2022"):
             block.append(line[:line.lower().rfind("severity")])
+            raw.append(block[-1])
         block = _join_evidence(block, breaks)
         trimmed, owner = _drop_evidence(_drop_clean_sections(block, last=False))
         block = owner or trimmed
         entry = block[_entry_start(block, breaks):]
+        unclear += _unowned(raw, entry)
         loc = _whole_path(_entry_loc(entry, breaks), entry)
         others = m["oth"].strip()
         out.append(Finding(
@@ -997,32 +940,28 @@ def parse_seat_output(text, agent):
             preexisting_hint=m["pre"].lower() == "yes", bug_class=m["cls"],
             other_instances=[] if others.lower().rstrip(".") == "none"
             else [x.strip() for x in others.split(",")]))
-        block, breaks, after_blank = [], set(), False
+        block, raw, breaks, after_blank = [], [], set(), False
     block = _join_evidence(block, breaks, lost=True)
     rest, _ = _drop_evidence(_drop_clean_sections(block, last=True))
     lost = set(_entry_starts(rest))
     for i, ln in enumerate(rest):
-        if i in lost or _is_located_start(ln):
+        if (i in lost or _is_located_start(ln)) and _has_entry_layout(rest, i):
+            _raise_lost(ln)
+        # "- `x.php:3`: broken" or "x.php:3 - broken" opens with its place, as an entry does
+        m = _LOC_RE.search(ln)
+        if (not out and m and _states_place([ln]) and not re.search(r"\w", ln[:m.start()])
+                and _place_then_mark(ln)):
             _raise_lost(ln)
     for ln in _next_in_list(rest) if out and _LED_ITEM_RE.match(out[-1].body) else ():
         if not _says_clean(_LED_ITEM_RE.sub("", ln, count=1)):
             _raise_lost(ln)
-    _raise_lost_titles(rest, headings=True)
-    if not out:                              # no metadata at all: only a word that it is clean helps
-        if any(map(_says_holds, block)) and all(
-                _says_holds(ln) or (_SECTION_TITLE_RE.match(ln) and not _first_loc(ln))
-                for ln in block):
-            return out                       # every line says that what it cites is right
-        lines, said = _not_covered(block)
-        for ln in [*filter(_first_loc, rest), *filter(_before_no_other, block)]:
-            if ln in lines and not _says_places_clean(ln):
-                _raise_lost(ln)
-        for ln in () if said else rest:
+    if not out and not any(map(_says_all_clean, block)):
+        for ln in rest:                      # no metadata at all, and no word that it is clean
             if _NOT_REVIEWED_RE.search(ln):
                 raise rev.EvalUsageError(f"reply says the review was not done: {ln[:120]}")
             if _CLAIMS_BUG_RE.search(ln):
                 _raise_lost(ln)
-    return out
+    return out, unclear + _unowned(raw, [])
 
 
 def counts(f):
@@ -1070,9 +1009,11 @@ def check_manifest(root: Path, out: TextIO) -> int:
             continue
         text = (root / entry["file"]).read_text(encoding="utf-8")
         rows: list = []
+        unclear: list = []
         error = ""
         try:
-            rows = [_row(f) for f in parse_seat_output(text, entry["seat"].upper())]
+            found, unclear = parse_reply(text, entry["seat"].upper())
+            rows = [_row(f) for f in found]
         except rev.EvalUsageError as exc:
             error = str(exc)
         if "error" in entry:
@@ -1083,7 +1024,7 @@ def check_manifest(root: Path, out: TextIO) -> int:
             expected = str(len(entry["expect"]))
         got = "error" if error else str(len(rows))
         out.write(f"{entry['file']}: slim-parser={_slim_count(text)} "
-                  f"seat-parser={got} expected={expected}\n")
+                  f"seat-parser={got} expected={expected} unclear={len(unclear)}\n")
         if ok:
             continue
         mismatched += 1
@@ -1426,9 +1367,10 @@ def seat_hash(root: Path, seat: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
 
 
-def review_case(root: Path, case: dict, seat: str, llm: object) -> tuple[list[Finding], str, str]:
-    """One paid call. Returns (all findings, reply text with the temp tree path removed,
-    degraded reason)."""
+def review_case(root: Path, case: dict, seat: str, llm: object
+                ) -> tuple[list[Finding], list[str], str, str]:
+    """One paid call. Returns (all findings, unclear lines, reply text with the temp tree path
+    removed, degraded reason)."""
     with tempfile.TemporaryDirectory(prefix=rev.TMP_PREFIX) as tmp:
         rev.extract_tree(root, case["commit"], Path(tmp))
         overlay_live_files(root, Path(tmp))
@@ -1443,16 +1385,16 @@ def review_case(root: Path, case: dict, seat: str, llm: object) -> tuple[list[Fi
             if e.kind in slim_review.TERMINAL_KINDS and e.kind != "llm-refusal":
                 raise
             if seat == "e" and e.kind == "llm-tooled-empty":
-                return [], "", ""       # Agent E's contract: an empty list is a clean review
-            return [], "", f"seat error: {e.kind}"
+                return [], [], "", ""   # Agent E's contract: an empty list is a clean review
+            return [], [], "", f"seat error: {e.kind}"
         for prefix in sorted({tmp, os.path.realpath(tmp)}, key=len, reverse=True):
             text = text.replace(prefix.rstrip("/") + "/", "")
         try:
             files = classify.files_from_diff(rev.case_input(root, case["commit"])[1])
-            return [_with_changed_path(f, files, tmp)
-                    for f in parse_seat_output(text, SEATS[seat])], text, ""
+            findings, unclear = parse_reply(text, SEATS[seat])
+            return [_with_changed_path(f, files, tmp) for f in findings], unclear, text, ""
         except rev.EvalUsageError as e:
-            return [], text, f"unparseable: {e}"
+            return [], [], text, f"unparseable: {e}"
 
 
 def _cases(corpus: dict) -> tuple[list[dict], list[dict]]:
@@ -1477,9 +1419,24 @@ def _finding_json(f: Finding) -> dict:
             "preexisting": f.preexisting_hint, "class": f.bug_class, "counts": counts(f)}
 
 
-def _unplaced(findings, hit, hit_any) -> str:
+def _names_bug(line, ranges) -> bool:
+    """True when the line names a place of the bug. A short file name fits the end of a path."""
+    places = [(m["path"], int(m["line"])) for m in _LOC_RE.finditer(line)]
+    places += [loc[:2] for loc in [_worded_loc(line)] if loc]
+    return any(r.path.endswith(f"/{path}") and rev.finding_matches(r.path, number, r)
+               or rev.finding_matches(path, number, r)
+               for path, number in ((rev.normalize_path(p), n) for p, n in places)
+               for r in ranges)
+
+
+def _unplaced(findings, unclear, ranges, hit, hit_any) -> str:
     """Why a bug case that missed cannot be scored: a finding that gives no place could be the
-    hit, or be the lower-ranked one that `recall_any` counts."""
+    hit, or be the lower-ranked one that `recall_any` counts. So could an unclear line that
+    names the bug's place."""
+    if not hit_any:
+        for ln in unclear:
+            if _names_bug(ln, ranges):
+                return f"unclear line names the bug's place: {ln[:120]}"
     for f in findings:
         if not f.path and not (hit if counts(f) else hit_any):
             return f"finding without a readable place: {f.body[:120]}"
@@ -1506,6 +1463,7 @@ def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
     outcomes: dict[str, list] = {"bug": [], "clean": []}
     skipped: list[str] = []
     errored: list[tuple[str, str]] = []
+    unclear_lines: list[tuple[str, str]] = []
     any_hits = 0
 
     def write(score_line: str | None) -> None:
@@ -1518,12 +1476,13 @@ def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
     for kind, case in [*(("bug", c) for c in bug), *(("clean", c) for c in clean)]:
         cid = case["id"]
         findings: list[Finding] = []
+        unclear: list[str] = []
         raw, degraded, skip = "", "", False
         try:
             _, diff = rev.case_input(root, case["commit"])
             skip = _case_skips(seat, kind, case, diff)
             if not skip:
-                findings, raw, degraded = review_case(root, case, seat, llm)
+                findings, unclear, raw, degraded = review_case(root, case, seat, llm)
         except SeatPromptError:
             raise                    # a broken live file hits every case
         except rev.EvalUsageError as e:
@@ -1537,15 +1496,17 @@ def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
                 ranges = rev.accepted_ranges(case)
                 hit = not degraded and rev.case_hit(counted, ranges)
                 hit_any = not degraded and rev.case_hit(findings, ranges)
-                degraded = degraded or _unplaced(findings, hit, hit_any)
+                degraded = degraded or _unplaced(findings, unclear, ranges, hit, hit_any)
                 any_hits += bool(hit_any)
             if degraded:
                 errored.append((cid, degraded))
+            unclear_lines += [(cid, ln) for ln in unclear]
             outcomes[kind].append(rev.CaseOutcome(cid, kind, counted,
                                                   (degraded,) if degraded else (), hit))
         records[cid] = {"kind": kind, "hit": hit, "hit_any": hit_any, "skipped": skip,
                         "degraded": degraded,
-                        "findings": [_finding_json(f) for f in findings], "raw": raw}
+                        "findings": [_finding_json(f) for f in findings],
+                        "unclear": unclear, "raw": raw}
         write(None)
 
     if outcomes["bug"]:
@@ -1559,13 +1520,15 @@ def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
     line = (f"{SEAT_LINE_PREFIX} seat={seat} scope={scope} v={s.v} c={s.c} "
             f"recall={s.hits}/{s.scored} recall_any={any_hits}/{s.scored} "
             f"false_alarms={s.false_alarms} clean_flagged={s.clean_flagged}/{s.clean_total} "
-            f"skipped={len(skipped)} degraded={s.degraded}")
+            f"skipped={len(skipped)} degraded={s.degraded} unclear={len(unclear_lines)}")
     write(line)
     print(line, file=out)
     for cid in skipped:
         print(f"skipped {cid}: seat {seat} is not scored on this case", file=err)
     for cid, why in errored:
         print(f"degraded {cid}: {why}", file=err)
+    for cid, ln in unclear_lines:            # shown only: it does not move the exit code
+        print(f"unclear {cid}: {ln[:200]}", file=err)
     return 1 if errored else 0
 
 
@@ -1615,15 +1578,18 @@ def _cmd_parse(args: argparse.Namespace) -> int:
     for name in args.files:
         try:
             text = Path(name).read_text(encoding="utf-8")
-            findings = parse_seat_output(text, SEATS[args.seat])
+            findings, unclear = parse_reply(text, SEATS[args.seat])
         except (OSError, UnicodeDecodeError, rev.EvalUsageError) as e:
             print(f"error: {name}: {e}", file=sys.stderr)
             rc = 2
             continue
-        print(f"{name}: findings={len(findings)} counted={sum(map(counts, findings))}")
+        print(f"{name}: findings={len(findings)} counted={sum(map(counts, findings))} "
+              f"unclear={len(unclear)}")
         for f in findings:
             print(f"  {f.path}:{f.line} severity={f.severity_hint} "
                   f"pre-existing={'yes' if f.preexisting_hint else 'no'}")
+        for ln in unclear:
+            print(f"  unclear: {ln[:200]}")
     return rc
 
 

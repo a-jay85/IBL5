@@ -23,6 +23,13 @@ META = "severity: important · pre-existing: no · bug class: off-by-one · othe
 # Parser
 # ---------------------------------------------------------------------------
 
+def _assert_unclear(text, place, agent="A"):
+    """The line that names `place` is no finding. It is reported as unclear, so it is not lost."""
+    findings, unclear = seats.parse_reply(text, agent)
+    path, line = place.rsplit(":", 1)
+    assert (path, int(line)) not in [(f.path, f.line) for f in findings]
+    assert any(place in ln for ln in unclear), unclear
+
 def test_parser_manifest_matches():
     out = io.StringIO()
     rc = seats.check_manifest(SEATS_DIR, out)
@@ -136,9 +143,8 @@ def test_clean_sentence_keeps_the_finding_after_it(first, want):
     "## 2. Bug detection\n\nThe cast at `a/x.php:10` is lost. No other issues.\n",
     "The cast at `a/x.php:10` is lost and wins read 0.\n\nNo further problems found.\n",
 ])
-def test_no_other_issues_does_not_hide_missing_metadata(text):
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(text, "a")
+def test_no_other_issues_does_not_hide_a_line_without_metadata(text):
+    _assert_unclear(text, "a/x.php:10")
 
 
 @pytest.mark.parametrize("text", [
@@ -204,12 +210,13 @@ def test_parser_bold_detail_with_a_line_in_words_opens_no_entry():
 
 @pytest.mark.parametrize("entry", [
     "### Section 1: `a.php:40` drops a row",
-    "### Section 1: Fitness\n**Dropped row**\nThe loop at `a.php:40` skips it.",
     "### Section 1: Fitness\n1. `a.php:40`: drops a row.",
-], ids=["place-in-title", "bold-title-below", "numbered-below"])
+], ids=["place-in-title", "numbered-below"])
 def test_parser_finding_in_a_section_still_needs_metadata(entry):
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
         seats.parse_seat_output(f"{REAL}\n{entry}\n", "A")
+    _assert_unclear(f"{REAL}\n### Section 1: Fitness\n**Dropped row**\n"
+                    "The loop at `a.php:40` skips it.\n", "a.php:40")
 
 
 @pytest.mark.parametrize("line", [
@@ -277,9 +284,8 @@ def test_parser_minor_heading_stays_in_the_body(body):
      "**Cast lost** (`a.js:10`)"),
     ("1. Cast lost (`a.js:10`)\n2. Added twice (`b.js:99`)\n" + META,
      "1. Cast lost (`a.js:10`)"),
-    ("**1. Cast lost.** The sum at `a.js:10` is a string.", "**1. Cast lost.** The sum at"),
     ("### 1. Cast lost\n**File:** `a.js:10`", "### 1. Cast lost"),
-], ids=["next-number", "next-section", "bold-titles", "numbered-titles", "place-in-text", "file-label"])
+], ids=["next-number", "next-section", "bold-titles", "numbered-titles", "file-label"])
 def test_parser_titled_entry_without_metadata_raises(text, first):
     with pytest.raises(rev.EvalUsageError) as exc:
         seats.parse_seat_output(text + "\n", "A")
@@ -454,14 +460,12 @@ def test_parser_none_is_a_clean_reply(text):
 def test_parser_none_after_a_section_name_is_clean(label):
     assert seats.parse_seat_output(f"{label} none. `bin/foo:42` handles it.\n", "A") == []
     for bug in ("none of the callers check `bin/foo:42`.", "none, but `bin/foo:42` leaks."):
-        with pytest.raises(rev.EvalUsageError):
-            seats.parse_seat_output(f"{label} {bug}\n", "A")
+        _assert_unclear(f"{label} {bug}\n", "bin/foo:42")
 
 
 def test_parser_none_on_a_section_line_covers_that_line_only():
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(
-            "- Bug detection: none.\n\nThe loop at `bin/b:3` breaks on empty input.\n", "A")
+    _assert_unclear("- Bug detection: none.\n\nThe loop at `bin/b:3` breaks on empty input.\n",
+                    "bin/b:3")
 
 
 @pytest.mark.parametrize("text", [
@@ -469,11 +473,15 @@ def test_parser_none_on_a_section_line_covers_that_line_only():
     "### Cast lost\nTests: none. The sum at `a/c.php:3` is a string.\n",
     "## Findings\nNone, but `a/c.php:3` drops the row.\n",
     "### Database performance: missing index\nThe query in `a/c.php:3` scans the table.\n",
-    "### Database performance\n`a/c.php:3` \u2014 scans the table.\n",
-], ids=["none-of", "none-later", "none-but", "longer-title", "located-line"])
-def test_parser_lost_finding_near_a_summary_still_raises(text):
+], ids=["none-of", "none-later", "none-but", "longer-title"])
+def test_parser_sentence_near_a_summary_is_unclear(text):
+    _assert_unclear(text, "a/c.php:3")
+
+
+def test_parser_located_line_under_a_section_title_raises():
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(text, "A")
+        seats.parse_seat_output(
+            "### Database performance\n`a/c.php:3` \u2014 scans the table.\n", "A")
 
 
 def test_parser_no_issue_with_a_but_still_needs_metadata():
@@ -540,11 +548,10 @@ def test_parser_evidence_label_inside_a_finding_keeps_its_place(head, items, tai
     assert (found.path, found.line) == ("B.php", 40)
 
 
-def test_parser_evidence_list_ends_where_the_next_finding_starts():
+def test_parser_evidence_list_without_metadata_is_unclear():
     lost = "**1. Cast is wrong**\n\n**Evidence:**\n- `B.php:40` drops the cast.\n"
     for text in (lost, f"{lost}\n2. `C.php:9` leaks\n{META}\n"):
-        with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-            seats.parse_seat_output(text, "A")
+        _assert_unclear(text, "B.php:40")
 
 
 def test_parser_evidence_under_a_section_title_is_no_finding():
@@ -553,17 +560,16 @@ def test_parser_evidence_under_a_section_title_is_no_finding():
 
 
 @pytest.mark.parametrize("title", ["**Cast lost**", "### Cast lost", "- **Cast lost**"])
-def test_parser_title_over_a_placed_sentence_needs_metadata(title):
+def test_parser_title_over_a_placed_sentence_is_unclear(title):
     lost = f"{title}\nThe bug is at `bin/y.sh:3` and fails on spaces.\n"
     for text in (lost, f"{REAL}\n{lost}"):
-        with pytest.raises(rev.EvalUsageError) as exc:
-            seats.parse_seat_output(text, "A")
-        assert str(exc.value) == f"entry without a metadata line: {title}"
+        _assert_unclear(text, "bin/y.sh:3")
 
 
-def test_parser_lost_bold_title_above_a_real_finding_raises():
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line: ..Cast lost"):
-        seats.parse_seat_output(f"**Cast lost**\nThe bug is at `bin/y.sh:3`.\n\n{REAL}", "A")
+def test_parser_placed_sentence_above_a_real_finding_is_unclear():
+    text = f"**Cast lost**\nThe bug is at `bin/y.sh:3`.\n\n{REAL}"
+    _assert_unclear(text, "bin/y.sh:3")
+    assert seats.parse_seat_output(text, "A") == seats.parse_seat_output(REAL, "A")
 
 
 @pytest.mark.parametrize("title", ["**Verdict**", "### Summary", "**What I checked**"])
@@ -723,7 +729,6 @@ def test_parser_clean_section_is_not_a_lost_finding(section):
 @pytest.mark.parametrize("section", [
     "## 3. Database\nNo issues found in the query. But `c/R.php:30` drops the row.",
     "## 3. Database\nNo issues found.\nHowever, `c/R.php:30` drops the row.",
-    "## 3. Database\nNo issues found.\n1. `c/R.php:30`: drops the row.",
     "## 3. Database\n`c/R.php:30` misses the index.",
     "## 3. Database\nI did not test it. The sum at `c/R.php:30` is a string.",
     "## 3. Database\nNo tests cover these bugs. The sum at `c/R.php:30` is a string.",
@@ -736,13 +741,18 @@ def test_parser_clean_section_is_not_a_lost_finding(section):
     "## 3. Database\nNo issues found.\n1. `c/R.php:30` is fast but drops the row.",
     "## 3. Database\nThe query is slow.\n1. `c/R.php:30` scans the table.",
     "No issues found.\n1. `c/R.php:30` uses the index.\n## 4. Shell\n1. `c/x.sh:3` drops the exit code.",
-], ids=["but", "however", "numbered-entry", "no-clean-word", "not-tested", "no-tests-cover",
+], ids=["but", "however", "no-clean-word", "not-tested", "no-tests-cover",
         "no-test-catches", "bugs-were-fixed", "no-tests-for-bugs", "tests-did-not-find",
         "conflicts-are-reported", "no-longer-issues",
         "numbered-but", "numbered-not-clean", "clean-ends-at-next-title"])
-def test_parser_section_with_a_bug_still_needs_metadata(section):
+def test_parser_sentence_in_a_section_is_unclear(section):
+    _assert_unclear(f"{REAL}\n{section}\n", "c/x.sh:3" if "c/x.sh" in section else "c/R.php:30")
+
+
+def test_parser_entry_in_a_section_still_needs_metadata():
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(f"{REAL}\n{section}\n", "A")
+        seats.parse_seat_output(
+            f"{REAL}\n## 3. Database\nNo issues found.\n1. `c/R.php:30`: drops the row.\n", "A")
 
 
 def test_parser_open_kind_stops_at_the_slash_that_separates_kinds():
@@ -810,9 +820,8 @@ def test_parser_place_comes_from_the_paragraph_that_states_the_bug(reply, gap):
     "a/x.sh:10 - breaks - input",
     "a/x.sh:10 \u2013 breaks \u2013 input",
     "- `a/x.sh:10`: breaks on empty input",
-    "The loop at a/x.sh:10 breaks on empty input.",
     "There is a bug: a/x.sh:10 never quotes its argument.",
-], ids=["hyphen", "en-dash", "bullet", "prose", "bug-colon"])
+], ids=["hyphen", "en-dash", "bullet", "bug-colon"])
 def test_parser_reply_with_no_metadata_at_all_is_not_clean(reply):
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
         seats.parse_seat_output(reply + "\n", "A")
@@ -870,8 +879,8 @@ def test_parser_clean_reply_that_cites_a_place_stays_clean(reply):
     "I traced `bin/b:3` and found no other bugs.",
 ])
 def test_parser_clean_place_does_not_clear_the_rest_of_the_reply(reply):
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(reply + "\n", "A")
+    place = next(p for p in ("bin/b:3", "bin/x:3", "bin/a:10") if p in reply)
+    _assert_unclear(reply + "\n", place)
 
 
 _LOST = "1. **Guard inverted**\nThe guard in `a/x.php:10` is inverted.\n\n"
@@ -884,8 +893,7 @@ _LOST = "1. **Guard inverted**\nThe guard in `a/x.php:10` is inverted.\n\n"
     _LOST + "- Git history: no issues found.",
 ], ids=["section-after", "section-before", "bold-section", "labelled-line"])
 def test_parser_clean_section_does_not_clear_another_section(reply):
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(reply + "\n", "A")
+    _assert_unclear(reply + "\n", "a/x.php:10")
 
 
 @pytest.mark.parametrize("reply", [
@@ -911,10 +919,9 @@ def test_parser_checked_list_under_any_heading_keeps_the_finding(title):
     "- Database performance: checked `a/c.php:5`, but it runs one query per row.",
     "- The loop at `a/c.php:5` runs one query per row.",
 ])
-def test_parser_bug_under_an_unknown_heading_still_needs_metadata(item):
+def test_parser_sentence_under_an_unknown_heading_is_unclear(item):
     text = f"- `ibl5/a.php:10`: drops the last row\n{META}\n\n## Slow loop\n\n{item}\n"
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(text, "A")
+    _assert_unclear(text, "a/c.php:5")
 
 
 @pytest.mark.parametrize("detail", [
@@ -1786,9 +1793,82 @@ def test_parser_clean_section_that_cites_its_evidence_is_clean(sentence):
     "The query is in the loop at `a/c.php:3`.",
     "The token is in the log at `a/c.php:3`.",
     "The index at `a/c.php:3` is right.\n\nThe loop at `a/c.php:9` then skips the last row."])
-def test_parser_section_sentence_that_can_be_a_bug_needs_metadata(sentence):
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(f"## Section 3: Database performance\n{sentence}\n", "A")
-    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
-        seats.parse_seat_output(
-            f"{REAL}\n## Other sections\nArchitectural fitness: {sentence}\n", "A")
+def test_parser_section_sentence_that_can_be_a_bug_is_unclear(sentence):
+    place = "a/c.php:9" if "a/c.php:9" in sentence else "a/c.php:3"
+    _assert_unclear(f"## Section 3: Database performance\n{sentence}\n", place)
+    _assert_unclear(f"{REAL}\n## Other sections\nArchitectural fitness: {sentence}\n", place)
+
+
+# ---------------------------------------------------------------------------
+# Lines that name a place and have no metadata line
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "## Section 2: Bug detection\nThe query at `x.php:12` binds both parameters.\n",
+    "## Query safety\nThe query at `x.php:12` binds both parameters.\n",
+    "**2. Bug detection.** The query at `x.php:12` binds both parameters.\n",
+    "1. `x.php:12` binds both parameters.\n",
+], ids=["section", "any-title", "bold-label", "numbered"])
+def test_parser_evidence_sentence_is_not_degraded(text):
+    assert seats.parse_reply(text, "A")[0] == []
+    _assert_unclear(text, "x.php:12")
+
+
+@pytest.mark.parametrize("text, place", [
+    ("1. Database performance: none.\n\n`x.php:10` is inverted, so empty input crashes.\n",
+     "x.php:10"),
+    ("## Bug detection\nNo performance issues found.\n\n"
+     "The loop at `bin/b:3` breaks on empty input.\n", "bin/b:3"),
+    ("No performance issues found. `x.php:20` drops the cast.\n", "x.php:20"),
+    ("I checked `x.php:10` and found the guard inverted.\n", "x.php:10"),
+    ("The cast in `a/b.php` is lost on line 312.\n", "a/b.php"),
+], ids=["after-none", "clean-section-title", "same-line", "checked-and-found", "line-in-words"])
+def test_parser_sentence_under_a_clean_title_is_not_dropped(text, place):
+    findings, unclear = seats.parse_reply(text, "A")
+    assert findings == []
+    assert len(unclear) == 1 and place in unclear[0]
+
+
+@pytest.mark.parametrize("fence", ["```", "```text", "~~~"])
+def test_parser_sentence_between_a_wrapping_fence_and_a_code_block_is_unclear(fence):
+    text = (f"{fence}\n1. `a.js:10`: breaks.\n{META}\n{fence[:3]}\n\n"
+            f"The loop at `b.js:99` skips.\n\n{fence}\nx = 1\n{fence[:3]}\n")
+    findings, unclear = seats.parse_reply(text, "A")
+    assert [(f.path, f.line) for f in findings] == [("a.js", 10)]
+    assert unclear == ["The loop at `b.js:99` skips."]
+
+
+def test_parser_evidence_above_a_finding_does_not_take_its_place():
+    text = ("**1. Architecture.** The query stays in `a.php:3` here.\n\n"
+            f"**2. Bug detection.**\n1. `b.php:9`: broken\n{META}\n")
+    findings, unclear = seats.parse_reply(text, "A")
+    assert [(f.path, f.line) for f in findings] == [("b.php", 9)]
+    assert unclear == ["**1. Architecture.** The query stays in `a.php:3` here."]
+
+
+def test_parser_a_findings_own_lines_are_not_unclear():
+    text = f"1. `a.php:3`: broken.\n   It also reads `b.php:9`.\n{META}\n"
+    assert len(seats.parse_reply(text, "A")[0]) == 1
+    assert seats.parse_reply(text, "A")[1] == []
+
+
+def test_seat_run_unclear_line_does_not_fail_a_clean_case(tmp_path):
+    r = _repo(tmp_path)
+    llm = _SeatLlm(f"The change at `{PHP}:2` is safe to run.\n")
+    report = tmp_path / "out.json"
+    rc, line, err = _run(r, _vcorpus([], [_clean_case(r)]), llm, json_out=report)
+    assert rc == 0
+    assert (_fields(line)["degraded"], _fields(line)["unclear"]) == ("0", "1")
+    assert f"unclear clean-one: The change at `{PHP}:2`" in err
+    assert json.loads(report.read_text())["cases"]["clean-one"]["unclear"] == [
+        f"The change at `{PHP}:2` is safe to run."]
+
+
+@pytest.mark.parametrize("line_no, degraded", [(2, "1"), (900, "0")])
+def test_seat_run_unclear_line_at_the_bug_degrades_a_miss(tmp_path, line_no, degraded):
+    r = _repo(tmp_path)
+    llm = _SeatLlm(f"The cast at `{PHP}:{line_no}` is lost.\n")
+    rc, line, err = _run(r, _vcorpus([_bug_case(r)]), llm)
+    assert (_fields(line)["degraded"], _fields(line)["unclear"]) == (degraded, "1")
+    assert rc == int(degraded)
+    assert ("unclear line names the bug's place" in err) == (degraded == "1")

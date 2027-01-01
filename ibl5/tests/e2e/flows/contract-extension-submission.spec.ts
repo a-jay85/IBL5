@@ -3,6 +3,7 @@ import { test as isolatedTest, expect as isolatedExpect } from '../fixtures/auth
 import { test as publicTest, expect as publicExpect } from '../fixtures/public';
 import { getContractState, resetExtension } from '../helpers/cleanup';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
+import { setWaivedContractPlayer } from '../helpers/test-state';
 
 /**
  * Contract Extension submission flow — exercises the actual POST to
@@ -21,8 +22,10 @@ const METROS_TEAM_NAME = 'Metros';
 const MONARCHS_ELIGIBLE_PID = 111; // 'DC Utility B' (tid=8) — expiring deal in ci-seed
 const NEGOTIATE_URL = `modules.php?name=Player&pa=negotiate&pid=${EXTENSION_PID}`;
 const EXTENSION_ENDPOINT = '/ibl5/modules/Player/extension.php';
+const CONTRACTS_URL = 'modules.php?name=Team&op=team&teamid=1&display=contracts';
 
 test.afterEach(async ({ request }) => {
+  await setWaivedContractPlayer(request, EXTENSION_PID, false);
   await resetExtension(request, EXTENSION_PID);
 });
 
@@ -265,6 +268,67 @@ test.describe('Contract Extension submission: server-side checks', () => {
     expect(state.salary_yr4).toBe(0);
     expect(state.salary_yr5).toBe(0);
     expect(state.used_extension_this_season).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A player waived off the roster keeps his teamid, so every surface must refuse
+// him by ordinal.
+// ---------------------------------------------------------------------------
+
+test.describe('Contract Extension submission: waived player', () => {
+  test.beforeEach(async ({ appState }) => {
+    await appState({
+      'Current Season Phase': 'Regular Season',
+      'Current Season Ending Year': '2026',
+    });
+  });
+
+  test('negotiate page refuses a waived player', async ({ page, request }) => {
+    expect((await setWaivedContractPlayer(request, EXTENSION_PID, true)).changed).toBe(1);
+    await page.goto(NEGOTIATE_URL);
+
+    await expect(page.getByText(/on waivers/)).toBeVisible();
+    await expect(page.locator('form[name="ExtensionOffer"]')).toHaveCount(0);
+  });
+
+  test('extension submit refuses a player waived after the page loaded', async ({
+    page,
+    request,
+  }) => {
+    await page.goto(NEGOTIATE_URL);
+    expect(await readExtensionForm(page)).not.toBeNull();
+    const offer = offerFromDemands(await readShownDemands(page));
+    const before = await getContractState(request, EXTENSION_PID);
+
+    expect((await setWaivedContractPlayer(request, EXTENSION_PID, true)).changed).toBe(1);
+    const url = await submitOffer(page, offer);
+
+    expect(url.searchParams.get('result')).toBe('extension_error');
+    expect(url.searchParams.get('msg')).toContain('on waivers');
+    expect(await getContractState(request, EXTENSION_PID)).toEqual(before);
+
+    // The refusal did not spend the team's try, so the form is offered again.
+    expect((await setWaivedContractPlayer(request, EXTENSION_PID, false)).changed).toBe(1);
+    await page.goto(NEGOTIATE_URL);
+    await expect(page.locator('form[name="ExtensionOffer"]')).toBeVisible();
+  });
+
+  test('team contracts table hides the extension link for a waived player', async ({
+    page,
+    request,
+  }) => {
+    const extensionLink = page.locator(`a[href*="pa=negotiate"][href$="pid=${EXTENSION_PID}"]`);
+    await page.goto(CONTRACTS_URL);
+    await expect(extensionLink).toHaveCount(1);
+
+    expect((await setWaivedContractPlayer(request, EXTENSION_PID, true)).changed).toBe(1);
+    await page.reload();
+
+    await expect(extensionLink).toHaveCount(0);
+    await expect(
+      page.locator(`a[href*="pa=showpage"][href$="pid=${EXTENSION_PID}"]`).first(),
+    ).toBeAttached();
   });
 });
 

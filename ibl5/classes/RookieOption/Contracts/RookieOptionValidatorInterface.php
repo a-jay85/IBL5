@@ -19,7 +19,7 @@ use Player\Player;
 interface RookieOptionValidatorInterface
 {
     /**
-     * Validates that the player is on the user's team
+     * Validates that the player is on the user's team and is not on waivers
      *
      * @param Player $player Player object with teamName property
      * @param string $userTeamName The user's team name

@@ -2603,6 +2603,76 @@ $push")"
   done
 }
 
+# Only a push that reaches master, or a diff against a ref, proves that the commit landed.
+case_false_proof() {
+  local sync='git pull --rebase origin master' push='git push origin HEAD:master && exit 0' name body
+  local commit=$'echo x > gen.txt\ngit add gen.txt\ngit commit -m x\n'
+  proof() { # name rule|"" loop-body [after-loop] [before-loop]
+    local wf
+    wf="$(push_wf "${5:-}for attempt in 1 2 3; do
+$3
+done
+${4:-exit 1}")"
+    run_case "false proof: $1" "$([ -z "$2" ] && echo 0 || echo 1)" "$wf"
+    [ -z "$2" ] || h_contains "false proof: $1 names $2" "$out" "$2"
+  }
+  while IFS='|' read -r name body; do
+    proof "$name" ": silent-exit:" "$body && exit 0
+$sync
+$push"
+  done <<'ROWS'
+--dry-run|git push --dry-run origin HEAD:master
+-n|git push -n origin HEAD:master
+another branch|git push origin HEAD:backup
+tags only|git push origin --tags
+a deleted branch|git push origin --delete old
+ROWS
+  proof "--no-dry-run wins" "" "$sync
+git push --dry-run --no-dry-run origin HEAD:master && exit 0"
+  while IFS='|' read -r name body; do
+    proof "git diff of $name" ": silent-exit:" "$sync
+git diff --quiet $body && exit 0
+$push" "" "$commit"
+  done <<'ROWS'
+a path|ibl5/schema.sql
+a generated file|gen.txt
+a path after --|-- gen.txt
+ROWS
+  for name in origin/master "'@{u}'"; do
+    proof "git diff against $name" "" "$sync
+git diff --quiet $name && exit 0
+$push" "" "$commit"
+  done
+
+  proof "a flag set by the sync" "job build: no-retry" "$sync && pushed=1
+git push origin HEAD:master && break" '[ "$pushed" = 1 ] || exit 1' $'pushed=0\n'
+  proof "a flag set before the push" "job build: no-retry" "$sync
+pushed=1
+git push origin HEAD:master && break" '[ "$pushed" = 1 ] || exit 1' $'pushed=0\n'
+  proof "a flag set by the push" "" "$sync
+git push origin HEAD:master && pushed=1 && break" '[ "$pushed" = 1 ] || exit 1' $'pushed=0\n'
+  proof "rc=1 in every failed attempt" "" "$sync
+$push
+rc=1" '[ "$rc" = 0 ] || exit 1' $'rc=0\n'
+  proof "rc=1 in the else arm" "" "$sync
+if git push origin HEAD:master; then rc=0; break; else rc=1; fi" '[ "$rc" = 0 ] || exit 1' $'rc=0\n'
+  proof "rc=1 after a failed push" "" "$sync
+git push origin HEAD:master && break || rc=1" '[ "$rc" = 0 ] || exit 1' $'rc=0\n'
+  proof "rc=1 behind a test" "job build: no-retry" "$sync
+$push
+[ -s log ] && rc=1" '[ "$rc" = 0 ] || exit 1' $'rc=0\n'
+  proof "rc=1 that a continue can skip" "job build: no-retry" "$sync
+$push
+[ -s log ] && continue
+rc=1" '[ "$rc" = 0 ] || exit 1' $'rc=0\n'
+
+  proof "git clean -Xdf" "" "git clean -Xdf
+$sync
+$push"
+  proof "git pull -X theirs" ": picks-a-side:" "git pull --rebase -X theirs origin master
+$push"
+}
+
 GROUPS_ALL="occurrence_1 occurrence_2 current_jobs pins ownership sides group_key
 loop_shape swallowed force_push destination trigger near_miss unreadable marker cli reader
 compound lost_work skipped_push strategy ignored_sync negated_group guarded_exit yaml_comments
@@ -2611,7 +2681,8 @@ early_rebase early_step retry_wait quoted_hash try_forms arithmetic_flag dead_gu
 nothing_to_commit empty_diff maybe_checkout pull_mode push_in_text plain_run
 checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift
 mentioned_push grouped_push other_tree tip_files escaped_hash loop_end_guard dry_run
-quoted_assignment"
+quoted_assignment
+false_proof"
 
 only="${1:-}"
 ran=0

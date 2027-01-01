@@ -420,7 +420,7 @@ export interface ReadbackTrade {
   cashMaxId: number;
 }
 
-/** Plants offer 9102 (player, pick and cash) for the accept read-back. */
+/** Plants offer 9050 (player, pick and cash) for the accept read-back. */
 export async function plantReadbackTrade(request: APIRequestContext): Promise<ReadbackTrade> {
   const res = await request.post('test-state.php?action=trade-readback-plant');
   if (!res.ok()) {

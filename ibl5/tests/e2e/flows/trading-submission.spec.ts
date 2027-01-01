@@ -913,6 +913,55 @@ test.describe('Trade submission: accept and reject', () => {
 });
 
 // ---------------------------------------------------------------------------
+// A dead run can leave either fixture planted, so neither may touch the other
+// ---------------------------------------------------------------------------
+
+test.describe('Trade fixtures: read-back and waived offers stay apart', () => {
+  let cashAfterId = 0;
+
+  test.beforeEach(async ({ request }) => {
+    cashAfterId = await highestCashId(request);
+  });
+
+  test.afterEach(async ({ request }) => {
+    await restoreReadbackTrade(request, cashAfterId);
+    await setWaivedTradeOffer(request, false);
+  });
+
+  test('planting and restoring the read-back offer leaves a leftover waived offer alone', async ({ request }) => {
+    const { teams } = await setWaivedTradeOffer(request, true);
+    const waivedRows = async () => ({
+      items: await getSavedRows(request, 'trade-items', { offer: 9102 }),
+      waived: await getSavedRows(request, 'player', { pid: 200002545 }),
+      other: await getSavedRows(request, 'player', { pid: 10 }),
+    });
+    const before = await waivedRows();
+    expect(before.items).toHaveLength(2);
+    expect(Number(before.waived[0]?.teamid)).toBe(teams.waived);
+
+    // The accept test starts with a restore, before it has planted anything.
+    await restoreReadbackTrade(request, cashAfterId);
+    expect(await waivedRows(), 'a restore with nothing planted').toEqual(before);
+
+    await plantReadbackTrade(request);
+    await restoreReadbackTrade(request, cashAfterId);
+    expect(await waivedRows(), 'a plant and restore').toEqual(before);
+  });
+
+  test('removing the waived offer leaves a leftover read-back offer alone', async ({ request }) => {
+    await restoreReadbackTrade(request, cashAfterId);
+    const planted = await plantReadbackTrade(request);
+    const before = await getSavedRows(request, 'trade-items', { offer: planted.offerId });
+    expect(before).toHaveLength(3);
+
+    await setWaivedTradeOffer(request, true);
+    await setWaivedTradeOffer(request, false);
+
+    expect(await getSavedRows(request, 'trade-items', { offer: planted.offerId })).toEqual(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Stale offer: the sender no longer holds one asset
 // ---------------------------------------------------------------------------
 

@@ -1809,16 +1809,18 @@ if ($method === 'DELETE' && $action === 'tradition-restore') {
     exit;
 }
 
-// POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
+// POST ?action=trade-readback-plant: offer 9050 between Metros and pid 6's team,
 // with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
+// Keep this id below 9101. Planting 9101 to 9103 (the fixtures around this one) moves
+// the table's auto-increment to 9104, so a later real offer could take a higher id.
 if ($method === 'POST' && $action === 'trade-readback-plant') {
-    $offerId = 9102;
+    $offerId = 9050;
     $pid = 6;
     $pickId = 1;
     $cash = 100;
     $metrosId = 1;
 
-    $offer = $db->query('SELECT id FROM ibl_trade_offers WHERE id = 9102')->fetch_assoc();
+    $offer = $db->query('SELECT id FROM ibl_trade_offers WHERE id = 9050')->fetch_assoc();
     $player = $db->query(
         'SELECT p.teamid, p.dc_teamid, t.team_name FROM ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid
          WHERE p.pid = 6'
@@ -1831,7 +1833,7 @@ if ($method === 'POST' && $action === 'trade-readback-plant') {
         || !is_array($metros)
     ) {
         http_response_code(409);
-        echo json_encode(['error' => 'trade-readback-plant: offer 9102, pid 6 or pick 1 is not in the seeded state']);
+        echo json_encode(['error' => 'trade-readback-plant: offer 9050, pid 6 or pick 1 is not in the seeded state']);
         $db->close();
         exit;
     }
@@ -1894,7 +1896,7 @@ if ($method === 'DELETE' && $action === 'trade-readback-restore') {
     $items = $db->query(
         'SELECT i.itemid, i.itemtype, i.trade_from, t.teamid AS from_teamid
          FROM ibl_trade_info i JOIN ibl_team_info t ON t.team_name = i.trade_from
-         WHERE i.tradeofferid = 9102'
+         WHERE i.tradeofferid = 9050'
     )->fetch_all(MYSQLI_ASSOC);
 
     foreach ($items as $item) {
@@ -1929,9 +1931,9 @@ if ($method === 'DELETE' && $action === 'trade-readback-restore') {
         $stmt->close();
     }
 
-    $db->query('DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9102');
-    $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid = 9102');
-    $db->query('DELETE FROM ibl_trade_offers WHERE id = 9102');
+    $db->query('DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9050');
+    $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid = 9050');
+    $db->query('DELETE FROM ibl_trade_offers WHERE id = 9050');
     echo json_encode(['restored' => count($items)]);
     $db->close();
     exit;

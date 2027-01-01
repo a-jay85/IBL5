@@ -540,4 +540,32 @@ else
     echo "SKIP: case 30 needs jq"
 fi
 
+echo "== 31. an old cloud marker beside a queued plan leaves the plan with automouse"
+for name in 001-s1.md s1.md; do
+    make_tree "c31$name"
+    touch "$AM/queue/$name"
+    printf 'state=parked\n' > "$AM/skipped/s1.md.cloud"
+    touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+    ( sleep 2; mv "$AM/queue/$name" "$AM/done/s1.md" ) &
+    run_watch --slug s1 --force --wait 8
+    wait
+    deny "$name: no left-the-queue report" "$OUT $(cat "$T/dm.body" 2>/dev/null)" "left the queue"
+    want "$name: the build outcome is reported" "$(cat "$T/dm.body" 2>/dev/null)" "landed in done/"
+done
+make_tree c31skipped
+touch "$AM/skipped/s1.md"
+printf 'state=parked\n' > "$AM/skipped/s1.md.cloud"
+touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force --wait 1
+want "an old parked marker with the plan gone says so in full" "$(cat "$T/dm.body" 2>/dev/null)" \
+    "⚠️ **s1** left the queue but was never sent to the cloud. Run bin/automouse/queue s1 to queue it again."
+make_tree c31fresh
+touch "$AM/queue/001-s1.md"
+printf 'state=parked\n' > "$AM/skipped/s1.md.cloud"
+( sleep 2; rm "$AM/skipped/s1.md.cloud"; mv "$AM/queue/001-s1.md" "$AM/done/s1.md" ) &
+run_watch --slug s1 --force --wait 8
+wait
+deny "a fresh parked marker is not reported" "$OUT $(cat "$T/dm.body" 2>/dev/null)" "cloud"
+want "a fresh parked marker: the outcome still comes" "$(cat "$T/dm.body" 2>/dev/null)" "landed in done/"
+
 h_done

@@ -1835,6 +1835,29 @@ assert_match  "K6 flattened label found"     'live-run: com\.ibl5\.postplan-now-
 assert_absent "K6 decoy slug not matched"    'card-309-extra' "$OUT"
 assert_absent "K6 other fleet PR not matched" 'fleet-3099' "$OUT"
 
+# K6b: a --foreground run has no label; the worktree lock is its only sign
+k_fixture 309
+: > "$FIX/launchctl.txt"
+git init -q "$FIX/lockwt"
+mkdir -p "$FIX/lockwt/.git/post-plan-now.lock"
+echo "$$" > "$FIX/lockwt/.git/post-plan-now.lock/pid"
+printf 'worktree %s\nHEAD abc\nbranch refs/heads/feat/card-309\n\n' "$FIX/lockwt" > "$FIX/wtl.txt"
+PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 309
+assert_match  "K6b lock shown as live"       "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+# A mid-rebase worktree is listed as detached; the rebase's head-name names its branch.
+mkdir -p "$FIX/lockwt/.git/rebase-merge"
+echo "refs/heads/feat/card-309" > "$FIX/lockwt/.git/rebase-merge/head-name"
+printf 'worktree %s\nHEAD abc\ndetached\n\n' "$FIX/lockwt" > "$FIX/wtl-detached.txt"
+PR_TRIAGE_WTL="$FIX/wtl-detached.txt" run_triage "$FIX" --card 309
+assert_match  "K6b rebasing worktree live"   "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+assert_match  "K6b rebasing worktree path"   '^worktree: .*/lockwt$' "$OUT"
+rm -rf "$FIX/lockwt/.git/rebase-merge"
+sleep 0 & k6_dead=$!
+wait "$k6_dead"
+echo "$k6_dead" > "$FIX/lockwt/.git/post-plan-now.lock/pid"
+PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 309
+assert_match  "K6b stale lock reads none"    '^live-run: none$' "$OUT"
+
 # K7: visual URLs from comments, worktree from the porcelain seam
 k_fixture 310
 jq -n '[{author_association:"NONE",body:"Visual review: https://a-jay85.github.io/IBL5/pr-310/index.html and more"}]' > "$FIX/comments-310.json"

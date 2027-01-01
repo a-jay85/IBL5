@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 )
 
 // synthLge builds the smallest .lge that carries both staff option bytes.
@@ -58,8 +60,8 @@ func TestReadStaffAdjOwnStaffRecordMapping(t *testing.T) {
 		t.Errorf("len(m) = %d, want 30", len(m))
 	}
 	for team, want := range map[int]int{1: 1, 2: 2, 30: 5} {
-		if m[team] != want {
-			t.Errorf("m[%d] = %d, want %d", team, m[team], want)
+		if m[team].StrategyAdj != want {
+			t.Errorf("m[%d] = %d, want %d", team, m[team].StrategyAdj, want)
 		}
 	}
 }
@@ -99,8 +101,8 @@ func TestReadStaffAdjValueParsing(t *testing.T) {
 	for i, want := range []int{5, 4, 0, 0, 12, 0} {
 		team := i + 1
 		got, ok := m[team]
-		if !ok || got != want {
-			t.Errorf("m[%d] = %d (present %v), want %d", team, got, ok, want)
+		if !ok || got.StrategyAdj != want {
+			t.Errorf("m[%d] = %d (present %v), want %d", team, got.StrategyAdj, ok, want)
 		}
 	}
 }
@@ -165,8 +167,8 @@ func TestReadStaffAdjFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadStaffAdjFiles: %v", err)
 	}
-	if m[2] != 2 {
-		t.Errorf("m[2] = %d, want 2", m[2])
+	if m[2].StrategyAdj != 2 {
+		t.Errorf("m[2] = %d, want 2", m[2].StrategyAdj)
 	}
 }
 
@@ -181,14 +183,14 @@ func TestToBundleCarriesStrategyAdj(t *testing.T) {
 	players, sched := staffBundleInputs()
 	for _, tc := range []struct {
 		name  string
-		adj   map[int]int
+		adj   map[int]StaffRecord
 		want0 int
 		want1 int
 	}{
-		{"own staff", map[int]int{1: 5, 2: 1}, 5, 1},
+		{"own staff", map[int]StaffRecord{1: {StrategyAdj: 5}, 2: {StrategyAdj: 1}}, 5, 1},
 		{"nil map", nil, 0, 0},
 	} {
-		b, err := ToBundle(players, sched, AssembleOptions{StrategyAdj: tc.adj})
+		b, err := ToBundle(players, sched, AssembleOptions{Staff: tc.adj})
 		if err != nil {
 			t.Fatalf("%s: ToBundle: %v", tc.name, err)
 		}
@@ -203,8 +205,64 @@ func TestToBundleCarriesStrategyAdj(t *testing.T) {
 
 func TestToBundleStrategyAdjMissingTeamErrors(t *testing.T) {
 	players, sched := staffBundleInputs()
-	_, err := ToBundle(players, sched, AssembleOptions{StrategyAdj: map[int]int{1: 5}})
+	_, err := ToBundle(players, sched, AssembleOptions{Staff: map[int]StaffRecord{1: {StrategyAdj: 5}}})
 	if !errors.Is(err, ErrShortFro) {
 		t.Errorf("err = %v, want ErrShortFro", err)
+	}
+}
+
+// readOneStaff reads team 1 from a .fro whose first team record holds fields.
+func readOneStaff(t *testing.T, fields map[int]string) StaffRecord {
+	t.Helper()
+	fro := synthFro(201, nil)
+	for off, v := range fields {
+		copy(fro[200*1000+off:200*1000+off+2], v)
+	}
+	m, err := ReadStaffAdj(bytes.NewReader(synthLge('0', '0')), bytes.NewReader(fro))
+	if err != nil {
+		t.Fatalf("ReadStaffAdj: %v", err)
+	}
+	return m[1]
+}
+
+func TestReadStaffAdjReadsRatingFields(t *testing.T) {
+	got := readOneStaff(t, map[int]string{
+		116: "99", 118: "11", 120: "12", 122: "13", 124: "14",
+		126: "15", 128: "16", 130: "17", 132: "18", 134: "99",
+	})
+	want := StaffRecord{StrategyAdj: 14, Ratings: bundle.TeamStaff{OO: 11, DriveOff: 12, PO: 13, OD: 15, DD: 16, PD: 17, TD: 18}}
+	if got != want {
+		t.Errorf("record = %+v, want %+v", got, want)
+	}
+}
+
+func TestReadStaffAdjRatingNearMiss(t *testing.T) {
+	got := readOneStaff(t, map[int]string{118: "x5", 122: "3x", 126: "5 ", 128: " 4", 130: "12", 132: "--"})
+	want := StaffRecord{Ratings: bundle.TeamStaff{OD: 5, DD: 4, PD: 12}}
+	if got != want {
+		t.Errorf("record = %+v, want %+v", got, want)
+	}
+}
+
+func TestToBundleCarriesStaffRatings(t *testing.T) {
+	players, sched := staffBundleInputs()
+	one, two := bundle.TeamStaff{OD: 5, TD: 1}, bundle.TeamStaff{OO: 2, PD: 4}
+	b, err := ToBundle(players, sched, AssembleOptions{Staff: map[int]StaffRecord{1: {Ratings: one}, 2: {Ratings: two}}})
+	if err != nil {
+		t.Fatalf("ToBundle: %v", err)
+	}
+	for i, want := range []bundle.TeamStaff{one, two} {
+		if got := b.Teams[i].Staff; got == nil || *got != want {
+			t.Errorf("Teams[%d].Staff = %+v, want %+v", i, got, want)
+		}
+	}
+	neutral, err := ToBundle(players, sched, AssembleOptions{})
+	if err != nil {
+		t.Fatalf("ToBundle without staff: %v", err)
+	}
+	for i := range neutral.Teams {
+		if neutral.Teams[i].Staff != nil {
+			t.Errorf("Teams[%d].Staff = %+v, want nil without a staff map", i, neutral.Teams[i].Staff)
+		}
 	}
 }

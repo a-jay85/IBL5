@@ -84,6 +84,8 @@
 # list hits first, then a git merge-tree check in the main checkout confirms it, and a
 # failed check keeps the hold. It logs each held run, sends one inbox note per
 # item, DMs once after the loop has been held 24 h by any items, and resumes by itself.
+# A plan whose jsb-native commit the running checkout already has no longer holds the
+# loop on its jsb-native paths (loop_native_landed).
 #
 # Usage:
 #   bin/jsb-parity-watch             # act
@@ -142,6 +144,8 @@ REPO_ROOT="$SCRIPT_DIR/.."
 . "$SCRIPT_DIR/lib/claim-file.sh"
 # shellcheck source=bin/lib/automouse-queue-order.sh
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
+# shellcheck source=lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT:-$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-parity-integration}"
 # The clone where an open PR's loop-path content is compared with origin/master.
@@ -225,6 +229,8 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # bin/test-jsb-* and bin/lib/jsb*. LOOP_PR_PATH_RE is the IBL5 part as repo-relative
 # paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
+# LOOP_NATIVE_PATH_RE is one whole path in a jsb-native directory that IBL5 has no copy of.
+LOOP_NATIVE_PATH_RE='(jsb-native/)?tools/(parity_loop|vm)/[A-Za-z0-9_./*-]*'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Markdown under engine/docs/ holds the loop only when something reads it. Every other
 # doc there is a write-up that no code, test or loop prompt opens, so it is skipped.
@@ -699,15 +705,29 @@ foreign_own_names() {
 # foreign_is_own <own-names> <name>: 0 when <name> is one of the row's own runs.
 foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 
+# loop_native_landed <plan>: 0 when the plan's ## Outcome has exactly one
+# "**jsb-native commit:**" line, it names a full sha, and the jsb-native checkout the loop
+# runs from already contains that commit. A pending, malformed, repeated or unknown
+# commit is not landed, and neither is any commit when the checkout is missing.
+loop_native_landed() {
+    local lines sha
+    lines=$(awk '/^## /{o = ($0 ~ /^## Outcome[[:space:]]*$/)} o && /^\*\*jsb-native commit:\*\*/' "$1" 2>/dev/null) || return 1
+    [[ $lines =~ ^\*\*jsb-native\ commit:\*\*[[:blank:]]+([0-9a-f]{40})[[:blank:]]*$ ]] || return 1
+    sha="${BASH_REMATCH[1]}"
+    git -C "$JSB_NATIVE" merge-base --is-ancestor "$sha" HEAD </dev/null >/dev/null 2>&1
+}
+
 # loop_target_hit <file>: print the first loop path <file> targets; 1 when none.
 # A plan's ## Critical Files section decides when the file has one, minus entries
 # LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
 # other paths on the same line still count. A tag whose note matches LOOP_EDIT_NOTE_RE
 # keeps its path. A note may hold one level of nested parens. A file with no such section (a plan-now
 # brief) is read whole. Markdown under engine/docs/ is a target only when LOOP_READ_DOC_RE names it.
+# Once loop_native_landed says the plan's jsb-native half is in, its LOOP_NATIVE_PATH_RE
+# paths stop counting. Its IBL5 paths still count until the plan itself is done.
 loop_target_hit() {
     trap - ERR
-    local f="$1" line hit entry note rest tag doc scope=all
+    local f="$1" line hit entry note rest tag doc scope=all landed=""
     [ -f "$f" ] || return 1
     if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -741,6 +761,15 @@ loop_target_hit() {
             # A doc that is read leaves "engine/" behind, which LOOP_PATH_RE matches below.
             if [[ $doc =~ $LOOP_READ_DOC_RE ]]; then line=${line/"$doc"/engine/ }; else line=${line/"$doc"/ }; fi
         done
+        if [[ $line =~ $LOOP_NATIVE_PATH_RE ]]; then
+            # Asked once per file, and only for a file that names such a path.
+            if [ -z "$landed" ]; then
+                if loop_native_landed "$f"; then landed=yes; else landed=no; fi
+            fi
+            while [ "$landed" = yes ] && [[ $line =~ $LOOP_NATIVE_PATH_RE ]]; do
+                line=${line/"${BASH_REMATCH[0]}"/ }
+            done
+        fi
         if [[ $line =~ $LOOP_PATH_RE ]]; then
             hit="${BASH_REMATCH[0]}"
             printf '%s\n' "${hit#[!A-Za-z]}"
@@ -880,12 +909,13 @@ pr_paths() {
 }
 
 # loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
-# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff), a queued
+# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff),
+# a post-plan run that only a worktree lock shows, a queued
 # or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
 # 3: a PR's paged files list could not be read, none.
 loop_hold_scan() {
     trap - ERR
-    local own out label ident islug lf brief f slug hit line num files sha err=""
+    local own out label ident islug lf brief f slug hit line num files sha wt err=""
     own=$(foreign_own_names "")
     if out=$(launchctl list 2>/dev/null); then
         while IFS=$'\t' read -r _ _ label; do
@@ -907,6 +937,15 @@ loop_hold_scan() {
     else
         err="launchctl list"
     fi
+    # post-plan-now --foreground (bin/cloud-build, a fleet rescue, a hand run) has no
+    # label. The lock in its worktree is the only sign of it.
+    for wt in "$LOOP_WT_ROOT"/*/; do
+        wt="${wt%/}"
+        wtlock_wt_live "$wt" >/dev/null || continue
+        slug=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || slug="${wt##*/}"
+        loop_is_own "$own" "$slug" && continue
+        if hit=$(loop_target_hit "$PLANS_DIR/$slug.md") || hit=$(loop_worktree_hit "$wt"); then echo "post-plan $slug $hit"; return 0; fi
+    done
     for f in "$AUTOMOUSE_DIR"/queue/*.md; do
         [ -f "$f" ] || continue
         slug="${f##*/}"; slug=$(sed -E 's/^[0-9]+-//' <<< "${slug%.md}")

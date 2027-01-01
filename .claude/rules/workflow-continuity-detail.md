@@ -1,10 +1,13 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-28
+last_verified: 2026-12-31
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
   - "tools/postplan-harness/**"
+  - "bin/automouse/run"
+  - "bin/automouse/self-heal"
+  - "bin/lib/wt-guards.sh"
 no-adr: lazy companion relocating existing workflow-continuity.md guidance behind a glob; no new decision surface
 ---
 
@@ -146,7 +149,7 @@ plan-blind.
 
 A plan with work in the private jsb-native repo lands that half first (ADR-0357).
 
-1. Branch in a nested jsb-native worktree off fresh `origin/main`. Run `bin/jsb-native-wt <IBL5 worktree> <slug>`. It fetches first and leaves out `parity/recordings` (about 2.7 GB), using the pattern file that jsb-native's `t3.json` names. T3 reads the same file for the worktrees it makes. The recordings stay in git, and a commit from such a worktree keeps them. When the work reads or adds recordings, pass `--with-recordings`, or run `git -C <IBL5 worktree>/jsb-native sparse-checkout disable` later. The parity loop does that for itself. Tests that need recordings skip with that command in the reason.
+1. Branch in a nested jsb-native worktree off fresh `origin/main`. Run `bin/jsb-native-wt <IBL5 worktree> <slug>`. It fetches first and leaves out `parity/recordings` (about 2.7 GB), using the pattern file that jsb-native's `t3.json` names. The recordings stay in git, and a commit from such a worktree keeps them. When the work reads or adds recordings, pass `--with-recordings`, or run `git -C <IBL5 worktree>/jsb-native sparse-checkout disable` later. Tests that need recordings skip with that command in the reason.
 2. Push the branch. The `parity-tests` job runs on the `jsb-native-docker` runner. It must be green, with every skip listed on `skip_allowlist.txt`.
 3. Open a PR into jsb-native main. Wait for green, then squash-merge it.
 4. Wait for `parity-tests` to go green on the main merge commit.
@@ -158,3 +161,5 @@ If `parity-tests` was pending or red when post-plan ran, fire post-plan again on
 A plan with jsb-native work carries the line from the start, as `**jsb-native commit:** pending`. That holds the PR as `malformed-marker` until step 5 fills in the commit.
 Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. `bin/check-plan` gate `[JCL]` looks at the same two places when the plan is written. The post-plan check also holds when a jsb-native entry sits beside a Proof test that IBL5 does not define, which the gate cannot know yet. Mark a file the plan only reads as `(read-only reference)`, and leave out wording that says the file is edited, added, new, changed, created, modified, updated, committed, extended, written or landed in jsb-native, or that it is `outside the IBL5 diff` or `not this diff`, because that wording counts as work even beside the mark.
 The harness copies the commit line, the Proof line and a `**jsb-native files:** changed|reference only` line into the PR body's outcome block. A run that cannot find the plan reads them there and gives the same answer.
+
+**The runner checks the landing too.** `bin/automouse/run` and the merged sweep in `bin/automouse/self-heal` file a plan as done only when `plan_jsb_native_landed` (`bin/lib/wt-guards.sh`) passes. Unmerged or unverifiable commits hold the plan in `skipped/` with a report and a `<plan>.md.jsb-hold` record. The hold clears once the IBL5 PR and those commits are both merged. A commit that landed amended, or changed in review, still reads as unmerged, so close that plan by hand with the commands in the report. This check reads commits only. The merged sweep also keeps its older hold on uncommitted files in jsb-native.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Waivers;
 
+use League\JsbConstants;
 use PHPUnit\Framework\TestCase;
 use Waivers\WaiversRepository;
 use Waivers\WaiverSignOutcome;
@@ -174,6 +175,25 @@ class WaiversRepositoryTest extends TestCase
         $this->assertCount(5, $prepared);
         foreach ($prepared as $sql) {
             $this->assertMatchesRegularExpression('/\sLIMIT 1\s*$/', $sql);
+        }
+    }
+
+    public function testOffseasonSignRuleRequiresNoTeamOrWaivedOrdinal(): void
+    {
+        $this->mockDb->onQuery('SELECT 1 FROM ibl_plr WHERE pid', [['found' => 1]]);
+        $season = $this->seasonStub(true);
+
+        $this->repository->isPlayerSignable(123, $season);
+        $this->mockDb->setReturnTrue(true);
+        $this->repository->signPlayerFromWaivers(123, ['teamid' => 2, 'team_name' => 'T'], ['hasExistingContract' => false, 'salary' => 103], $season);
+        $this->repository->signPlayerFromWaivers(123, ['teamid' => 2, 'team_name' => 'T'], ['hasExistingContract' => true, 'salary' => 500], $season);
+
+        $prepared = $this->mockDb->getPreparedQueries();
+        $this->assertCount(3, $prepared);
+        foreach ($prepared as $sql) {
+            $plain = str_replace('`', '', $sql);
+            $this->assertStringContainsString('pid = ?', $plain);
+            $this->assertStringContainsString('(teamid = 0 OR ordinal > ' . JsbConstants::WAIVERS_ORDINAL . ')', $plain);
         }
     }
 

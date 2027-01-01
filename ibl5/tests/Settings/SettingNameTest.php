@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Settings;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Settings\SettingName;
 
@@ -39,13 +40,24 @@ class SettingNameTest extends TestCase
         $this->assertSame('Off', SettingName::FreeAgencyNotifications->disabledValue());
     }
 
-    public function testSettingNamesMatchDatabaseValues(): void
+    #[DataProvider('databaseValueProvider')]
+    public function testSettingNameMatchesDatabaseValue(string $expected, SettingName $setting): void
     {
-        $this->assertSame('Allow Trades', SettingName::AllowTrades->value);
-        $this->assertSame('Allow Waiver Moves', SettingName::AllowWaiverMoves->value);
-        $this->assertSame('Show Draft Link', SettingName::ShowDraftLink->value);
-        $this->assertSame('Trivia Mode', SettingName::TriviaMode->value);
-        $this->assertSame('Free Agency Notifications', SettingName::FreeAgencyNotifications->value);
-        $this->assertSame('Sim Length in Days', SettingName::SimLengthInDays->value);
+        $this->assertSame($expected, $setting->value);
+    }
+
+    /**
+     * @return array<string, array{string, SettingName}>
+     */
+    public static function databaseValueProvider(): array
+    {
+        return [
+            'allow trades' => ['Allow Trades', SettingName::AllowTrades],
+            'allow waiver moves' => ['Allow Waiver Moves', SettingName::AllowWaiverMoves],
+            'show draft link' => ['Show Draft Link', SettingName::ShowDraftLink],
+            'trivia mode' => ['Trivia Mode', SettingName::TriviaMode],
+            'free agency notifications' => ['Free Agency Notifications', SettingName::FreeAgencyNotifications],
+            'sim length in days' => ['Sim Length in Days', SettingName::SimLengthInDays],
+        ];
     }
 }

@@ -54,10 +54,21 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	}
 	// The names are taken now: JSB stores each retiree's name and pid as it rolls.
 	ret := writeRet(ro, retirePass(ro, vals, r))
+	// JSB adds the career stats and sets the team rows before the team pass, while
+	// each record still holds the ratings from before development.
+	if err := addCareerStats(ro); err != nil {
+		return Files{}, err
+	}
+	// JSB names these rows as it opens the file, so the name checks see the new names.
+	nameTeamRowsFromBlockAbove(ro)
+	// Nothing in Files reads the name checks. The pinned trace test does.
+	if _, err := setTeamCareerGames(ro); err != nil {
+		return Files{}, err
+	}
 	if err := teamPass(ro, lge, in.BUD, r); err != nil {
 		return Files{}, fmt.Errorf("offseason: team pass: %w", err)
 	}
-	if err := errors.Join(addCareerStats(ro), ageUp(ro), rateOldLines(ro), copyGroupRatings(ro)); err != nil {
+	if err := errors.Join(ageUp(ro), rateOldLines(ro), copyGroupRatings(ro)); err != nil {
 		return Files{}, err
 	}
 	if err := developPass(ro, lge, r); err != nil {
@@ -67,10 +78,6 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	// Files does not hold, so only the draws count here.
 	_ = seasonEndRolls(seasonEndRollRecords, r)
 	if err := setLgePhase(lge, '3'); err != nil {
-		return Files{}, err
-	}
-	nameTeamRowsFromBlockAbove(ro)
-	if err := setTeamCareerGames(ro); err != nil {
 		return Files{}, err
 	}
 	return Files{PLR: ro.bytes(), LGE: lge, RET: ret}, nil
@@ -303,19 +310,38 @@ const (
 	teamRowBlock     = 32
 )
 
-// setTeamCareerGames ports FUN_0051b150: End Season sets the career games of
-// every named team row to 1.
-func setTeamCareerGames(ro *roster) error {
+// nameCheck is the blank-name test on one slot. compare is 0 when the name is
+// blank, which skips the slot, and 1 when the slot holds a name.
+type nameCheck struct{ slot, compare int }
+
+// checkName runs the blank-name test on a slot. A slot with no record is blank.
+func checkName(ro *roster, slot int) nameCheck {
+	c := nameCheck{slot: slot}
+	if ro.at(slot).named() {
+		c.compare = 1
+	}
+	return c
+}
+
+// setTeamCareerGames ports the two loops of FUN_0051b150 over the name checks.
+// The first loop checks slots 0 to 1440 and gives back each result in order. JSB
+// works out per-game averages there for each named player, but they have no .plr
+// byte, so this port keeps only the checks. The second loop sets the career games
+// of every named team row to 1. Neither loop makes a draw.
+func setTeamCareerGames(ro *roster) ([]nameCheck, error) {
+	players := make([]nameCheck, 0, lastPlayerSlot+1)
+	for slot := 0; slot <= lastPlayerSlot; slot++ {
+		players = append(players, checkName(ro, slot))
+	}
 	for slot := firstTeamRowSlot; slot <= lastTeamRowSlot; slot++ {
-		team := ro.at(slot)
-		if !team.named() {
+		if checkName(ro, slot).compare == 0 {
 			continue
 		}
-		if err := team.set(offCareerGP, widthStat, 1); err != nil {
-			return fmt.Errorf("offseason: team row %d career games: %w", slot, err)
+		if err := ro.at(slot).set(offCareerGP, widthStat, 1); err != nil {
+			return nil, fmt.Errorf("offseason: team row %d career games: %w", slot, err)
 		}
 	}
-	return nil
+	return players, nil
 }
 
 // nameTeamRowsFromBlockAbove ports how JSB names rows 1473 to 1504 after the

@@ -10,6 +10,27 @@
 [ -n "${_BURNDOWN_MEMORY_SH_LOADED:-}" ] && return 0
 _BURNDOWN_MEMORY_SH_LOADED=1
 BM_PREFIX='<!-- pr-burndown-memory:v1 '
+# bm_marker: the valid payload in one comment's first line, or nothing.
+# bm_pick_merges: does a pick payload merge the PR? The recorded flag decides. Picks from before
+# the flag existed fall back to exact labels; an unlisted label reads as "does not merge".
+BM_JQ_DEFS='
+def bm_marker($p):
+  (.body // "" | split("\n")[0] // "" | rtrimstr("\r")) as $l
+  | select(($l | startswith($p)) and ($l | endswith(" -->")))
+  | ($l | ltrimstr($p) | rtrimstr(" -->")) as $b
+  | select($b | test("^[A-Za-z0-9+/]+={0,2}$"))
+  | (try ($b | @base64d | fromjson) catch null) as $m
+  | select(($m | type) == "object")
+  | select(($m.kind == "pick" or $m.kind == "complaint")
+      and ($m.sha | type == "string" and test("^[0-9a-f]{40}$"))
+      and ($m.text | type == "string" and length > 0 and length <= 300 and (test("[\r\n]") | not)))
+  | $m;
+def bm_pick_merges:
+  if has("merges") then .merges == true
+  else (.text | split(":")[0]) as $label
+    | any(("Merge it", "Merge it anyway", "Merge", "Force the merge", "Sign off and merge", "Looks right, merge it"); . == $label)
+  end;
+'
 
 # bm_body <kind> <sha> <text> [merges]: print the comment body. rc 2 with no stdout on bad input.
 bm_body() {
@@ -39,15 +60,18 @@ bm_post() {
 # of a body counts. A comment that fails any check is skipped and never blanks the rest.
 # An empty or null body reads as an empty first line and is skipped.
 bm_card_lines() {
-    jq -r --arg p "$BM_PREFIX" '.[] | select((.author_association // .authorAssociation) | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR")
-        | (.body // "" | split("\n")[0] // "" | rtrimstr("\r")) as $l
-        | select(($l | startswith($p)) and ($l | endswith(" -->")))
-        | ($l | ltrimstr($p) | rtrimstr(" -->")) as $b
-        | select($b | test("^[A-Za-z0-9+/]+={0,2}$"))
-        | (try ($b | @base64d | fromjson) catch null) as $m
-        | select(($m | type) == "object")
-        | select(($m.kind == "pick" or $m.kind == "complaint")
-            and ($m.sha | type == "string" and test("^[0-9a-f]{40}$"))
-            and ($m.text | type == "string" and length > 0 and length <= 300 and (test("[\r\n]") | not)))
-        | "  \($m.kind) \($m.sha) \($m.text)"'
+    jq -r --arg p "$BM_PREFIX" "$BM_JQ_DEFS"'.[] | select((.author_association // .authorAssociation) | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR")
+        | bm_marker($p) | "  \(.kind) \(.sha) \(.text)"'
+}
+
+# bm_merge_pick <sha> <merged-at>: stdin is a JSON array of comments. Prints true when the
+# newest OWNER pick on that exact head, made at or before the merge, is a merging one. Else false.
+bm_merge_pick() {
+    jq -r --arg p "$BM_PREFIX" --arg sha "$1" --arg at "$2" "$BM_JQ_DEFS"'
+        [ .[] | select((.author_association // .authorAssociation) == "OWNER")
+          | (.created_at // .createdAt // "") as $c
+          | select($c != "" and $c <= $at)
+          | bm_marker($p) | select(.kind == "pick" and .sha == $sha)
+          | {at: $c, merges: bm_pick_merges} ]
+        | sort_by(.at) | last | . != null and .merges'
 }

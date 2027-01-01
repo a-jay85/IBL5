@@ -1,6 +1,6 @@
 ---
 description: Weekly scheduled digest that turns the week's merged PRs into a short architecture-delta brief and flags what landed without a recorded human gate.
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 ---
 
 # ADR-0169: Weekly comprehension-debt digest
@@ -47,3 +47,21 @@ The fixture harness `bin/test-automouse-comprehension-digest` runs in the `harne
 - `bin/launchd-health-check`: the monitor that watches the job.
 - `ibl5/docs/decisions/0124-automouse-morning-digest.md`: the host-side send constraint.
 - `ibl5/docs/decisions/0142-launchd-health-check.md`: the registry ADR left unedited.
+
+## Addendum 2027-01-01: stacked and owner-pick buckets
+
+The digest now sorts merged PRs into five buckets, checked in this order: `human-signoff`,
+`stacked`, `auto-armed`, `owner-pick`, `direct-merge`. Only `auto-armed` and `direct-merge`
+count as merged without a recorded human gate.
+
+`stacked` holds a PR whose base is another PR's branch. The PR that carries the branch into
+`master` has the gate and the file list.
+
+`owner-pick` holds a PR that would otherwise be `direct-merge`, when the owner's newest
+`/pr-burndown` pick on the merged head came before the merge and chose a merging option.
+New picks record the option's `merges` flag. Older picks match a short list of exact labels,
+and any other label stays `direct-merge`. When the comments cannot be read, the PR stays
+`direct-merge` and the brief prints a warning. The digest still over-reports by design.
+
+A scan of 818 PRs merged from 2026-11-28 to 2026-12-26 found 4 stacked PRs and 3 direct
+merges with an owner pick on the merged head. Closes a-jay85/IBL5-backlog#2564.

@@ -228,6 +228,168 @@ case_stacked_bucket() {
     "$(printf '1\tstacked\n2\tstacked\n3\thuman-signoff\n4\tdirect-merge\n5\tstacked\n6\tdirect-merge')" "$out"
 }
 
+# --- Owner-pick helpers --------------------------------------------------------
+
+PICK_SHA=0123456789abcdef0123456789abcdef01234567
+PICK_OTHER_SHA=fedcba9876543210fedcba9876543210fedcba98
+
+# A gh stub that serves <dir>/list.json and <dir>/comments-<n>.json, and logs its arguments.
+mk_gh_picks() {  # <dir>
+  rm -rf "${1:?}"
+  mkdir -p "$1"
+  cat > "$1/gh" <<STUB
+#!/bin/sh
+echo "\$@" >> "$1/gh.log"
+case "\$1 \$2" in
+  "pr list") cat "$1/list.json" ;;
+  "pr view") [ -f "$1/comments-\$3.json" ] || exit 1; cat "$1/comments-\$3.json" ;;
+  *) exit 64 ;;
+esac
+STUB
+  chmod +x "$1/gh"
+}
+
+run_picks() {  # <dir> <args...>
+  local d="$1"; shift
+  env "${BASE_ENV[@]}" "COMPREHENSION_DIGEST_GH=$d/gh" \
+    "COMPREHENSION_DIGEST_REPORT_DIR=$T/reports" "$SCRIPT" "$@"
+}
+
+# One list row: a fix: PR on master, not armed, head PICK_SHA, merged 2026-09-30T12:00:00Z.
+pick_pr() {  # <number> [jq object merged over the row]
+  jq -cn --argjson n "$1" --arg sha "$PICK_SHA" '{number: $n, title: "fix: p\($n)", body: "b", files: [],
+    autoMergeRequest: null, mergedAt: "2026-09-30T12:00:00Z", url: "u", baseRefName: "master", headRefOid: $sha} + '"${2:-"{}"}"
+}
+
+# One comment object with a real marker body.
+pick_comment() {  # <author> <time> <kind> <sha> <text> [merges]
+  jq -cn --arg a "$1" --arg c "$2" --arg b "$(bm_body "$3" "$4" "$5" "${6:-}")" \
+    '{authorAssociation: $a, createdAt: $c, body: $b}'
+}
+
+comments_file() {  # <dir> <number> <comment json...>
+  local f="$1/comments-$2.json"; shift 2
+  printf '%s\n' "$@" | jq -cs '{comments: .}' > "$f"
+}
+
+case_owner_pick_bucket() {
+  reset_case
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  local d="$T/picks" s="$PICK_SHA" at=2026-09-30T11:00:00Z later=2026-09-30T11:30:00Z i out rc=0 quoted
+  mk_gh_picks "$d"
+  for i in $(seq 1 13); do pick_pr "$i"; done | jq -cs . > "$d/list.json"
+  comments_file "$d" 1 "$(pick_comment OWNER $at pick "$s" "Yes: go" true)"
+  comments_file "$d" 2 "$(pick_comment OWNER $at pick "$s" "Merge it: ship")"
+  comments_file "$d" 3 "$(pick_comment OWNER $at pick "$s" "Force the merge: ship")"
+  comments_file "$d" 4 "$(pick_comment OWNER $at pick "$s" "Merge after #4896: wait")"
+  comments_file "$d" 5 "$(pick_comment OWNER $at pick "$s" "Yes: go")"
+  comments_file "$d" 6 "$(pick_comment OWNER $at pick "$s" "Merge it: ship" false)"
+  comments_file "$d" 7 "$(pick_comment MEMBER $at pick "$s" "Yes: go" true)"
+  comments_file "$d" 8 "$(pick_comment OWNER $at pick "$PICK_OTHER_SHA" "Yes: go" true)"
+  comments_file "$d" 9 "$(pick_comment OWNER 2026-09-30T12:00:01Z pick "$s" "Yes: go" true)"
+  comments_file "$d" 10 "$(pick_comment OWNER $at pick "$s" "Merge it: ship")" \
+    "$(pick_comment OWNER $later pick "$s" "Hold: wait")"
+  comments_file "$d" 11 "$(pick_comment OWNER $at pick "$s" "Hold: wait")" \
+    "$(pick_comment OWNER $later pick "$s" "Merge it: ship")"
+  comments_file "$d" 12 "$(pick_comment OWNER $at complaint "$s" "Merge it: the button is broken")"
+  quoted=$(pick_comment OWNER $at pick "$s" "Merge it: ship" | jq -c '.body = "see:\n" + .body')
+  comments_file "$d" 13 "$quoted"
+  out=$(run_picks "$d" --classify-only --date 2026-10-03 2>&1) || rc=$?
+  assert_eq "owner pick: exit" 0 "$rc"
+  assert_eq "owner pick: exact lines" \
+    "$(printf '%s\t%s\n' 1 owner-pick 2 owner-pick 3 owner-pick 4 direct-merge 5 direct-merge 6 direct-merge \
+        7 direct-merge 8 direct-merge 9 direct-merge 10 direct-merge 11 owner-pick 12 direct-merge 13 direct-merge)" "$out"
+}
+
+case_pick_fetch_scope() {
+  reset_case
+  local d="$T/picks" rc=0
+  mk_gh_picks "$d"
+  { pick_pr 1 '{title: "feat: a"}'; pick_pr 2 '{baseRefName: "other"}'
+    pick_pr 3 '{autoMergeRequest: {enabledAt: "x"}}'; pick_pr 4; } | jq -cs . > "$d/list.json"
+  echo '{"comments":[]}' > "$d/comments-4.json"
+  run_picks "$d" --classify-only --date 2026-10-03 >/dev/null 2>&1 || rc=$?
+  assert_eq "fetch scope: exit" 0 "$rc"
+  assert_eq "fetch scope: one pr view" 1 "$(grep -c '^pr view ' "$d/gh.log")"
+  assert_contains "fetch scope: names the direct-merge PR" "pr view 4 " "$(grep '^pr view ' "$d/gh.log")"
+}
+
+case_pick_fetch_failure() {
+  reset_case
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  local d="$T/picks" rc=0 out err
+  local warn="WARNING: could not read the comments of #31 #32; counted as direct-merge."
+  mk_gh_picks "$d"
+  { pick_pr 31; pick_pr 32; pick_pr 33; } | jq -cs . > "$d/list.json"
+  echo 'not json' > "$d/comments-32.json"
+  comments_file "$d" 33 "$(pick_comment OWNER 2026-09-30T11:00:00Z pick "$PICK_SHA" "Yes: go" true)"
+  out=$(run_picks "$d" --classify-only --date 2026-10-03 2>"$T/fetch.err") || rc=$?
+  err=$(cat "$T/fetch.err")
+  assert_eq "fetch failure: exit" 0 "$rc"
+  assert_eq "fetch failure: exact lines" \
+    "$(printf '31\tdirect-merge\n32\tdirect-merge\n33\towner-pick')" "$out"
+  assert_not_contains "fetch failure: stdout has no warning" "WARNING" "$out"
+  assert_contains "fetch failure: stderr warns" "$warn" "$err"
+  rc=0
+  out=$(run_picks "$d" --dry-run --date 2026-10-03 2>&1) || rc=$?
+  assert_eq "fetch failure: dry-run exit" 0 "$rc"
+  assert_contains "fetch failure: dry-run warns" "$warn" "$out"
+}
+
+# One PR per bucket. Every PR touches bin/; the stacked and owner-pick PRs also touch product code.
+mk_bucket_rows() {  # <dir>
+  local bin='files: [{path: "bin/x"}]' both='files: [{path: "bin/x"}, {path: "ibl5/classes/Foo.php"}]'
+  pick_pr 41 "{title: \"feat: a\", $bin}"
+  pick_pr 42 "{baseRefName: \"other\", $both}"
+  pick_pr 43 "{autoMergeRequest: {enabledAt: \"x\"}, $bin}"
+  pick_pr 44 "{$both}"
+  pick_pr 45 "{$bin}"
+  comments_file "$1" 44 "$(pick_comment OWNER 2026-09-30T11:00:00Z pick "$PICK_SHA" "Yes: go" true)"
+  echo '{"comments":[]}' > "$1/comments-45.json"
+}
+
+case_new_buckets_in_digest() {
+  reset_case
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  local d="$T/picks" rc=0 out line n
+  mk_gh_picks "$d"
+  mk_bucket_rows "$d" | jq -cs . > "$d/list.json"
+  out=$(run_picks "$d" --dry-run --date 2026-10-03 2>&1) || rc=$?
+  assert_eq "buckets: exit" 0 "$rc"
+  assert_eq "buckets: counts line" \
+    "Merged: 5. Without a recorded human gate: 2 (auto-armed 1, direct-merge 1). Human signoff (feat or human-approved): 1. Owner pick on a burndown card: 1. Stacked into another PR branch: 1." \
+    "$(grep '^Merged:' <<<"$out")"
+  line=$(grep '^  bin tooling:' <<<"$out")
+  assert_contains "buckets: auto-armed under bin tooling" "#43" "$line"
+  assert_contains "buckets: direct-merge under bin tooling" "#45" "$line"
+  for n in 41 42 44; do assert_not_contains "buckets: #$n not under bin tooling" "#$n" "$line"; done
+  line=$(grep '^Touched the live site' <<<"$out")
+  assert_contains "buckets: owner-pick is GM-visible" "#44" "$line"
+  assert_not_contains "buckets: stacked is not GM-visible" "#42" "$line"
+}
+
+case_new_buckets_in_model_data() {
+  reset_case
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  local d="$T/picks" rc=0 data
+  mk_gh_picks "$d"
+  { mk_bucket_rows "$d"
+    pick_pr 46 '{files: [{path: "bin/x"}]}'
+    pick_pr 47 '{baseRefName: "other", files: [{path: "bin/x"}]}'; } | jq -cs . > "$d/list.json"
+  comments_file "$d" 46 "$(pick_comment OWNER 2026-09-30T11:00:00Z pick "$PICK_SHA" "Yes: go" true)"
+  run_picks "$d" --date 2026-10-03 >/dev/null 2>&1 || rc=$?
+  assert_eq "model data: exit" 0 "$rc"
+  data=$(sed -n '/^BEGIN_UNTRUSTED_PR_DATA_/,/^END_UNTRUSTED_PR_DATA_/p' "$T/claude.stdin")
+  assert_contains "model data: direct-merge tooling PR in" "#45 [direct-merge]" "$data"
+  assert_not_contains "model data: owner-pick tooling PR out" "#46 " "$data"
+  assert_not_contains "model data: stacked tooling PR out" "#47 " "$data"
+  assert_contains "model data: GM owner-pick tagged" "#44 [owner-pick]" "$data"
+}
+
 case_window_edges() {
   reset_case; mk_prs_mixed
   local out
@@ -661,7 +823,8 @@ for c in case_classify_buckets case_stacked_bucket case_pick_payload_merges case
          case_over_cap_counts_changed_files case_quoted_markers_kept \
          case_over_cap_warns_owner case_over_cap_cuts_details_only \
          case_degraded_no_gm_heading \
-         case_limit_warning case_env_unset_vs_empty case_empty_env case_reviews_webhook case_at_reset case_help case_cron_setup; do
+         case_limit_warning case_env_unset_vs_empty case_empty_env case_reviews_webhook case_at_reset case_help case_cron_setup case_owner_pick_bucket case_pick_fetch_scope \
+         case_pick_fetch_failure case_new_buckets_in_digest case_new_buckets_in_model_data; do
   [ $# -eq 0 ] || [[ " $* " == *" $c "* ]] || continue
   ran=$((ran + 1))
   "$c"

@@ -132,8 +132,11 @@ class RookieOptionController implements RookieOptionControllerInterface
         // Ownership: the player must be on the session team (the posted team was already matched to it).
         $ownership = $this->validator->validatePlayerOwnership($player, $sessionTeam);
         if (!$ownership->isValid()) {
-            $this->auditLogger->warning('RookieOption refused: player not on session team', ['player_id' => $playerID, 'team' => $sessionTeam]);
-            return ['success' => false, 'type' => 'ownership_error', 'message' => self::OWNERSHIP_ERROR_MESSAGE, 'playerID' => $playerID];
+            $message = $player->getTeamName() === $sessionTeam
+                ? ($ownership->getError() ?? self::OWNERSHIP_ERROR_MESSAGE)
+                : self::OWNERSHIP_ERROR_MESSAGE;
+            $this->auditLogger->warning('RookieOption refused: ownership check failed', ['player_id' => $playerID, 'team' => $sessionTeam, 'reason' => $ownership->getError()]);
+            return ['success' => false, 'type' => 'ownership_error', 'message' => $message, 'playerID' => $playerID];
         }
 
         // Eligibility and amount: same validator and value the rookie option page renders.

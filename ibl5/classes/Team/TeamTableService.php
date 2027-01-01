@@ -128,29 +128,40 @@ class TeamTableService implements TeamTableServiceInterface
     }
 
     /**
-     * View keys => labels. Both the tab path and the dropdown's Views group
-     * use this list. The playoffs entry appears (between chunk and contracts)
-     * only during the Playoffs, Draft and Free Agency phases.
+     * View keys => labels. The playoffs entry is offered only during the
+     * Playoffs, Draft and Free Agency phases.
+     */
+    private const VIEWS = [
+        'ratings' => 'Ratings',
+        'total_s' => 'Season Totals',
+        'avg_s' => 'Season Averages',
+        'per36mins' => 'Per 36 Minutes',
+        'chunk' => 'Sim Averages',
+        'playoffs' => 'Playoffs Averages',
+        'contracts' => 'Contracts',
+    ];
+
+    /**
+     * The views that every season phase offers.
+     *
+     * @return array<string, string>
+     */
+    public static function everyPhaseViews(): array
+    {
+        return array_diff_key(self::VIEWS, ['playoffs' => true]);
+    }
+
+    /**
+     * The views that the season's phase offers. Both the tab path and the
+     * dropdown's Views group use this list.
      *
      * @return array<string, string>
      */
     private static function tabDefinitions(Season $season): array
     {
-        $tabDefinitions = [
-            'ratings' => 'Ratings',
-            'total_s' => 'Season Totals',
-            'avg_s' => 'Season Averages',
-            'per36mins' => 'Per 36 Minutes',
-            'chunk' => 'Sim Averages',
-        ];
-
-        if (in_array($season->phase, ["Playoffs", "Draft", "Free Agency"], true)) {
-            $tabDefinitions['playoffs'] = 'Playoffs Averages';
-        }
-
-        $tabDefinitions['contracts'] = 'Contracts';
-
-        return $tabDefinitions;
+        return in_array($season->phase, ["Playoffs", "Draft", "Free Agency"], true)
+            ? self::VIEWS
+            : self::everyPhaseViews();
     }
 
     /**

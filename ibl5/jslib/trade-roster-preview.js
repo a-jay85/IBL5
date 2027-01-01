@@ -37,9 +37,6 @@
     var debounceTimer = null;
     var abortController = null;
 
-    // Tab elements
-    var tabBar = panel.querySelector('.trade-roster-preview__tabs');
-    var tabs = panel.querySelectorAll('.trade-roster-preview__tabs .ibl-tab');
     var viewHelper = window.IBL_tradePreviewView;
     var viewSlot = panel.querySelector('.trade-roster-preview__view');
 
@@ -87,37 +84,18 @@
     }
 
     // ========================================================================
-    // TAB STATE
+    // VIEW STATE
     // ========================================================================
 
-    function updateActiveTab() {
-        for (var t = 0; t < tabs.length; t++) {
-            if (tabs[t].getAttribute('data-display') === currentDisplay) {
-                tabs[t].classList.add('ibl-tab--active');
-            } else {
-                tabs[t].classList.remove('ibl-tab--active');
-            }
-        }
-    }
-
-    /** Single writer for the chosen view: state, tab highlight and dropdown. */
+    /** Single writer for the chosen view: state and dropdown. */
     function setDisplay(view) {
         currentDisplay = view;
-        updateActiveTab();
         viewHelper.sync(viewSlot, view);
     }
 
     // ========================================================================
     // CAP WARNING — over hard cap indicators
     // ========================================================================
-
-    var contractsTab = null;
-    for (var ct = 0; ct < tabs.length; ct++) {
-        if (tabs[ct].getAttribute('data-display') === 'contracts') {
-            contractsTab = tabs[ct];
-            break;
-        }
-    }
 
     /**
      * Collect the total salary of checked players per side.
@@ -227,14 +205,6 @@
         if (partnerBanner) {
             partnerBanner.classList.toggle('cap-warning-banner', partnerOver);
         }
-
-        // 3) Contracts tab — only red when the currently viewed team is over cap
-        var viewedTeamOverCap = currentTeamId === config.userTeamId
-            ? userOver : partnerOver;
-        if (contractsTab) {
-            contractsTab.classList.toggle('cap-warning-tab', viewedTeamOverCap);
-        }
-
     }
 
     // ========================================================================
@@ -449,17 +419,15 @@
     }
 
     /**
-     * Update tab bar colors to match the currently selected team.
+     * Color the dropdown for the currently selected team.
      */
-    function updateTabBarColors() {
-        if (!tabBar) {
-            return;
-        }
-        var color = currentTeamId === config.userTeamId
-            ? config.userTeamColor1
-            : config.partnerTeamColor1;
-        tabBar.style.setProperty('--team-tab-bg-color', '#' + color);
-        tabBar.style.setProperty('--team-tab-active-color', '#' + color);
+    function updateViewColors() {
+        var isUserTeam = currentTeamId === config.userTeamId;
+        viewHelper.setColors(
+            viewSlot,
+            isUserTeam ? config.userTeamColor1 : config.partnerTeamColor1,
+            isUserTeam ? config.userTeamTextColor : config.partnerTeamTextColor
+        );
     }
 
     // ========================================================================
@@ -502,19 +470,7 @@
             if (teamId && teamId !== currentTeamId) {
                 currentTeamId = teamId;
                 updateActiveLogoState();
-                updateTabBarColors();
-                updateCapWarnings();
-                fetchRosterPreview();
-            }
-        });
-    }
-
-    // Tab clicks
-    for (var t = 0; t < tabs.length; t++) {
-        tabs[t].addEventListener('click', function () {
-            var display = this.getAttribute('data-display');
-            if (display && display !== currentDisplay) {
-                setDisplay(display);
+                updateViewColors();
                 fetchRosterPreview();
             }
         });
@@ -546,7 +502,7 @@
     function initPreview() {
         setDisplay(currentDisplay);
         updateActiveLogoState();
-        updateTabBarColors();
+        updateViewColors();
 
         var checked = getCheckedPids();
         if (!panel.hidden || checked.user.length > 0 || checked.partner.length > 0 || hasAnyCash()) {

@@ -24,82 +24,110 @@ export function stubElement(attribute: string, value: string, classes: string[] 
   };
 }
 
-/** The dropdown the API would serve for a table showing `view`. */
-function stubDropdown(view: string) {
-  const select = {
-    value: view,
-    options: ['ratings', 'total_s', 'split:home'].map((value) => ({ value })),
-    removeAttribute: () => {},
-    setAttribute: () => {},
-    focusCalls: [] as unknown[],
-    focus(options?: unknown) {
-      this.focusCalls.push(options);
+/** A select that, like a real one, takes only a value it offers. */
+export function stubSelect(values: string[], selected: string) {
+  const handlers: Handler[] = [];
+  let options = values.map((value) => ({ value }));
+  let current = selected;
+  return {
+    replaceCalls: 0,
+    get options() {
+      return options;
+    },
+    get children() {
+      return options;
+    },
+    get value() {
+      return current;
+    },
+    set value(next: string) {
+      current = options.some((option) => option.value === next) ? next : '';
+    },
+    replaceChildren(...next: { value: string }[]) {
+      this.replaceCalls += 1;
+      options = next;
+      current = next[0]?.value ?? '';
+    },
+    addEventListener: (_type: string, handler: Handler) => handlers.push(handler),
+    /** What a GM does: pick an option, which fires `change`. */
+    pick(view: string) {
+      this.value = view;
+      handlers.forEach((handler) => handler({}));
     },
   };
-  return { select, querySelector: () => select, closest: () => null };
 }
 
-type StubDropdown = ReturnType<typeof stubDropdown>;
+/** The page's own dropdown slot, with the colors written on it. */
+export function stubSlot(select: ReturnType<typeof stubSelect>) {
+  const colors: Record<string, string> = {};
+  return {
+    select,
+    colors,
+    style: {
+      setProperty: (name: string, value: string) => {
+        colors[name] = value;
+      },
+    },
+    querySelector: () => select,
+  };
+}
+
+/** A caption dropdown as the API serves it for a table showing `view`. */
+export function stubServedDropdown(values: string[], view: string, captionText = '') {
+  const select = stubSelect(values, view);
+  const caption = {
+    textContent: captionText,
+    removed: false,
+    remove() {
+      this.removed = true;
+    },
+  };
+  return {
+    select,
+    caption,
+    removed: false,
+    querySelector: () => select,
+    closest: () => caption,
+    remove() {
+      this.removed = true;
+    },
+  };
+}
+
+const SERVED_VIEWS = ['ratings', 'total_s', 'contracts', 'split:home'];
 
 /**
  * A preview panel as an htmx history snapshot restores it: a split was picked
- * and the second team was on screen, so no tab is active, the slot holds the
- * old dropdown and the second logo is the active one.
+ * and the second team was on screen, so the dropdown shows the split and the
+ * second logo is the active one.
  */
 export function stubRestoredPanel(hidden: boolean, teamIds: [number, number]) {
-  const tabs = ['ratings', 'total_s'].map((view) => stubElement('data-display', view));
   const logos = teamIds.map((id, i) =>
     stubElement('data-team-id', String(id), i === 1 ? ['trade-roster-preview__logo--active'] : []),
   );
-  const slot = {
-    dropdown: stubDropdown('split:home') as StubDropdown | null,
-    focused: false,
-    contains() {
-      return this.focused;
-    },
-    replaceChildren(next?: StubDropdown) {
-      this.dropdown = next ?? null;
-    },
-    querySelector() {
-      return this.dropdown?.select ?? null;
-    },
-    addEventListener: () => {},
-  };
+  const slot = stubSlot(stubSelect(SERVED_VIEWS, 'split:home'));
   const container = {
     innerHTML: 'split:home',
     style: {},
     closest: () => null,
     // The fetch stub answers with the view name in place of a table.
     querySelector() {
-      return stubDropdown(this.innerHTML);
+      return stubServedDropdown(SERVED_VIEWS, this.innerHTML);
     },
     querySelectorAll: () => [],
   };
-  const colors: Record<string, string> = {};
-  const tabBar = {
-    style: {
-      setProperty: (name: string, value: string) => {
-        colors[name] = value;
-      },
-    },
-  };
   return {
     hidden,
-    tabs,
+    logos,
     slot,
     container,
-    colors,
+    scrollIntoView: () => {},
     querySelector(selector: string) {
       if (selector === '.table-scroll-container') return container;
       if (selector === '.trade-roster-preview__view') return slot;
-      if (selector === '.trade-roster-preview__tabs') return tabBar;
       return null;
     },
-    querySelectorAll: (selector: string) => (selector.includes('logo') ? logos : tabs),
-    activeTabs: () =>
-      tabs
-        .filter((tab) => tab.classes.has('ibl-tab--active'))
-        .map((tab) => tab.getAttribute('data-display')),
+    querySelectorAll: () => logos,
     activeTeams: () =>
       logos
         .filter((logo) => logo.classes.has('trade-roster-preview__logo--active'))

@@ -26,6 +26,8 @@ function setup(hidden: boolean, ticked: boolean) {
         partnerTeamId: PARTNER_TEAM_ID,
         userTeamColor1: '111111',
         partnerTeamColor1: '222222',
+        userTeamTextColor: 'aaaaaa',
+        partnerTeamTextColor: 'bbbbbb',
         switchCounter: 1,
         cashStartYear: 1,
         cashEndYear: 1,
@@ -44,20 +46,19 @@ function setup(hidden: boolean, ticked: boolean) {
 }
 
 describe('trade-roster-preview.js init after an htmx history restore', () => {
-  it('fetches an open panel again so tab, team, dropdown and table agree', async () => {
+  it('fetches an open panel again so team, dropdown and table agree', async () => {
     const { panel, requests } = setup(false, true);
     await settle();
 
     expect(requests.map((query) => query.get('display'))).toEqual(['ratings']);
     expect(requests[0].get('teamid')).toBe(String(USER_TEAM_ID));
     expect(panel.container.innerHTML).toBe('ratings');
-    expect(panel.slot.dropdown?.select.value).toBe('ratings');
-    expect(panel.activeTabs()).toEqual(['ratings']);
+    expect(panel.slot.select.value).toBe('ratings');
     expect(panel.activeTeams()).toEqual([USER_TEAM_ID]);
-    expect(panel.colors['--team-tab-bg-color']).toBe('#111111');
+    expect(panel.slot.colors['--team-color-primary']).toBe('#111111');
 
-    panel.tabs[1].click();
-    panel.tabs[0].click();
+    panel.slot.select.pick('total_s');
+    panel.slot.select.pick('ratings');
     expect(requests.map((query) => query.get('display'))).toEqual(['ratings', 'total_s', 'ratings']);
   });
 
@@ -68,16 +69,32 @@ describe('trade-roster-preview.js init after an htmx history restore', () => {
     expect(requests).toHaveLength(0);
     expect(panel.hidden).toBe(true);
     expect(panel.container.innerHTML).toContain('Select players');
-    expect(panel.activeTabs()).toEqual(['ratings']);
+    expect(panel.slot.select.value).toBe('ratings');
   });
 
-  it('sends nothing for a closed panel, and resets its tab and team', async () => {
+  it('sends nothing for a closed panel, and resets its view and team', async () => {
     const { panel, requests } = setup(true, false);
     await settle();
 
     expect(requests).toHaveLength(0);
     expect(panel.hidden).toBe(true);
-    expect(panel.activeTabs()).toEqual(['ratings']);
+    expect(panel.slot.select.value).toBe('ratings');
     expect(panel.activeTeams()).toEqual([USER_TEAM_ID]);
+  });
+
+  it('colors the dropdown for the team on screen', () => {
+    const { panel } = setup(false, true);
+
+    panel.logos[1].click();
+    expect(panel.slot.colors).toEqual({
+      '--team-color-primary': '#222222',
+      '--team-color-on-primary': '#bbbbbb',
+    });
+
+    panel.logos[0].click();
+    expect(panel.slot.colors).toEqual({
+      '--team-color-primary': '#111111',
+      '--team-color-on-primary': '#aaaaaa',
+    });
   });
 });

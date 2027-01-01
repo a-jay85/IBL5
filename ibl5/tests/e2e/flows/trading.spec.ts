@@ -192,27 +192,13 @@ test.describe('Trade offer form structure', () => {
     const logos = preview.locator('.trade-roster-preview__logo');
     await expect(logos).toHaveCount(2);
 
-    // Tab bar with expected tabs
-    const tabs = preview.locator('.ibl-tab[data-display]');
-    const expectedDisplays = [
-      'ratings',
-      'total_s',
-      'avg_s',
-      'per36mins',
-      'contracts',
-    ];
-    await expect(tabs).toHaveCount(expectedDisplays.length);
-
-    for (const display of expectedDisplays) {
-      await expect(
-        preview.locator(`.ibl-tab[data-display="${display}"]`),
-      ).toHaveCount(1);
-    }
-
-    // "Ratings" tab should be active by default
-    await expect(
-      preview.locator('.ibl-tab[data-display="ratings"]'),
-    ).toHaveClass(/ibl-tab--active/);
+    // The view dropdown is there before any preview request
+    const values = await viewSelect(preview).locator('option').evaluateAll(
+      (options) => options.map((option) => (option as HTMLOptionElement).value),
+    );
+    expect(values).toEqual(['ratings', 'total_s', 'avg_s', 'per36mins', 'chunk', 'contracts']);
+    await expect(viewSelect(preview)).toHaveValue('ratings');
+    await expect(preview.getByRole('tab')).toHaveCount(0);
   });
 
   test('IBL_TRADE_CONFIG is injected with expected keys', async ({ page }) => {
@@ -278,7 +264,7 @@ test.describe('Trade offer form: roster preview interactions', () => {
     await expect(preview).toBeHidden();
   });
 
-  test('cash-only trade shows preview and auto-switches to Contracts tab', async ({
+  test('cash-only trade shows preview and auto-switches to Contracts', async ({
     page,
   }) => {
     const preview = page.locator('#trade-roster-preview');
@@ -297,10 +283,8 @@ test.describe('Trade offer form: roster preview interactions', () => {
     // Wait for debounced fetch + panel to appear
     await expect(preview).toBeVisible();
 
-    // Contracts tab should be auto-selected
-    await expect(
-      preview.locator('.ibl-tab[data-display="contracts"]'),
-    ).toHaveClass(/ibl-tab--active/);
+    // Contracts should be auto-selected
+    await expect(viewSelect(preview)).toHaveValue('contracts');
   });
 
   test('clicking logo switches viewed team', async ({ page }) => {
@@ -332,7 +316,7 @@ test.describe('Trade offer form: roster preview interactions', () => {
     );
   });
 
-  test('clicking tab switches display and refetches', async ({ page }) => {
+  test('picking a view switches display and refetches', async ({ page }) => {
 
     const preview = page.locator('#trade-roster-preview');
 
@@ -343,13 +327,13 @@ test.describe('Trade offer form: roster preview interactions', () => {
       .check();
     await expect(preview).toBeVisible();
 
-    // Click "Totals" tab
-    const totalsTab = preview.locator('.ibl-tab[data-display="total_s"]');
-    const ratingsTab = preview.locator('.ibl-tab[data-display="ratings"]');
-    await totalsTab.click();
-
-    await expect(totalsTab).toHaveClass(/ibl-tab--active/);
-    await expect(ratingsTab).not.toHaveClass(/ibl-tab--active/);
+    const request = page.waitForRequest(
+      (req) => req.url().includes('op=roster-preview-api') && req.url().includes('display=total_s'),
+    );
+    await viewSelect(preview).selectOption('total_s');
+    await request;
+    await expect(viewSelect(preview)).toHaveValue('total_s');
+    await expect(preview.locator('table.ibl-data-table')).toBeVisible();
   });
 
   test('incoming and outgoing rows are classified after fetch', async ({
@@ -590,7 +574,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     const buttons = page.locator('[data-preview-offer]');
     await expect.poll(() => buttons.count(), { message: 'CI seed must provide at least 2 trade offers' }).toBeGreaterThanOrEqual(2);
 
-    // Open first panel, switch to Totals tab
+    // Open first panel, pick Season Totals
     const btn1 = buttons.first();
     const offerId1 = await btn1.getAttribute('data-preview-offer');
     await btn1.click();
@@ -598,9 +582,8 @@ test.describe('Trade review page: offer cards and preview', () => {
     const panel1 = page.locator(`#trade-review-preview-${offerId1}`);
     await expect(panel1).toBeVisible();
 
-    const totalsTab1 = panel1.locator('.ibl-tab[data-display="total_s"]');
-    await totalsTab1.click();
-    await expect(totalsTab1).toHaveClass(/ibl-tab--active/);
+    await viewSelect(panel1).selectOption('total_s');
+    await expect(viewSelect(panel1)).toHaveValue('total_s');
 
     // Open second panel — should default to Ratings
     const btn2 = buttons.nth(1);
@@ -610,11 +593,10 @@ test.describe('Trade review page: offer cards and preview', () => {
     const panel2 = page.locator(`#trade-review-preview-${offerId2}`);
     await expect(panel2).toBeVisible();
 
-    const ratingsTab2 = panel2.locator('.ibl-tab[data-display="ratings"]');
-    await expect(ratingsTab2).toHaveClass(/ibl-tab--active/);
+    await expect(viewSelect(panel2)).toHaveValue('ratings');
 
-    // First panel should still be on Totals
-    await expect(totalsTab1).toHaveClass(/ibl-tab--active/);
+    // First panel should still be on Season Totals
+    await expect(viewSelect(panel1)).toHaveValue('total_s');
   });
 
   test('trade offer card has fit-content width constraint', async ({
@@ -917,6 +899,68 @@ function requestedView(mock: DropdownMock): string {
   return split === null ? display : `${display}:${split}`;
 }
 
+/** The preview panel's dropdown, found the way a screen reader names it. */
+function viewSelect(panel: Locator): Locator {
+  return panel.getByLabel('View', { exact: true });
+}
+
+function rgb(hex: string): string {
+  const channels = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return `rgb(${channels.join(', ')})`;
+}
+
+/**
+ * Click each logo and check the dropdown wears that team's colors before the
+ * answer arrives. `colors` holds [background, text] in logo order.
+ */
+async function expectColorsFollowTeams(panel: Locator, mock: DropdownMock, colors: string[][]): Promise<void> {
+  expect(colors[0][0]).not.toBe(colors[1][0]);
+  const logos = panel.locator('.trade-roster-preview__logo');
+  const active = await logos.evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('trade-roster-preview__logo--active')),
+  );
+  await expect(viewSelect(panel)).toHaveCSS('background-color', rgb(colors[active][0]));
+  await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+
+  for (const team of [1 - active, active]) {
+    const release = mock.hold();
+    await logos.nth(team).click();
+    await expect(panel.locator('.trade-roster-preview__loading')).toBeVisible();
+    await expect(viewSelect(panel)).toHaveCSS('background-color', rgb(colors[team][0]));
+    await expect(viewSelect(panel)).toHaveCSS('color', rgb(colors[team][1]));
+    release();
+    await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+    await expect(viewSelect(panel)).toHaveCSS('background-color', rgb(colors[team][0]));
+  }
+}
+
+/** Tall enough to tap, inside the panel, and marked when a key reaches it. */
+async function expectPhoneDropdown(page: Page, panel: Locator, mock: DropdownMock): Promise<void> {
+  const select = viewSelect(panel);
+  await select.selectOption('split:home');
+  await expect.poll(() => requestedView(mock)).toBe('split:home');
+  await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+
+  const selectBox = await select.boundingBox();
+  const panelBox = await panel.boundingBox();
+  if (selectBox === null || panelBox === null) {
+    throw new Error('dropdown and panel must both have a box');
+  }
+  expect(selectBox.height).toBeGreaterThanOrEqual(44);
+  expect(selectBox.x).toBeGreaterThanOrEqual(panelBox.x);
+  expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // Leave and come back by key, as a keyboard user would.
+  await select.focus();
+  await page.keyboard.press('Tab');
+  await expect(select).not.toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(select).toBeFocused();
+  await expect(select).toHaveCSS('outline-style', 'solid');
+  await expect(select).toHaveCSS('outline-width', '3px');
+}
+
 /** Check the first player on each side of the offer form. */
 async function selectOnePlayerPerSide(page: Page): Promise<void> {
   const rosterTables = page.locator('.trading-roster.team-table');
@@ -939,11 +983,11 @@ test.describe('trade preview view dropdown', () => {
 
     test('offer preview: dropdown requests Sim Averages, Playoffs and a split', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await selectOnePlayerPerSide(page);
       await expect(select).toBeVisible();
-      await expect(preview.locator('.ibl-view-dropdown')).toHaveCount(1);
+      await expect(preview.locator('select')).toHaveCount(1);
 
       for (const [value, request] of [
         ['chunk', 'chunk'],
@@ -954,13 +998,14 @@ test.describe('trade preview view dropdown', () => {
         await expect.poll(() => requestedView(mock)).toBe(request);
         await expect(preview.locator('table.ibl-data-table')).toBeVisible();
         await expect(select).toHaveValue(value);
-        await expect(preview.locator('.ibl-tab--active')).toHaveCount(0);
+        // The table never keeps the copy the API sent in its caption.
+        await expect(preview.locator('.ibl-view-dropdown')).toHaveCount(0);
       }
     });
 
     test('offer preview: chosen view survives team switch and player change', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await selectOnePlayerPerSide(page);
       await select.selectOption('split:home');
@@ -983,7 +1028,7 @@ test.describe('trade preview view dropdown', () => {
 
     test('offer preview: dropdown survives an error and an empty response', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await selectOnePlayerPerSide(page);
       await expect(select).toBeVisible();
@@ -1007,28 +1052,69 @@ test.describe('trade preview view dropdown', () => {
       await expect(preview.locator('table.ibl-data-table')).toBeVisible();
     });
 
-    test('offer preview: tabs and dropdown stay in sync', async ({ page }) => {
+    test('offer preview: the pick shows while its table loads', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await selectOnePlayerPerSide(page);
-      await expect(select).toHaveValue('ratings');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
 
       const release = mock.hold();
-      await preview.locator('.ibl-tab[data-display="total_s"]').click();
+      await select.selectOption('total_s');
       await expect(preview.locator('.trade-roster-preview__loading')).toBeVisible();
       await expect(select).toHaveValue('total_s');
       release();
       await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+      await expect(select).toHaveValue('total_s');
+    });
 
-      await select.selectOption('avg_s');
-      await expect(preview.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
-      await expect(preview.locator('.ibl-tab--active')).toHaveCount(1);
+    test('offer preview: dropdown works while the first request loads', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const release = mock.hold();
+
+      await selectOnePlayerPerSide(page);
+      await expect(preview.locator('.trade-roster-preview__loading')).toBeVisible();
+      await viewSelect(preview).selectOption('contracts');
+      await expect.poll(() => requestedView(mock)).toBe('contracts');
+      release();
+
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+      await expect(viewSelect(preview)).toHaveValue('contracts');
+    });
+
+    for (const [mode, message] of [
+      ['error', 'Error loading roster preview'],
+      ['empty', 'No data available'],
+    ] as const) {
+      test(`offer preview: GM can pick a view after a first answer of ${mode}`, async ({ page }) => {
+        const preview = page.locator('#trade-roster-preview');
+        mock.mode = mode;
+        await selectOnePlayerPerSide(page);
+        await expect(preview.getByText(message)).toBeVisible();
+
+        mock.mode = 'ok';
+        await viewSelect(preview).selectOption('contracts');
+        await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+        expect(requestedView(mock)).toBe('contracts');
+        await expect(viewSelect(preview)).toHaveValue('contracts');
+      });
+    }
+
+    test('offer preview: dropdown colors follow the team at once', async ({ page }) => {
+      await selectOnePlayerPerSide(page);
+      const colors = await page.evaluate(() => {
+        const config = (window as unknown as { IBL_TRADE_CONFIG: Record<string, string> }).IBL_TRADE_CONFIG;
+        return [
+          [config.userTeamColor1, config.userTeamTextColor],
+          [config.partnerTeamColor1, config.partnerTeamTextColor],
+        ];
+      });
+      await expectColorsFollowTeams(page.locator('#trade-roster-preview'), mock, colors);
     });
 
     test('offer preview: cash-only trade shows contracts in the dropdown', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await page.locator('.trading-roster-details').first().locator('.ibl-tab[data-panel="cash"]').click();
       const cashInput = page.locator('.trading-cash-exchange input[type="number"]').first();
@@ -1046,7 +1132,7 @@ test.describe('trade preview view dropdown', () => {
 
     test('offer preview: picking a view never navigates or joins the form post', async ({ page }) => {
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
 
       await selectOnePlayerPerSide(page);
       await expect(select).toBeVisible();
@@ -1094,7 +1180,7 @@ test.describe('trade preview view dropdown', () => {
       expect(await page.evaluate(() => (window as unknown as { boostMarker?: boolean }).boostMarker)).toBe(true);
 
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
       await selectOnePlayerPerSide(page);
       await expect(select).toBeVisible();
       await select.selectOption('chunk');
@@ -1108,7 +1194,7 @@ test.describe('trade preview view dropdown', () => {
       await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
 
       const preview = page.locator('#trade-roster-preview');
-      const select = preview.locator('select.ibl-view-select');
+      const select = viewSelect(preview);
       await selectOnePlayerPerSide(page);
       await expect(select).toBeVisible();
       await select.selectOption('split:home');
@@ -1132,7 +1218,7 @@ test.describe('trade preview view dropdown', () => {
     await navigateToTradeForm(page);
 
     const preview = page.locator('#trade-roster-preview');
-    const select = preview.locator('select.ibl-view-select');
+    const select = viewSelect(preview);
     await selectOnePlayerPerSide(page);
     await expect(select).toBeVisible();
 
@@ -1150,37 +1236,17 @@ test.describe('trade preview view dropdown', () => {
     await expect(select).toHaveValue('chunk');
   });
 
-  test('preview dropdown fits a 375px viewport and follows team color', async ({ appState, page }) => {
-    await page.setViewportSize({ width: 375, height: 812 });
+  test('preview dropdown is a 44px tap target with a focus ring on a phone', async ({ appState, page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     const mock = await mockPreviewApiWithDropdown(page);
+
     await navigateToTradeForm(page);
-
-    const preview = page.locator('#trade-roster-preview');
-    const select = preview.locator('select.ibl-view-select');
-    const dropdown = preview.locator('.ibl-view-dropdown');
     await selectOnePlayerPerSide(page);
-    await select.selectOption('split:home');
-    await expect.poll(() => requestedView(mock)).toBe('split:home');
-    await expect(preview.locator('table.ibl-data-table')).toBeVisible();
-    await expect(select).toBeVisible();
+    await expectPhoneDropdown(page, page.locator('#trade-roster-preview'), mock);
 
-    const selectBox = await select.boundingBox();
-    const panelBox = await preview.boundingBox();
-    if (selectBox === null || panelBox === null) {
-      throw new Error('dropdown and panel must both have a box');
-    }
-    expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
-
-    const secondLogo = preview.locator('.trade-roster-preview__logo').nth(1);
-    const secondTeamId = await secondLogo.getAttribute('data-team-id');
-    const secondColor = `#${String(Number(secondTeamId)).padStart(6, '0')}`;
-    await secondLogo.click();
-    await expect
-      .poll(() =>
-        dropdown.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--team-tab-bg-color')),
-      )
-      .toBe(secondColor);
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    await expectPhoneDropdown(page, await openFirstReviewPreview(page), mock);
   });
 
   test.describe('review page', () => {
@@ -1192,13 +1258,12 @@ test.describe('trade preview view dropdown', () => {
     test('review preview: dropdown requests a split and keeps it across team switch', async ({ page }) => {
       const mock = await mockPreviewApiWithDropdown(page);
       const panel = await openFirstReviewPreview(page);
-      const select = panel.locator('select.ibl-view-select');
+      const select = viewSelect(panel);
 
       await expect(select).toHaveValue('ratings');
       await select.selectOption('split:home');
       await expect.poll(() => requestedView(mock)).toBe('split:home');
       await expect(panel.locator('table.ibl-data-table')).toBeVisible();
-      await expect(panel.locator('.ibl-tab--active')).toHaveCount(0);
 
       const beforeSwitch = mock.requests.length;
       await panel.locator('.trade-roster-preview__logo:not(.trade-roster-preview__logo--active)').click();
@@ -1206,13 +1271,13 @@ test.describe('trade preview view dropdown', () => {
       expect(requestedView(mock)).toBe('split:home');
       await expect(panel.locator('table.ibl-data-table')).toBeVisible();
       await expect(select).toHaveValue('split:home');
-      await expect(panel.locator('.ibl-view-dropdown')).toHaveCount(1);
+      await expect(panel.locator('select')).toHaveCount(1);
     });
 
     test('review preview: dropdown survives an error response', async ({ page }) => {
       const mock = await mockPreviewApiWithDropdown(page);
       const panel = await openFirstReviewPreview(page);
-      const select = panel.locator('select.ibl-view-select');
+      const select = viewSelect(panel);
       await expect(select).toBeVisible();
 
       mock.mode = 'error';
@@ -1223,7 +1288,38 @@ test.describe('trade preview view dropdown', () => {
       mock.mode = 'ok';
       await select.selectOption('avg_s');
       await expect(panel.locator('table.ibl-data-table')).toBeVisible();
-      await expect(panel.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
+      await expect(select).toHaveValue('avg_s');
+    });
+
+    test('review preview: GM can pick a view after the first request fails', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      mock.mode = 'error';
+      const panel = await openFirstReviewPreview(page);
+      await expect(panel.getByText('Error loading roster preview')).toBeVisible();
+
+      mock.mode = 'ok';
+      await viewSelect(panel).selectOption('contracts');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      expect(requestedView(mock)).toBe('contracts');
+      await expect(viewSelect(panel)).toHaveValue('contracts');
+    });
+
+    test('review preview: dropdown colors follow the team at once', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      const panel = await openFirstReviewPreview(page);
+      const colors = await panel.evaluate((el) => {
+        const offerId = el.id.replace('trade-review-preview-', '');
+        const config = (window as unknown as { IBL_TRADE_REVIEW_CONFIGS: Record<string, Record<string, string>> })
+          .IBL_TRADE_REVIEW_CONFIGS[offerId];
+        const teams: Record<string, string[]> = {
+          [config.fromTeamId]: [config.fromColor1, config.fromTextColor],
+          [config.toTeamId]: [config.toColor1, config.toTextColor],
+        };
+        return Array.from(el.querySelectorAll('.trade-roster-preview__logo'), (logo) =>
+          teams[logo.getAttribute('data-team-id') ?? ''],
+        );
+      });
+      await expectColorsFollowTeams(panel, mock, colors);
     });
 
     test('review preview: Back reloads the open preview', async ({ page }) => {
@@ -1231,7 +1327,7 @@ test.describe('trade preview view dropdown', () => {
       await watchHistoryRestore(page);
       await page.reload();
       const panel = await openFirstReviewPreview(page);
-      const select = panel.locator('select.ibl-view-select');
+      const select = viewSelect(panel);
       await expect(select).toHaveValue('ratings');
       await select.selectOption('split:home');
       await expect.poll(() => requestedView(mock)).toBe('split:home');
@@ -1244,7 +1340,7 @@ test.describe('trade preview view dropdown', () => {
 
     test('review preview: real API serves Sim Averages', async ({ page }) => {
       const panel = await openFirstReviewPreview(page);
-      const select = panel.locator('select.ibl-view-select');
+      const select = viewSelect(panel);
       await expect(select).toBeVisible();
 
       const [response] = await Promise.all([
@@ -1303,17 +1399,16 @@ async function leaveAndGoBack(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** Table, dropdown and tab all show ratings, and the Ratings tab still works. */
+/** Table and dropdown both show ratings, and the dropdown still works. */
 async function expectRatingsInStep(panel: Locator, mock: DropdownMock): Promise<void> {
-  const select = panel.locator('select.ibl-view-select');
+  const select = viewSelect(panel);
   await expect(select).toHaveValue('ratings');
   await expect(panel.locator('table.ibl-data-table')).toBeVisible();
   expect(requestedView(mock)).toBe('ratings');
-  await expect(panel.locator('.ibl-tab--active')).toHaveAttribute('data-display', 'ratings');
 
   await select.selectOption('split:home');
   await expect.poll(() => requestedView(mock)).toBe('split:home');
-  await panel.locator('.ibl-tab[data-display="ratings"]').click();
+  await select.selectOption('ratings');
   await expect.poll(() => requestedView(mock)).toBe('ratings');
   await expect(select).toHaveValue('ratings');
 }

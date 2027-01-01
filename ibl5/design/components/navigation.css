@@ -46,25 +46,6 @@
     border-bottom-color: var(--accent-500);
 }
 
-/* Team-colored tabs: light tint of primary color as background */
-.ibl-tabs[style*="--team-tab-bg-color"] {
-    background: color-mix(in srgb, var(--team-tab-bg-color) 15%, white);
-}
-
-.ibl-tabs[style*="--team-tab-bg-color"] .ibl-tab {
-    color: color-mix(in srgb, var(--team-tab-bg-color) 70%, black);
-}
-
-.ibl-tabs[style*="--team-tab-bg-color"] .ibl-tab:hover {
-    background: color-mix(in srgb, var(--team-tab-bg-color) 25%, white);
-}
-
-.ibl-tabs[style*="--team-tab-bg-color"] .ibl-tab--active {
-    color: color-mix(in srgb, var(--team-tab-bg-color) 85%, black);
-    background: color-mix(in srgb, var(--team-tab-bg-color) 25%, white);
-    border-bottom-color: var(--team-tab-active-color);
-}
-
 /* Tab panels: shared hook for content switched by .ibl-tabs.
    Inactive panels carry the hidden attribute; this keeps them hidden
    even when a component class on the same element sets display. */

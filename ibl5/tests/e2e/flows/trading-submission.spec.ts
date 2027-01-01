@@ -482,7 +482,7 @@ test.describe('Trade submission: mixed trade (API)', () => {
       await expect(row.locator('td.col-salary').getByText(amount, { exact: true })).toHaveCount(1);
     };
 
-    await panel.locator('.ibl-tab[data-display="contracts"]').click();
+    await panel.getByLabel('View', { exact: true }).selectOption('contracts');
     await expectCashRow(`Cash to ${listeningTeam}`, '100');
     await expectCashRow(`Cash from ${listeningTeam}`, '-150');
     await expect(cashRows.filter({ hasText: listeningTeam })).toHaveCount(2);

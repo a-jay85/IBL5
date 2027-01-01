@@ -8,7 +8,8 @@
  * Reads config from window.IBL_TRADE_REVIEW_CONFIGS:
  *   { [offerId]: { rosterPreviewApiBaseUrl, fromTeam, toTeam, fromTeamId,
  *     toTeamId, fromPids, toPids, fromCash, toCash, cashStartYear,
- *     cashEndYear, seasonEndingYear, fromColor1, toColor1, userTeamId } }
+ *     cashEndYear, seasonEndingYear, fromColor1, toColor1, fromTextColor, toTextColor,
+ *     userTeamId } }
  */
 (function () {
     'use strict';
@@ -69,7 +70,7 @@
         var state = panelState[offerId];
         setDisplay(offerId, state.currentDisplay);
         updateActiveLogoState(offerId);
-        updateTabBarColors(offerId);
+        updateViewColors(offerId);
 
         if (!state.panel.hidden) {
             state.initialized = true;
@@ -110,7 +111,7 @@
     }
 
     /**
-     * Bind logo click and tab click events for a specific panel.
+     * Bind logo clicks and dropdown picks for a specific panel.
      */
     function bindPanelEvents(offerId) {
         var state = panelState[offerId];
@@ -126,22 +127,7 @@
                     if (teamId && teamId !== st.currentTeamId) {
                         st.currentTeamId = teamId;
                         updateActiveLogoState(oid);
-                        updateTabBarColors(oid);
-                        fetchRosterPreview(oid);
-                    }
-                };
-            }(offerId));
-        }
-
-        // Tab clicks
-        var tabs = panel.querySelectorAll('.trade-roster-preview__tabs .ibl-tab');
-        for (var t = 0; t < tabs.length; t++) {
-            tabs[t].addEventListener('click', function (oid) {
-                return function () {
-                    var display = this.getAttribute('data-display');
-                    var st = panelState[oid];
-                    if (display && display !== st.currentDisplay) {
-                        setDisplay(oid, display);
+                        updateViewColors(oid);
                         fetchRosterPreview(oid);
                     }
                 };
@@ -174,41 +160,23 @@
     }
 
     /**
-     * Update tab bar colors to match the currently selected team.
+     * Color the dropdown for the currently selected team.
      */
-    function updateTabBarColors(offerId) {
+    function updateViewColors(offerId) {
         var state = panelState[offerId];
         var cfg = state.config;
-        var tabBar = state.panel.querySelector('.trade-roster-preview__tabs');
-        if (!tabBar) {
-            return;
-        }
-        var color = state.currentTeamId === cfg.fromTeamId
-            ? cfg.fromColor1 : cfg.toColor1;
-        tabBar.style.setProperty('--team-tab-bg-color', '#' + color);
-        tabBar.style.setProperty('--team-tab-active-color', '#' + color);
+        var isFromTeam = state.currentTeamId === cfg.fromTeamId;
+        viewHelper.setColors(
+            state.viewSlot,
+            isFromTeam ? cfg.fromColor1 : cfg.toColor1,
+            isFromTeam ? cfg.fromTextColor : cfg.toTextColor
+        );
     }
 
-    /**
-     * Update active tab visual state for a panel.
-     */
-    function updateActiveTab(offerId) {
-        var state = panelState[offerId];
-        var tabs = state.panel.querySelectorAll('.trade-roster-preview__tabs .ibl-tab');
-        for (var t = 0; t < tabs.length; t++) {
-            if (tabs[t].getAttribute('data-display') === state.currentDisplay) {
-                tabs[t].classList.add('ibl-tab--active');
-            } else {
-                tabs[t].classList.remove('ibl-tab--active');
-            }
-        }
-    }
-
-    /** Single writer for a panel's view: state, tab highlight and dropdown. */
+    /** Single writer for a panel's view: state and dropdown. */
     function setDisplay(offerId, view) {
         var state = panelState[offerId];
         state.currentDisplay = view;
-        updateActiveTab(offerId);
         viewHelper.sync(state.viewSlot, view);
     }
 

@@ -374,9 +374,9 @@ class TradingViewTest extends TestCase
         $this->assertStringContainsString('id="trade-roster-preview"', $html);
         $this->assertStringContainsString('trade-roster-preview', $html);
         $this->assertStringContainsString('Roster Preview', $html);
-        $this->assertStringContainsString('trade-roster-preview__tabs', $html);
-        $this->assertStringContainsString('data-display="ratings"', $html);
-        $this->assertStringContainsString('data-display="contracts"', $html);
+        $this->assertStringContainsString('<label class="d-label" for="trade-roster-preview-view">View</label>', $html);
+        $this->assertStringContainsString('<select class="d-select" id="trade-roster-preview-view">', $html);
+        $this->assertStringNotContainsString('data-display=', $html);
     }
 
     public function testRenderTradeOfferFormContainsRosterPreviewLogos(): void
@@ -624,8 +624,8 @@ class TradingViewTest extends TestCase
 
         $this->assertStringContainsString('id="trade-review-preview-1"', $html);
         $this->assertStringContainsString('trade-roster-preview__logo', $html);
-        $this->assertStringContainsString('data-display="ratings"', $html);
-        $this->assertStringContainsString('data-display="contracts"', $html);
+        $this->assertStringContainsString('<select class="d-select" id="trade-review-preview-view-1">', $html);
+        $this->assertStringNotContainsString('data-display=', $html);
         $this->assertStringContainsString('Roster Preview', $html);
     }
 
@@ -691,7 +691,9 @@ class TradingViewTest extends TestCase
                     'fromTeamId' => 5,
                     'toTeamId' => 10,
                     'fromColor1' => '552583',
+                    'fromColor2' => 'FDB927',
                     'toColor1' => '007A33',
+                    'toColor2' => 'BA9653',
                     'fromCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
                     'toCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
                     'cashStartYear' => 1,
@@ -791,7 +793,9 @@ class TradingViewTest extends TestCase
                 'fromTeamId' => 1,
                 'toTeamId' => 2,
                 'fromColor1' => '552583',
+                'fromColor2' => 'FDB927',
                 'toColor1' => '007A33',
+                'toColor2' => 'BA9653',
                 'fromCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
                 'toCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
                 'cashStartYear' => 1,

@@ -80,15 +80,6 @@
     text-transform: uppercase;
 }
 
-/* Tab bar sits between header and table content */
-.trade-roster-preview__tabs {
-    border-radius: 0;
-}
-
-.trade-roster-preview__tabs .ibl-tab {
-    padding-inline: 0.4rem;
-}
-
 .trade-roster-preview__logo {
     height: 40px;
     width: auto;
@@ -210,7 +201,7 @@
     overflow: visible;
 }
 
-/* Clip table bottom at panel corner radius; top corners hidden by header/tabs.
+/* Clip table bottom at panel corner radius; top corners hidden by header/dropdown.
    Does not affect the header area, so logo glow remains unclipped. */
 .trade-roster-preview .table-scroll-wrapper {
     border-radius: 0 0 var(--radius-md) var(--radius-md);
@@ -229,7 +220,7 @@
 }
 
 /* ==========================================================================
-   Cap Warning — over hard cap indicators on roster tables and preview tabs
+   Cap Warning — over hard cap indicators on roster tables and preview logos
    ========================================================================== */
 
 /* Red tint on roster details summary when team exceeds hard cap */
@@ -249,14 +240,6 @@
     filter: grayscale(1) brightness(0.45) sepia(1) hue-rotate(-30deg) saturate(8);
 }
 
-/* Contracts tab: red text, light red background, red glow border */
-.trade-roster-preview__tabs .ibl-tab.cap-warning-tab {
-    color: var(--error-600);
-    font-weight: var(--font-weight-bold);
-    background-color: var(--error-50);
-    box-shadow: 0 0 10px 3px rgba(220, 38, 38, 0.5);
-}
-
 /* Cap Totals row inside Contracts table (roster preview): red background + outer glow.
    position/z-index elevate the glow above adjacent rows' backgrounds. */
 .trade-roster-preview .ibl-data-table tfoot td.cap-exceeded {
@@ -266,25 +249,18 @@
     z-index: var(--z-raised);
 }
 
-/* Shared view dropdown. trade-preview-view.js moves it here from the API caption. */
+/* ==========================================================================
+   View dropdown, in the previewed team's colors. TradePreviewViewDropdownView sets
+   the two --team-color-* values and trade-preview-view.js changes them when
+   the GM switches teams. The field itself is styled at the end of this file.
+   ========================================================================== */
+
 .trade-roster-preview__view {
-    padding: var(--space-2);
-}
-
-.trade-roster-preview__view:empty {
-    display: none;
-}
-
-.trade-roster-preview__view .ibl-view-select {
-    max-width: 100%;
-}
-
-/* On mobile, the 5 roster-preview tabs need tighter padding to fit without scrolling */
-@media (max-width: 768px) {
-    .trade-roster-preview__tabs .ibl-tab {
-        padding: var(--space-1) 0.25rem;
-        font-size: var(--text-xs);
-    }
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
 }
 
 /* Trading roster column widths */
@@ -297,3 +273,35 @@
 }
 
 } /* end @layer components */
+
+/* Unnested in @layer utilities, like the daisyUI overrides in design/input.css,
+   because a rule in @layer components always loses to daisyUI. */
+@layer utilities {
+    .trade-roster-preview__view .d-label {
+        color: var(--gray-700);
+        letter-spacing: normal;
+        text-transform: none;
+    }
+
+    .trade-roster-preview__view .d-select {
+        width: 14rem;
+        min-width: 0;
+        height: 2.75rem;
+        font-size: 1rem; /* iOS zooms the page on focus below 16px */
+        font-weight: var(--font-weight-semibold);
+        color: var(--team-color-on-primary);
+        background-color: var(--team-color-primary);
+        border-color: color-mix(in srgb, var(--team-color-primary) 50%, black);
+    }
+
+    .trade-roster-preview__view .d-select:focus-visible {
+        outline: 3px solid var(--navy-800);
+        outline-offset: 2px;
+    }
+
+    /* The open list keeps plain colors, so every option reads the same. */
+    .trade-roster-preview__view .d-select :is(option, optgroup) {
+        color: var(--navy-900);
+        background-color: var(--white);
+    }
+}

@@ -677,6 +677,7 @@ class TradeOfferGrouperTest extends TestCase
 
         self::assertSame(0, $result[1]['previewData']['fromTeamId']);
         self::assertSame('000000', $result[1]['previewData']['fromColor1']);
+        self::assertSame('ffffff', $result[1]['previewData']['fromColor2']);
     }
 
     /**
@@ -730,6 +731,8 @@ class TradeOfferGrouperTest extends TestCase
         $this->assertSame(9, $preview['toTeamId']);
         $this->assertSame('552583', $preview['fromColor1']);
         $this->assertSame('007A33', $preview['toColor1']);
+        $this->assertSame('FDB927', $preview['fromColor2']);
+        $this->assertSame('BA9653', $preview['toColor2']);
         $this->assertSame(2025, $preview['seasonEndingYear']);
     }
 }

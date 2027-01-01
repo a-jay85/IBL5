@@ -519,9 +519,9 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
      *
      * @param array<string, string> $view
      */
-    private function captionSelectFor(array $view): \DOMElement
+    private function captionSelectFor(array $view, ?\Season\Season $season = null): \DOMElement
     {
-        $html = (string) ($this->invoke(['teamid' => (string) self::TEAM_ID] + $view)['html'] ?? '');
+        $html = (string) ($this->invoke(['teamid' => (string) self::TEAM_ID] + $view, $season)['html'] ?? '');
         self::assertNotSame('', $html);
 
         $document = new \DOMDocument();
@@ -587,6 +587,84 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
             $values,
             static fn (string $value): bool => str_starts_with($value, 'split:')
         ));
+    }
+
+    /**
+     * The preview panel has no other way to reach these five views. The page's
+     * own dropdown offers them too, before the first answer and after a failed one.
+     */
+    #[DataProvider('everyPhaseProvider')]
+    public function testEveryPhaseOffersTheFiveMainViews(string $phase): void
+    {
+        $season = new \Season\Season($this->db);
+        $season->phase = $phase;
+
+        $served = $this->optionValues($this->captionSelectFor(['display' => 'ratings'], $season));
+        $page = \Trading\TradePreviewViewDropdownView::render('view', '102030', 'A0B0C0');
+
+        foreach (['ratings', 'total_s', 'avg_s', 'per36mins', 'contracts'] as $view) {
+            self::assertContains($view, $served);
+            self::assertStringContainsString('<option value="' . $view . '">', $page);
+
+            $select = $this->captionSelectFor(['display' => $view], $season);
+            self::assertSame($view, $this->selectedValue($select));
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function everyPhaseProvider(): array
+    {
+        return [
+            'Preseason' => ['Preseason'],
+            'HEAT' => ['HEAT'],
+            'Regular Season' => ['Regular Season'],
+            'Playoffs' => ['Playoffs'],
+            'Draft' => ['Draft'],
+            'Free Agency' => ['Free Agency'],
+        ];
+    }
+
+    /** Every team's dropdown text has to be readable on that team's color. */
+    public function testDropdownTextIsReadableOnEveryTeamColor(): void
+    {
+        $result = $this->db->query('SELECT team_name, color1, color2 FROM ibl_team_info');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $teams = $result->fetch_all(MYSQLI_ASSOC);
+        self::assertGreaterThan(28, count($teams));
+
+        foreach ($teams as $team) {
+            $color = \UI\TableStyles::sanitizeColor((string) $team['color1']);
+            $text = \Trading\TradePreviewViewDropdownView::textColor((string) $team['color1'], (string) $team['color2']);
+
+            self::assertGreaterThanOrEqual(
+                4.5,
+                self::contrastRatio($color, $text),
+                $team['team_name'] . ": #{$text} on #{$color}"
+            );
+        }
+    }
+
+    /** WCAG 2 contrast, worked out here so the test does not trust the helper. */
+    private static function contrastRatio(string $hexA, string $hexB): float
+    {
+        $luminance = static function (string $hex): float {
+            $channels = array_map(
+                static function (string $pair): float {
+                    $value = hexdec($pair) / 255;
+
+                    return $value <= 0.04045 ? $value / 12.92 : (($value + 0.055) / 1.055) ** 2.4;
+                },
+                str_split($hex, 2)
+            );
+
+            return 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2];
+        };
+        $a = $luminance($hexA);
+        $b = $luminance($hexB);
+
+        return (max($a, $b) + 0.05) / (min($a, $b) + 0.05);
     }
 
     public function testSplitRequestSelectsItsOwnOption(): void

@@ -173,7 +173,7 @@ Legacy variable names are mapped to the canonical pair via CSS aliases on any el
 | `--team-tab-bg-color` | `var(--team-color-primary)` | `navigation.css`, `team-splits.css` |
 | `--team-tab-active-color` | `var(--team-color-secondary)` | `navigation.css`, `team-splits.css` |
 
-`schedule.css` and `banners.css` read `--team-color-primary` / `--team-color-secondary` directly; the `--team-tab-*` pair stays because trade-preview JS writes it inline.
+`schedule.css` and `banners.css` read `--team-color-primary` / `--team-color-secondary` directly. `RivalriesView` still sets `--team-tab-bg-color` inline.
 
 ### Cell-scope variables (intentionally separate)
 

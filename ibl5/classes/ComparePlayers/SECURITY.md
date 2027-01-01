@@ -16,7 +16,7 @@ The ComparePlayers module has been designed with security-first principles, impl
 **Method:** `getListedPlayers()`
 - **Risk Level:** ✅ None
 - **Protection:** Static query with no user input
-- **Query:** selects `pid, name, retired, age` and a count of players with the same name from `ibl_plr`, `WHERE ordinal != 0 AND name != '(no starter)' ORDER BY name ASC, pid ASC`
+- **Query:** selects `pid, name, retired, age, draftyear` and a count of players with the same name from `ibl_plr`, `WHERE ordinal != 0 AND name != '(no starter)' ORDER BY name ASC, pid ASC`
 
 **Method:** `getPlayerByName(string $playerName)`
 - **Risk Level:** ✅ Protected

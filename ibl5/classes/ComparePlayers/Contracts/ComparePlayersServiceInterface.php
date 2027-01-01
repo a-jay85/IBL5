@@ -86,8 +86,11 @@ interface ComparePlayersServiceInterface
     /**
      * Text for each entry of the player datalist, in getListedPlayers() order.
      *
-     * A unique name is returned as stored. A shared name carries status, age and pid,
-     * for example "Clyde Drexler (retired, age 36, #228)". The pid keeps every label distinct.
+     * A unique name is returned as stored. A shared name carries status and age when known,
+     * for example "Clyde Drexler (retired, age 38)". Players who also share status and age get
+     * their draft year when known, for example "Twin Name (retired, age 40, drafted 1983)".
+     * Players whose labels still match are listed once, and that entry picks the highest pid.
+     * A label never shows the pid.
      *
      * @return list<string>
      */

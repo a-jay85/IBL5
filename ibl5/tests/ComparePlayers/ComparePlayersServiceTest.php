@@ -267,7 +267,7 @@ class ComparePlayersServiceTest extends TestCase
         self::assertSame(['Clyde Drexler'], $service->getPlayerLabels());
     }
 
-    public function testGetPlayerLabelsMarksSharedNamesWithStatusAgeAndPid(): void
+    public function testGetPlayerLabelsMarksSharedNamesWithStatusAndAge(): void
     {
         $service = $this->serviceListing([
             self::listed(228, 'Clyde Drexler', 1, 36, 2),
@@ -275,7 +275,7 @@ class ComparePlayersServiceTest extends TestCase
         ]);
 
         self::assertSame(
-            ['Clyde Drexler (retired, age 36, #228)', 'Clyde Drexler (active, age 24, #6321)'],
+            ['Clyde Drexler (retired, age 36)', 'Clyde Drexler (active, age 24)'],
             $service->getPlayerLabels()
         );
     }
@@ -284,20 +284,105 @@ class ComparePlayersServiceTest extends TestCase
     {
         $service = $this->serviceListing([self::listed(10, 'Twin Name', 1, null, 2)]);
 
-        self::assertSame(['Twin Name (retired, #10)'], $service->getPlayerLabels());
+        self::assertSame(['Twin Name (retired)'], $service->getPlayerLabels());
     }
 
-    public function testGetPlayerLabelsStayDistinctWhenStatusAndAgeMatch(): void
+    public function testGetPlayerLabelsAddDraftYearWhenStatusAndAgeMatch(): void
     {
-        $service = $this->serviceListing([
-            self::listed(10, 'Gerald Henderson', 1, 40, 2),
-            self::listed(11, 'Gerald Henderson', 1, 40, 2),
-        ]);
+        $rows = [
+            self::listed(10, 'Twin Name', 1, 40, 4, 1983),
+            self::listed(11, 'Twin Name', 1, 40, 4, 1985),
+            self::listed(12, 'Twin Name', 0, 40, 4, 1987),
+            self::listed(13, 'Twin Name', 1, 41, 4, 1982),
+        ];
 
-        $labels = $service->getPlayerLabels();
+        self::assertSame([
+            'Twin Name (retired, age 40, drafted 1983)',
+            'Twin Name (retired, age 40, drafted 1985)',
+            'Twin Name (active, age 40)',
+            'Twin Name (retired, age 41)',
+        ], $this->serviceListing($rows)->getPlayerLabels());
+        self::assertSame(10, $this->pickedPid($rows, 'Twin Name (retired, age 40, drafted 1983)'));
+        self::assertSame(11, $this->pickedPid($rows, 'Twin Name (retired, age 40, drafted 1985)'));
+        self::assertNull($this->pickedPid($rows, 'Twin Name (retired, age 40)'));
+    }
 
-        self::assertCount(2, $labels);
-        self::assertNotSame($labels[0], $labels[1]);
+    #[DataProvider('unknownDraftYears')]
+    public function testGetPlayerLabelsLeaveOutUnknownDraftYear(?int $unknown): void
+    {
+        $rows = [
+            self::listed(10, 'Twin Name', 1, 40, 2, $unknown),
+            self::listed(11, 'Twin Name', 1, 40, 2, 1985),
+        ];
+
+        self::assertSame(
+            ['Twin Name (retired, age 40)', 'Twin Name (retired, age 40, drafted 1985)'],
+            $this->serviceListing($rows)->getPlayerLabels()
+        );
+        self::assertSame(10, $this->pickedPid($rows, 'Twin Name (retired, age 40)'));
+    }
+
+    /**
+     * @return array<string, array{int|null}>
+     */
+    public static function unknownDraftYears(): array
+    {
+        return ['null' => [null], 'zero' => [0]];
+    }
+
+    /**
+     * @param list<int> $pids
+     */
+    #[DataProvider('pidOrders')]
+    public function testFullTieIsListedOnceAndPicksHighestPid(array $pids): void
+    {
+        $rows = array_map(
+            static fn (int $pid): array => self::listed($pid, 'Twin Name', 1, 40, 2, 1983),
+            $pids
+        );
+
+        self::assertSame(
+            ['Twin Name (retired, age 40, drafted 1983)'],
+            $this->serviceListing($rows)->getPlayerLabels()
+        );
+        self::assertSame(11, $this->pickedPid($rows, 'Twin Name (retired, age 40, drafted 1983)'));
+    }
+
+    /**
+     * @return array<string, array{list<int>}>
+     */
+    public static function pidOrders(): array
+    {
+        return ['lowest first' => [[10, 11]], 'highest first' => [[11, 10]]];
+    }
+
+    public function testNamesThatReadTheSameOnceSlashesAreStrippedCountAsATie(): void
+    {
+        $rows = [
+            self::listed(10, "O'Twin", 1, 40, 2, 1983),
+            self::listed(11, "O\\'Twin", 1, 40, 2, 1985),
+        ];
+
+        self::assertSame(10, $this->pickedPid($rows, "O'Twin (retired, age 40, drafted 1983)"));
+        self::assertSame(11, $this->pickedPid($rows, "O'Twin (retired, age 40, drafted 1985)"));
+    }
+
+    public function testNoLabelShowsThePid(): void
+    {
+        $labels = $this->serviceListing([
+            self::listed(7001, 'Solo Name', 0, 25, 1, 2005),
+            self::listed(7002, 'Twin Name', 1, 38, 5, 1983),
+            self::listed(7003, 'Twin Name', 0, 22, 5, 2007),
+            self::listed(7004, 'Twin Name', 1, 40, 5, 1981),
+            self::listed(7005, 'Twin Name', 1, 40, 5, 1981),
+            self::listed(7006, 'Twin Name', 1, null, 5, null),
+        ])->getPlayerLabels();
+
+        self::assertCount(5, $labels);
+        foreach ($labels as $label) {
+            self::assertStringNotContainsString('#', $label);
+            self::assertStringNotContainsString('700', $label);
+        }
     }
 
     public function testComparePlayersResolvesLabelToPid(): void
@@ -316,7 +401,7 @@ class ComparePlayersServiceTest extends TestCase
             ->willReturn($retired);
 
         $result = (new ComparePlayersService($mockRepo))
-            ->comparePlayers('Clyde Drexler (retired, age 36, #228)', 'Other Player');
+            ->comparePlayers('Clyde Drexler (retired, age 36)', 'Other Player');
 
         self::assertNotNull($result);
         self::assertSame($retired, $result['player1']);
@@ -343,7 +428,7 @@ class ComparePlayersServiceTest extends TestCase
         $mockRepo = $this->createMock(ComparePlayersRepositoryInterface::class);
         $mockRepo->method('getPlayerByName')->willReturn(null);
         $mockRepo->method('getListedPlayers')
-            ->willReturn([self::listed(228, 'Clyde Drexler', 1, 36, 2)]);
+            ->willReturn([self::listed(228, 'Clyde Drexler', 1, 36, 2, 1983)]);
         $mockRepo->expects($this->never())->method('getPlayerByPid');
 
         self::assertNull((new ComparePlayersService($mockRepo))->comparePlayers($text, $text));
@@ -356,8 +441,10 @@ class ComparePlayersServiceTest extends TestCase
     {
         return [
             'age missing' => ['Clyde Drexler (retired)'],
-            'wrong pid' => ['Clyde Drexler (retired, age 36, #999)'],
-            'wrong status' => ['Clyde Drexler (active, age 36, #228)'],
+            'old label with pid' => ['Clyde Drexler (retired, age 36, #228)'],
+            'draft year without a tie' => ['Clyde Drexler (retired, age 36, drafted 1983)'],
+            'wrong age' => ['Clyde Drexler (retired, age 37)'],
+            'wrong status' => ['Clyde Drexler (active, age 36)'],
             'name and pid' => ['Clyde Drexler #228'],
             'bare number' => ['#228'],
         ];
@@ -376,21 +463,28 @@ class ComparePlayersServiceTest extends TestCase
             ->with(10)
             ->willReturn(['pid' => 10]);
 
-        $text = "O'Twin (retired, age 36, #10)";
+        $text = "O'Twin (retired, age 36)";
 
         self::assertNotNull((new ComparePlayersService($mockRepo))->comparePlayers($text, $text));
     }
 
     /**
-     * @return array{pid: int, name: string, retired: int, age: int|null, name_count: int}
+     * @return array{pid: int, name: string, retired: int, age: int|null, draftyear: int|null, name_count: int}
      */
-    private static function listed(int $pid, string $name, int $retired, ?int $age, int $nameCount): array
+    private static function listed(int $pid, string $name, int $retired, ?int $age, int $nameCount, ?int $draftYear = null): array
     {
-        return ['pid' => $pid, 'name' => $name, 'retired' => $retired, 'age' => $age, 'name_count' => $nameCount];
+        return [
+            'pid' => $pid,
+            'name' => $name,
+            'retired' => $retired,
+            'age' => $age,
+            'draftyear' => $draftYear,
+            'name_count' => $nameCount,
+        ];
     }
 
     /**
-     * @param list<array{pid: int, name: string, retired: int, age: int|null, name_count: int}> $rows
+     * @param list<array{pid: int, name: string, retired: int, age: int|null, draftyear: int|null, name_count: int}> $rows
      */
     private function serviceListing(array $rows): ComparePlayersService
     {
@@ -398,6 +492,28 @@ class ComparePlayersServiceTest extends TestCase
         $repo->method('getListedPlayers')->willReturn($rows);
 
         return new ComparePlayersService($repo);
+    }
+
+    /**
+     * The pid Compare picks for a typed label, or null when it picks nobody.
+     *
+     * @param list<array{pid: int, name: string, retired: int, age: int|null, draftyear: int|null, name_count: int}> $rows
+     */
+    private function pickedPid(array $rows, string $label): ?int
+    {
+        $repo = self::createStub(ComparePlayersRepositoryInterface::class);
+        $repo->method('getPlayerByName')->willReturn(null);
+        $repo->method('getListedPlayers')->willReturn($rows);
+        $repo->method('getPlayerByPid')->willReturnCallback(static fn (int $pid): array => ['pid' => $pid]);
+
+        $result = (new ComparePlayersService($repo))->comparePlayers($label, $label);
+        if ($result === null) {
+            return null;
+        }
+
+        self::assertIsInt($result['player1']['pid']);
+
+        return $result['player1']['pid'];
     }
 
     private function createMockRepository(): ComparePlayersRepositoryInterface

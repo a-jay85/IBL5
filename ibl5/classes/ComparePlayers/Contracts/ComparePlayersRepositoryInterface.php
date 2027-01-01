@@ -12,7 +12,7 @@ namespace ComparePlayers\Contracts;
  * Handles both modern (prepared statements) and legacy (sql_*) database interfaces.
  *
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
- * @phpstan-type ListedPlayerRow array{pid: int, name: string, retired: int, age: int|null, name_count: int}
+ * @phpstan-type ListedPlayerRow array{pid: int, name: string, retired: int, age: int|null, draftyear: int|null, name_count: int}
  */
 interface ComparePlayersRepositoryInterface
 {

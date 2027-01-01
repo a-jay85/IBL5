@@ -59,12 +59,12 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
 
     public function testGetListedPlayersReturnsNonEmptyArray(): void
     {
-        $this->insertTestPlayer(200090110, 'Compare Listed', ['ordinal' => 1, 'retired' => 0, 'age' => 27]);
+        $this->insertTestPlayer(200090110, 'Compare Listed', ['ordinal' => 1, 'retired' => 0, 'age' => 27, 'draftyear' => 2004]);
 
         $rows = $this->listedRowsNamed('Compare Listed');
 
         self::assertSame(
-            [['pid' => 200090110, 'name' => 'Compare Listed', 'retired' => 0, 'age' => 27, 'name_count' => 1]],
+            [['pid' => 200090110, 'name' => 'Compare Listed', 'retired' => 0, 'age' => 27, 'draftyear' => 2004, 'name_count' => 1]],
             $rows
         );
     }
@@ -123,9 +123,9 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     {
         $this->setSeasonEndingYear(2009);
         $pids = [200090120, 200090121, 200090122];
-        $this->insertTestPlayer(200090120, 'Shared Plyr', ['ordinal' => 1, 'retired' => 0]);
-        $this->insertTestPlayer(200090121, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1]);
-        $this->insertTestPlayer(200090122, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1]);
+        $this->insertTestPlayer(200090120, 'Shared Plyr', ['ordinal' => 1, 'retired' => 0, 'age' => 27]);
+        $this->insertTestPlayer(200090121, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1, 'age' => 40, 'draftyear' => 1983]);
+        $this->insertTestPlayer(200090122, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1, 'age' => 40, 'draftyear' => 1985]);
         $service = new ComparePlayersService($this->repo);
 
         $labels = array_values(array_filter(
@@ -133,7 +133,11 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
             static fn (string $label): bool => str_starts_with($label, 'Shared Plyr (')
         ));
 
-        self::assertCount(3, $labels);
+        self::assertSame([
+            'Shared Plyr (active, age 27)',
+            'Shared Plyr (retired, age 40, drafted 1983)',
+            'Shared Plyr (retired, age 40, drafted 1985)',
+        ], $labels);
         foreach ($labels as $index => $label) {
             $result = $service->comparePlayers($label, $label);
             self::assertNotNull($result, $label);
@@ -429,7 +433,7 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     }
 
     /**
-     * @return list<array{pid: int, name: string, retired: int, age: int|null, name_count: int}>
+     * @return list<array{pid: int, name: string, retired: int, age: int|null, draftyear: int|null, name_count: int}>
      */
     private function listedRowsNamed(string $name): array
     {

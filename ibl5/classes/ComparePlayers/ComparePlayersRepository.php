@@ -31,9 +31,9 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
     {
         /** @var list<ListedPlayerRow> $rows */
         $rows = $this->fetchAll(
-            "SELECT pid, name, retired, age, name_count
+            "SELECT pid, name, retired, age, draftyear, name_count
             FROM (
-                SELECT pid, name, retired, age, ordinal, COUNT(*) OVER (PARTITION BY name) AS name_count
+                SELECT pid, name, retired, age, draftyear, ordinal, COUNT(*) OVER (PARTITION BY name) AS name_count
                 FROM `ibl_plr`
             ) named
             WHERE ordinal != 0 AND name != '(no starter)'

@@ -161,17 +161,18 @@ test.describe('Compare Players flow', () => {
       .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
 
     expect(values.filter((value) => value.startsWith('Mavericks Guard'))).toEqual([
-      'Mavericks Guard (active, age 27, #38)',
-      'Mavericks Guard (retired, age 36, #2650)',
+      'Mavericks Guard (active, age 27)',
+      'Mavericks Guard (retired, age 36)',
     ]);
+    expect(values.filter((value) => value.includes('#'))).toEqual([]);
     expect(values).toContain('Nuggets Center');
   });
 
   test('Compare reaches the retired player who shares a name', async ({ page }) => {
     const ages = await comparedAges(
       page,
-      'Mavericks Guard (retired, age 36, #2650)',
-      'Mavericks Guard (active, age 27, #38)',
+      'Mavericks Guard (retired, age 36)',
+      'Mavericks Guard (active, age 27)',
     );
     expect(ages).toEqual(['36', '27']);
   });
@@ -194,7 +195,7 @@ test.describe('Compare Players flow', () => {
       await page.setViewportSize({ width, height: 900 });
       const player1 = page.locator('#Player1');
       const player2 = page.locator('#Player2');
-      await player1.fill('Mavericks Guard (retired, age 36, #2650)');
+      await player1.fill('Mavericks Guard (retired, age 36)');
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
       const box1 = await player1.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));

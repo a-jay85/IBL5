@@ -55,13 +55,45 @@ class ComparePlayersService implements ComparePlayersServiceInterface
      */
     public function getPlayerLabels(): array
     {
-        return array_map($this->labelFor(...), $this->repository->getListedPlayers());
+        return array_column($this->listEntries(), 'label');
+    }
+
+    /**
+     * Every list entry, keyed by the text the browser sends back (the view strips slashes).
+     *
+     * Entries that still read the same become one entry, which picks the highest pid like a plain shared name.
+     *
+     * @return array<array-key, array{label: string, pid: int}>
+     */
+    private function listEntries(): array
+    {
+        $players = $this->repository->getListedPlayers();
+        $uses = array_count_values(array_map(
+            fn (array $player): string => stripslashes($this->labelFor($player)),
+            $players
+        ));
+
+        $entries = [];
+        foreach ($players as $player) {
+            $label = $this->labelFor($player);
+            if ($uses[stripslashes($label)] > 1) {
+                $label = $this->labelFor($player, $player['draftyear'] ?? 0);
+            }
+
+            $key = stripslashes($label);
+            if (!isset($entries[$key]) || $player['pid'] > $entries[$key]['pid']) {
+                $entries[$key] = ['label' => $label, 'pid' => $player['pid']];
+            }
+        }
+
+        return $entries;
     }
 
     /**
      * @param ListedPlayerRow $player
+     * @param int $draftYear Draft year to show, 0 to leave it out
      */
-    private function labelFor(array $player): string
+    private function labelFor(array $player, int $draftYear = 0): string
     {
         if ($player['name_count'] === 1) {
             return $player['name'];
@@ -69,8 +101,9 @@ class ComparePlayersService implements ComparePlayersServiceInterface
 
         $status = $player['retired'] === 1 ? 'retired' : 'active';
         $age = $player['age'] === null ? '' : ', age ' . $player['age'];
+        $drafted = $draftYear === 0 ? '' : ', drafted ' . $draftYear;
 
-        return $player['name'] . ' (' . $status . $age . ', #' . $player['pid'] . ')';
+        return $player['name'] . ' (' . $status . $age . $drafted . ')';
     }
 
     /**
@@ -85,13 +118,8 @@ class ComparePlayersService implements ComparePlayersServiceInterface
             return $player;
         }
 
-        foreach ($this->repository->getListedPlayers() as $listed) {
-            // The view strips slashes from each entry, so compare with the text the browser sends back.
-            if (stripslashes($this->labelFor($listed)) === $nameOrLabel) {
-                return $this->repository->getPlayerByPid($listed['pid']);
-            }
-        }
+        $entry = $this->listEntries()[$nameOrLabel] ?? null;
 
-        return null;
+        return $entry === null ? null : $this->repository->getPlayerByPid($entry['pid']);
     }
 }

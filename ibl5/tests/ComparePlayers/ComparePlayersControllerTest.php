@@ -115,7 +115,7 @@ final class ComparePlayersControllerTest extends WideUnitTestCase
     {
         unset($_POST['Player1']);
 
-        $labels = ['Twin Name (retired, age 36, #228)'];
+        $labels = ['Twin Name (retired, age 36)'];
         $stubService = self::createStub(ComparePlayersServiceInterface::class);
         $stubService->method('getPlayerLabels')->willReturn($labels);
 

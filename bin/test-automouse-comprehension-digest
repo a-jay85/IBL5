@@ -142,6 +142,76 @@ case_classify_buckets() {
     "Human signoff (feat or human-approved): 2." "$dry"
 }
 
+# One array for bm_card_lines: a pick, a complaint, a stranger's marker, a null body, a corrupt marker.
+mk_card_comments() {  # <pick body>
+  local sha=0123456789abcdef0123456789abcdef01234567 complaint stranger
+  complaint=$(bm_body complaint "$sha" "too wide on phones")
+  stranger=$(bm_body pick "$sha" "Merge it: from a stranger")
+  jq -n --arg a "$1" --arg b "$complaint" --arg c "$stranger" --arg p "$BM_PREFIX" '[
+    {author_association:"OWNER", body:$a},
+    {authorAssociation:"MEMBER", body:$b},
+    {author_association:"NONE", body:$c},
+    {author_association:"OWNER", body:null},
+    {author_association:"OWNER", body:($p + "bm90IGpzb24= -->")}]'
+}
+
+case_pick_payload_merges() {
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  local sha=0123456789abcdef0123456789abcdef01234567 flag body out rc want
+  decode() { head -n 1 <<<"$1" | sed -e "s/^$BM_PREFIX//" -e 's/ -->$//' | jq -Rc '@base64d | fromjson'; }
+  for flag in true false; do
+    body=$(bm_body pick "$sha" "Yes: go" "$flag")
+    assert_eq "payload: merges $flag" "$flag" "$(decode "$body" | jq -r 'if has("merges") then .merges else "absent" end')"
+    assert_eq "payload: merges $flag is a boolean" boolean "$(decode "$body" | jq -r '.merges | type')"
+  done
+  body=$(bm_body pick "$sha" "Yes: go")
+  assert_eq "payload: no flag keys" "kind,sha,text" "$(decode "$body" | jq -r 'keys | join(",")')"
+  rc=0; out=$(bm_body pick "$sha" "Yes: go" maybe 2>/dev/null) || rc=$?
+  assert_eq "payload: maybe rejected" 2 "$rc"
+  assert_eq "payload: maybe prints nothing" "" "$out"
+  rc=0; out=$(bm_body complaint "$sha" "no" true 2>/dev/null) || rc=$?
+  assert_eq "payload: complaint flag rejected" 2 "$rc"
+  assert_eq "payload: complaint flag prints nothing" "" "$out"
+  want=$'  pick '"$sha"$' Yes: go\n  complaint '"$sha"' too wide on phones'
+  assert_eq "card lines: without flag" "$want" "$(mk_card_comments "$body" | bm_card_lines)"
+  assert_eq "card lines: with flag" "$want" "$(mk_card_comments "$(bm_body pick "$sha" "Yes: go" true)" | bm_card_lines)"
+}
+
+case_skill_pick_block_records_merges() {
+  local sha=0123456789abcdef0123456789abcdef01234567 repo block k rc d="$T/skill"
+  repo="$(cd "$SCRIPT_DIR/.." && pwd)"
+  # shellcheck source=bin/lib/burndown-memory.sh
+  . "$SCRIPT_DIR/lib/burndown-memory.sh"
+  block=$(awk '/^```bash$/{b="";on=1;next} /^```$/{if(on && index(b,"bm_post \"$n\" pick"))printf "%s",b;on=0;next} on{b=b $0 "\n"}' \
+    "$repo/.claude/skills/pr-burndown/SKILL.md")
+  if [ -z "$block" ]; then bad "skill block: not found in SKILL.md"; return; fi
+  mkdir -p "$d/bin" "$d/j"
+  cat > "$d/bin/gh" <<STUB
+#!/bin/sh
+if [ "\$1" = api ]; then echo $sha; exit 0; fi
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = --body ]; then printf '%s\n' "\$2" > "$d/body"; fi
+  shift
+done
+STUB
+  chmod +x "$d/bin/gh"
+  printf '{"7":"%s"}\n' "${sha:0:7}" > "$d/j/heads.json"
+  echo '{"prs":[{"number":7,"options":[{"label":"Yes","does":"go","merges":true},{"label":"OK it","does":"wait","merges":false}]}]}' > "$d/j/judgment.json"
+  for k in 1 2 3; do
+    rm -f "$d/body"
+    rc=0
+    PATH="$d/bin:$PATH" PR=7 K="$k" J="$d/j" MAIN="$repo" bash -c "$block" >/dev/null 2>&1 || rc=$?
+    assert_eq "skill block K=$k: exit" 0 "$rc"
+    case "$k" in
+      1|2) local want=true; [ "$k" = 1 ] || want=false
+         assert_eq "skill block K=$k: merges" "$want" \
+           "$(head -n 1 "$d/body" 2>/dev/null | sed -e "s/^$BM_PREFIX//" -e 's/ -->$//' | jq -Rr '@base64d | fromjson | .merges')" ;;
+      3) assert_absent "skill block K=3: posts nothing" "$d/body" ;;
+    esac
+  done
+}
+
 case_window_edges() {
   reset_case; mk_prs_mixed
   local out
@@ -565,7 +635,8 @@ case_cron_setup() {
   assert_eq "cron: unknown flag rejected" 1 "$rc"
 }
 
-for c in case_classify_buckets case_window_edges case_rejected_flags case_dry_run_side_effect_free \
+ran=0
+for c in case_classify_buckets case_pick_payload_merges case_skill_pick_block_records_merges case_window_edges case_rejected_flags case_dry_run_side_effect_free \
          case_success_path case_degraded_gate_denied case_degraded_claude_missing \
          case_degraded_claude_fail case_degraded_empty case_degraded_malformed \
          case_default_gate_zone case_fence_integrity case_zero_prs case_gh_failure \
@@ -575,7 +646,10 @@ for c in case_classify_buckets case_window_edges case_rejected_flags case_dry_ru
          case_over_cap_warns_owner case_over_cap_cuts_details_only \
          case_degraded_no_gm_heading \
          case_limit_warning case_env_unset_vs_empty case_empty_env case_reviews_webhook case_at_reset case_help case_cron_setup; do
+  [ $# -eq 0 ] || [[ " $* " == *" $c "* ]] || continue
+  ran=$((ran + 1))
   "$c"
 done
+[ $# -eq 0 ] || [ "$ran" -eq "$#" ] || { echo "unknown or repeated case name in: $*" >&2; exit 2; }
 
 h_done

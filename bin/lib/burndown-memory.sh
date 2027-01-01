@@ -4,30 +4,32 @@
 # it for bin/pr-triage --card. The comment's first line is exactly
 #   <!-- pr-burndown-memory:v1 BASE64 -->
 # where BASE64 encodes {"kind":K,"sha":S,"text":T}: K is pick or complaint, S the 40-hex PR
-# head the owner answered on, T one line of 1 to 300 characters. The base64 alphabet has no
+# head the owner answered on, T one line of 1 to 300 characters. A pick may also carry
+# "merges":true|false, copied from the option the owner chose. The base64 alphabet has no
 # "-" or ">", so owner text can never close the comment early or start a second marker.
 [ -n "${_BURNDOWN_MEMORY_SH_LOADED:-}" ] && return 0
 _BURNDOWN_MEMORY_SH_LOADED=1
 BM_PREFIX='<!-- pr-burndown-memory:v1 '
 
-# bm_body <kind> <sha> <text>: print the comment body. rc 2 with no stdout on bad input.
+# bm_body <kind> <sha> <text> [merges]: print the comment body. rc 2 with no stdout on bad input.
 bm_body() {
-    local kind="$1" sha="$2" text="$3"
+    local kind="$1" sha="$2" text="$3" merges="${4:-}"
     case "$kind" in pick|complaint) ;; *) echo "bm_body: kind must be pick or complaint, got '$kind'" >&2; return 2 ;; esac
     [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "bm_body: sha must be 40 lowercase hex" >&2; return 2; }
+    case "$kind:$merges" in *:|pick:true|pick:false) ;; *) echo "bm_body: merges must be true or false, on a pick only, got '$merges'" >&2; return 2 ;; esac
     text=$(printf '%s' "$text" | tr '\r\n\t' '   ' | sed -E 's/ +/ /g; s/^ //; s/ $//')
     [ -n "$text" ] || { echo "bm_body: text is empty" >&2; return 2; }
     text="${text:0:300}"
-    jq -rn --arg k "$kind" --arg s "$sha" --arg t "$text" --arg p "$BM_PREFIX" \
-        '($p + ({kind: $k, sha: $s, text: $t} | tojson | @base64) + " -->"), "",
+    jq -rn --arg k "$kind" --arg s "$sha" --arg t "$text" --arg m "$merges" --arg p "$BM_PREFIX" \
+        '($p + ({kind: $k, sha: $s, text: $t} + (if $m == "" then {} else {merges: ($m == "true")} end) | tojson | @base64) + " -->"), "",
          "pr-burndown remembers this \($k) on \($s[0:7]): \($t)"'
 }
 
-# bm_post <pr> <kind> <sha> <text>: post the marked comment on PR <pr> with gh on PATH.
+# bm_post <pr> <kind> <sha> <text> [merges]: post the marked comment on PR <pr> with gh on PATH.
 bm_post() {
     local body
     [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "bm_post: PR must be a number" >&2; return 2; }
-    body=$(bm_body "${2:-}" "${3:-}" "${4:-}") || return 2
+    body=$(bm_body "${2:-}" "${3:-}" "${4:-}" "${5:-}") || return 2
     gh pr comment "$1" -R a-jay85/IBL5 --body "$body"
 }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Draft;
 
 use Draft\Contracts\DraftProcessorInterface;
+use Security\HtmlSanitizer;
 
 /**
  * @see DraftProcessorInterface
@@ -54,7 +55,9 @@ class DraftProcessor implements DraftProcessorInterface
      */
     public function getSuccessMessage(string $message): string
     {
-        return "$message<p>
+        $escapedMessage = HtmlSanitizer::e($message);
+
+        return "$escapedMessage<p>
         <a href=\"/ibl5/modules.php?name=Draft\">Go back to the Draft module</a>";
     }
 

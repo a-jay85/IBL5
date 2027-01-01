@@ -92,6 +92,10 @@ _PART_TITLE_RE = re.compile(
     r"^(?:section \d+\b.*|" + _SECTION_NAME + r"(?:\s*\([^()]*\))?"
     r"|(?:(?:the|my|new|all|code|pr|review|important|confirmed|agent \w)\s+)*"
     rf"(?:{_PROBLEM}s?|nits?|results?|review|report)(?: found)?)\W*$", re.I)
+# "**2. Bug detection.** The query ...": a part title with its summary on the same line.
+_PART_SUMMARY_RE = re.compile(
+    r"^(?:#{1,6}\s+)?(?:\*\*)?(?:\d+[.)]\s+)?" + _SECTION_NAME
+    + r"(?:\s*\([^()]*\))?\s*(?:\*\*|[.:\u2013\u2014])", re.I)
 # "sections with no issues", "files that had nothing to report"
 _WITH_NONE = (r"(?:with(?:out| no)|that (?:have|had) no)(?: any)? " + _PROBLEM + "s?(?: found)?"
               r"|(?:with|that (?:have|had)) nothing(?: to report)?")
@@ -736,6 +740,9 @@ def _entry_start(block, breaks=frozenset()):
     starts = _entry_starts(block)
     if len(starts) > 1 and _has_entry_layout(block, starts[-1]):
         starts = [i for i in starts if _has_entry_layout(block, i)]
+    # The summary of an earlier part, in prose, is no second entry either.
+    starts = [i for i in starts if i == starts[-1] or _has_entry_layout(block, i)
+              or not _PART_SUMMARY_RE.match(block[i])]
     if len(starts) > 1:
         _raise_lost(block[starts[0]])
     if starts:

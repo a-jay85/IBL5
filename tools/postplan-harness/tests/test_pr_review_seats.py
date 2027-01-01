@@ -503,6 +503,27 @@ def test_parser_finding_after_an_evidence_list_keeps_its_place(checked, more):
         seats.parse_seat_output(text, "A")
 
 
+@pytest.mark.parametrize("first, second", [
+    ("**1. Architectural fitness.**", "**2. Bug detection.**"),
+    ("**1. Architectural fitness:**", "**2. Bug detection:**"),
+    ("**1. Architectural fitness.**", "**2. Bad join.**"),
+], ids=["dot", "colon", "then-finding"])
+def test_parser_numbered_bold_summary_of_an_earlier_part_is_unclear(first, second):
+    text = (f"{first} The query stays in `a/r.php:3`.\n\n"
+            f"{second} The value stays a string at `a/x.php:12`.\n\n{META}\n")
+    [found] = seats.parse_seat_output(text, "A")
+    assert (found.path, found.line) == ("a/x.php", 12)
+    _assert_unclear(text, "a/r.php:3")
+
+
+@pytest.mark.parametrize("second", ["**2. Bug detection.**", "**2. Bad join.**"])
+def test_parser_numbered_bold_finding_above_another_entry_is_lost(second):
+    text = (f"**1. Null crash.** The query fails in `a/r.php:3`.\n\n"
+            f"{second} The value stays a string at `a/x.php:12`.\n\n{META}\n")
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(text, "A")
+
+
 def test_parser_last_evidence_item_owns_the_metadata_under_it():
     text = "Checked:\n1. `bin/a.sh:1`: quoted.\n2. `bin/y.sh:3`: unquoted var\nSee `bin/z.sh:90`.\n"
     [found] = seats.parse_seat_output(f"{text}{META}\n", "A")

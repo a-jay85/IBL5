@@ -292,6 +292,10 @@
         color: var(--team-color-on-primary);
         background-color: var(--team-color-primary);
         border-color: color-mix(in srgb, var(--team-color-primary) 50%, black);
+        padding-inline-end: 2.5rem;
+        /* daisyUI draws the arrow as two 4px halves. Double them so it is easy to see. */
+        background-position: calc(100% - 22.9px) calc(1px + 50%), calc(100% - 15px) calc(1px + 50%);
+        background-size: 8px 8px;
     }
 
     .trade-roster-preview__view .d-select:focus-visible {

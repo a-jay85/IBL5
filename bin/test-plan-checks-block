@@ -618,6 +618,440 @@ chk "php -r URL after ; rewritten" eq "$(row_rewrite "php -r '\$u=1; echo file_g
 chk "expected URL after \$(php) unchanged" eq "$(row_rewrite 'test "$(php -v)" = "http://localhost/ok"')" 'test "$(php -v)" = "http://localhost/ok"'
 chk "php URL inside \$(php) still rewritten" eq "$(row_rewrite 'test "$(php -r "echo f(\"http://localhost/u\");")" = "http://localhost/ok"')" 'test "$(php -r "echo f(\"http://localhost:8080/u\");")" = "http://localhost/ok"'
 chk "grep before curl unchanged" eq "$(row_rewrite 'grep -q http://localhost/ f && curl -sf http://localhost/ibl5/')" 'grep -q http://localhost/ f && curl -sf http://localhost:8080/ibl5/'
+# A curl, php or bun word inside a grep pattern is text, so the row stays
+# byte-exact (backlog issue 1909).
+mapfile -t GP_SAME <<'EOF'
+grep -q "curl http://localhost/x" f.txt
+grep -q 'curl http://localhost/x' f.txt
+grep -qF "(curl http://localhost/x)" f.txt
+grep -q "a; curl http://localhost/x; curl http://localhost/y" f.txt
+grep -q "curl \"http://localhost/x\"" f
+grep -qF 'x "$(curl -s http://localhost/x)"' f
+grep -q "a; php http://localhost/x" f
+docker compose exec -T php grep -q "curl http://localhost/x" f
+git grep -q "curl http://localhost/x"
+! grep -q "curl http://localhost/x" f
+cd ibl5 && rg -q "curl http://localhost/x" f
+printf x | grep -q "curl http://localhost/x"
+test "$(grep -c "curl http://localhost/x" f)" = 1
+test "`grep -c "curl http://localhost/x" f`" = 1
+find . -exec grep -q "curl http://localhost/x" {} \;
+find . -name x -exec test -f {} \; -exec grep -q "curl http://localhost/x" {} \;
+grep -qE "bun|php artisan" f && grep -qF "curl http://localhost/z" f
+grep -qE "bun|php artisan" f && test "$(cat u)" = "http://localhost/ok"
+grep -qE 'bun|php artisan' f && test "$(cat u)" = 'http://localhost/ok'
+grep -q "x; php f() http://localhost/b" f
+grep -q "curl a < b > c & d http://localhost/b" f
+grep -q "curl \$(x) http://localhost/b" f
+grep -qF 'curl $(x) http://localhost/b' f
+grep -qF 'curl `x` http://localhost/b' f
+grep -q "curl \"a\" http://localhost/b" f
+bash -c "grep -q 'curl http://localhost/x' f"
+bash -c "grep -q \"curl http://localhost/x\" f"
+sh -ec 'cd x && grep -q "curl http://localhost/x" f'
+LC_ALL='C' grep -q "curl http://localhost/x" f
+LC_ALL="C" A=b grep -q "curl http://localhost/x" f
+/usr/bin/grep -q "curl http://localhost/x" f
+test "$(cat f)" = "curl http://localhost/x"
+! [ "$(cat f)" = 'curl http://localhost/x' ]
+[[ "$(cat f)" == "curl http://localhost/x" ]]
+sed -n 's|curl http://localhost/x||p' f
+jq -e '.a == "curl http://localhost/x"' f
+grep -q $'a\'; curl http://localhost/x' f
+bash -c "grep -q 'curl -H \"a\" http://localhost/x' f"
+bash -c "grep -q \"curl \\\"a\\\" http://localhost/x\" f"
+[ -f f ] && [[ -n x || "$(cat f)" == "curl http://localhost/x" ]]
+grep 2>&1 -q "curl http://localhost/x" f
+grep &>/dev/null -q "curl http://localhost/x" f
+grep >|out -q "curl http://localhost/x" f
+grep <&3 -q "curl http://localhost/x" f
+A="$(date "+%Y")" grep -q "curl http://localhost/x" f
+echo A="$(date "+%Y")" php y.php http://localhost/x
+! git -C "$PWD" grep -q "curl http://localhost/x" -- f
+git -C 'a b' grep -q 'curl http://localhost/x' f
+docker exec "a \" b" sed -n "/curl http:\/\/localhost\/x/p; /curl http://localhost/p" f
+env "A=b c" jq -e '.a == "curl http://localhost/x"' f
+env "A=b c" /usr/bin/grep -q "curl http://localhost/x" f
+grep -q x f && { ! [ "$(cat f)" = "curl http://localhost/x" ]; }
+if [ "$(cat f)" = "curl http://localhost/x" ]; then exit 1; fi
+if ! test "$(cat f)" = "curl http://localhost/x"; then exit 1; fi
+if x; then [ "$(cat f)" = "curl http://localhost/x" ]; else [[ "$(cat f)" = "curl http://localhost/y" ]]; fi
+while ! [ "$(cat f)" = "curl http://localhost/x" ]; do sleep 1; done
+{ [[ -n x || "$(cat f)" == "curl http://localhost/x" ]]; }
+test -f f;n=1;echo php "http://localhost/x" | diff - f
+n=1|echo php "http://localhost/x"
+n=1&echo php "http://localhost/x"
+n=$(echo php "http://localhost/x")
+n=`echo php "http://localhost/x"`
+test -f f && bash -c 'grep -q '\''curl http://localhost/x'\'' f'
+grep -q y g && bash -o pipefail -c "grep -q 'curl http://localhost/x' f"
+bash -eo pipefail -c "grep -q 'curl http://localhost/x' f"
+case x in x) [ "$(cat f)" = "curl http://localhost/x" ];; esac
+echo do php "http://localhost/x"
+case "$x" in a|b) true;; (c) test "$(cat f)" = "curl http://localhost/x";; esac
+docker compose exec -T php sh -c "A=\"x\" php y.php http://localhost/x"
+docker compose exec -T php sh -c "grep -q \"curl z\" f && curl -s http://localhost/y"
+docker compose exec -T php sh -c 'A='\''x'\'' php y.php http://localhost/x'
+docker compose exec -T php sh -c 'cd x && php y.php "$1"' _ http://localhost/a
+test "$(bash -c 'cd x && php y.php')" = "http://localhost/ok"
+test -f f && bash -ce "grep -q 'curl http://localhost/x' f"
+test -f f && bash -cx "grep -q 'curl http://localhost/x' f"
+test -f f && bash -c -- "grep -q 'curl http://localhost/x' f"
+test -f f && bash -c -e "grep -q 'curl http://localhost/x' f"
+test -f f && bash -co pipefail "grep -q 'curl http://localhost/x' f"
+test -f f && bash +x -c "grep -q 'curl http://localhost/x' f"
+test -f f && eval "grep -q 'curl http://localhost/x' f"
+test -f f && eval -- "grep -q 'curl http://localhost/x' f"
+test -f f && eval 'grep -q '\''curl http://localhost/x'\'' f'
+docker compose exec -T php sh -ec 'curl -s http://localhost/x'
+docker compose exec -T php bash -ce "curl -s http://localhost/x"
+docker compose exec -T php bash -o pipefail -c "curl -s http://localhost/x"
+EOF
+for r in "${GP_SAME[@]}"; do
+    chk "grep pattern unchanged: $r" eq "$(row_rewrite "$r")" "$r"
+done
+# Real calls near a grep pattern, and quotes that no grep owns, keep the
+# rewrite. Lines come in pairs: the input, then the expected output.
+mapfile -t GP_PAIR <<'EOF'
+grep -q $'\'' f && curl -s "http://localhost/y"
+grep -q $'\'' f && curl -s "http://localhost:8080/y"
+php -r $'echo \'; curl\';' http://localhost/y; curl http://localhost/z
+php -r $'echo \'; curl\';' http://localhost:8080/y; curl http://localhost:8080/z
+bash -c $'grep -q \'curl http://localhost/x\' f; curl http://localhost/y'
+bash -c $'grep -q \'curl http://localhost/x\' f; curl http://localhost:8080/y'
+test -f f && bash -c "grep -q \"a \\\" b\" f && curl -s http://localhost/y"
+test -f f && bash -c "grep -q \"a \\\" b\" f && curl -s http://localhost:8080/y"
+[[ -n x ]] && eval "curl http://localhost/x"
+[[ -n x ]] && eval "curl http://localhost:8080/x"
+curl -s http://localhost/x | jq -e '.a == "curl http://localhost/x"'
+curl -s http://localhost:8080/x | jq -e '.a == "curl http://localhost/x"'
+A="b c" php y.php http://localhost/x
+A="b c" php y.php http://localhost:8080/x
+A="$(curl -s http://localhost/x)" php y.php
+A="$(curl -s http://localhost:8080/x)" php y.php
+A="$(php x.php http://localhost/x)" php y.php http://localhost/y
+A="$(php x.php http://localhost:8080/x)" php y.php http://localhost:8080/y
+A="$(curl -s http://localhost/a) $(curl -s http://localhost/b)" B=1 php y.php http://localhost/y
+A="$(curl -s http://localhost:8080/a) $(curl -s http://localhost:8080/b)" B=1 php y.php http://localhost:8080/y
+A="`curl -s http://localhost/x`" php y.php http://localhost/y
+A="`curl -s http://localhost:8080/x`" php y.php http://localhost:8080/y
+A="$(date)" php y.php http://localhost/x
+A="$(date)" php y.php http://localhost:8080/x
+A="$(date "+%Y")" php y.php http://localhost/x
+A="$(date "+%Y")" php y.php http://localhost:8080/x
+A=$(date +%Y) B="x \" y" php y.php http://localhost/x
+A=$(date +%Y) B="x \" y" php y.php http://localhost:8080/x
+bash -c "A=\"\$(date +%Y)\" php y.php http://localhost/x"
+bash -c "A=\"\$(date +%Y)\" php y.php http://localhost:8080/x"
+grep -q x f && A="$(curl -s http://localhost/a; curl -s http://localhost/b)" php y.php http://localhost/c
+grep -q x f && A="$(curl -s http://localhost:8080/a; curl -s http://localhost:8080/b)" php y.php http://localhost:8080/c
+git -C "x grep y" foo "curl http://localhost/x"
+git -C "x grep y" foo "curl http://localhost:8080/x"
+if x; then eval "curl http://localhost/x"; fi
+if x; then eval "curl http://localhost:8080/x"; fi
+{ [[ -n x ]] && eval "curl http://localhost/x"; }
+{ [[ -n x ]] && eval "curl http://localhost:8080/x"; }
+n=1;A=b php y.php http://localhost/x
+n=1;A=b php y.php http://localhost:8080/x
+A=$(date) php y.php http://localhost/x
+A=$(date) php y.php http://localhost:8080/x
+A=b\;c php y.php http://localhost/x
+A=b\;c php y.php http://localhost:8080/x
+grep -q "curl http://localhost/x" f & curl -s http://localhost/y
+grep -q "curl http://localhost/x" f & curl -s http://localhost:8080/y
+echo \>& eval "curl http://localhost/x"
+echo \>& eval "curl http://localhost:8080/x"
+php -r $'$A=1; echo file_get_contents("http://localhost/x");'
+php -r $'$A=1; echo file_get_contents("http://localhost:8080/x");'
+grep -q "curl http://localhost/x" f && curl -sf http://localhost/y
+grep -q "curl http://localhost/x" f && curl -sf http://localhost:8080/y
+grep -q "a; php http://localhost/x" f && curl -s http://localhost/y
+grep -q "a; php http://localhost/x" f && curl -s http://localhost:8080/y
+curl -s "http://localhost/x" | grep -q "curl http://localhost/x"
+curl -s "http://localhost:8080/x" | grep -q "curl http://localhost/x"
+grep -q "curl http://localhost/a $(curl -s http://localhost/b)" f
+grep -q "curl http://localhost/a $(curl -s http://localhost:8080/b)" f
+grep -q "curl x" "$(curl -s http://localhost/y)"
+grep -q "curl x" "$(curl -s http://localhost:8080/y)"
+grep -q "$(curl -s http://localhost/x)" f
+grep -q "$(curl -s http://localhost:8080/x)" f
+grep -q "`curl -s http://localhost/x`" f
+grep -q "`curl -s http://localhost:8080/x`" f
+bash -c "curl -s http://localhost/x"
+bash -c "curl -s http://localhost:8080/x"
+sh -c 'curl http://localhost/x'
+sh -c 'curl http://localhost:8080/x'
+bash -c "grep -q x f; curl -s http://localhost/x"
+bash -c "grep -q x f; curl -s http://localhost:8080/x"
+bin/pgrep "curl http://localhost/x"
+bin/pgrep "curl http://localhost:8080/x"
+grep -q x f; eval "curl http://localhost/x"
+grep -q x f; eval "curl http://localhost:8080/x"
+grep -qE "bun|php artisan" f && curl -s http://localhost/y
+grep -qE "bun|php artisan" f && curl -s http://localhost:8080/y
+grep -qE "a|php $(php -r 'echo f("http://localhost/x");')" f
+grep -qE "a|php $(php -r 'echo f("http://localhost:8080/x");')" f
+bash -c "grep -q 'curl x' f && curl -s http://localhost/y"
+bash -c "grep -q 'curl x' f && curl -s http://localhost:8080/y"
+bash -c "grep -q \"\$(curl -s http://localhost/y)\" f"
+bash -c "grep -q \"\$(curl -s http://localhost:8080/y)\" f"
+bash -c "grep -q 'curl $(curl -s http://localhost/y)' f"
+bash -c "grep -q 'curl $(curl -s http://localhost:8080/y)' f"
+bash -c "grep -q '$(curl -s http://localhost/y)' f"
+bash -c "grep -q '$(curl -s http://localhost:8080/y)' f"
+LC_ALL='C' sh -c "curl http://localhost/x"
+LC_ALL='C' sh -c "curl http://localhost:8080/x"
+test "$(curl -s "http://localhost/x")" = "curl http://localhost/x"
+test "$(curl -s "http://localhost:8080/x")" = "curl http://localhost/x"
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost/y" \;
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost:8080/y" \;
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost/y" ';'
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost:8080/y" ';'
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost/y' \;
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost:8080/y' \;
+bash -c 'grep -q '\''curl x'\'' f && curl -s http://localhost/y'
+bash -c 'grep -q '\''curl x'\'' f && curl -s http://localhost:8080/y'
+bash -o pipefail -c "curl -s http://localhost/x"
+bash -o pipefail -c "curl -s http://localhost:8080/x"
+case x in x) curl -s http://localhost/y;; esac
+case x in x) curl -s http://localhost:8080/y;; esac
+test -f f && { LC_ALL=C php y.php http://localhost/x; }
+test -f f && { LC_ALL=C php y.php http://localhost:8080/x; }
+test -f f && { php y.php http://localhost/x; }
+test -f f && { php y.php http://localhost:8080/x; }
+case x in x) php y.php http://localhost/x;; esac
+case x in x) php y.php http://localhost:8080/x;; esac
+bash -c 'grep -q '\''curl http://localhost/x'\'' f; curl http://localhost/y'
+bash -c 'grep -q '\''curl http://localhost/x'\'' f; curl http://localhost:8080/y'
+bash -o pipefail -c "grep -q 'curl http://localhost/x' f && curl http://localhost/y"
+bash -o pipefail -c "grep -q 'curl http://localhost/x' f && curl http://localhost:8080/y"
+test -f f && bash -c "LC_ALL=C php y.php http://localhost/x" && test "$(cat u)" = "http://localhost/ok"
+test -f f && bash -c "LC_ALL=C php y.php http://localhost:8080/x" && test "$(cat u)" = "http://localhost/ok"
+test -f f && bash -c 'LC_ALL=C php y.php http://localhost/x' && test "$(cat u)" = 'http://localhost/ok'
+test -f f && bash -c 'LC_ALL=C php y.php http://localhost:8080/x' && test "$(cat u)" = 'http://localhost/ok'
+bash -c "cd x && php y.php http://localhost/x" && test "$(cat u)" = "http://localhost/ok"
+bash -c "cd x && php y.php http://localhost:8080/x" && test "$(cat u)" = "http://localhost/ok"
+bash -c 'A=1 php y.php '\''http://localhost/x'\''' && test "$(cat u)" = "http://localhost/ok"
+bash -c 'A=1 php y.php '\''http://localhost:8080/x'\''' && test "$(cat u)" = "http://localhost/ok"
+bash -c "A=1 php y.php $(echo "z") http://localhost/x" && test "$(cat u)" = "http://localhost/ok"
+bash -c "A=1 php y.php $(echo "z") http://localhost:8080/x" && test "$(cat u)" = "http://localhost/ok"
+bash -c "sh -c 'A=1 php y.php http://localhost/x' && test 'http://localhost/ok' = z"
+bash -c "sh -c 'A=1 php y.php http://localhost:8080/x' && test 'http://localhost/ok' = z"
+bash -c "A=1 php y.php \"http://localhost/x\" z" && test "$(cat u)" = "http://localhost/ok"
+bash -c "A=1 php y.php \"http://localhost:8080/x\" z" && test "$(cat u)" = "http://localhost/ok"
+docker compose exec -T php sh -c "A=\"x\" true" && A=1 php y.php http://localhost/x
+docker compose exec -T php sh -c "A=\"x\" true" && A=1 php y.php http://localhost:8080/x
+bash -c 'cd x && php y.php "$1"' _ http://localhost/a && test "$(cat u)" = "http://localhost/ok"
+bash -c 'cd x && php y.php "$1"' _ http://localhost:8080/a && test "$(cat u)" = "http://localhost/ok"
+test -f f && bash -c 'cd x && php y.php '"$X"' http://localhost/a'
+test -f f && bash -c 'cd x && php y.php '"$X"' http://localhost:8080/a'
+test -f f && eval "cd x && php y.php" http://localhost/a
+test -f f && eval "cd x && php y.php" http://localhost:8080/a
+php y.php $(( 1 & 3 )) http://localhost/x
+php y.php $(( 1 & 3 )) http://localhost:8080/x
+php y.php "$(curl -s "http://localhost/m.php?name=Team&op=team")" http://localhost/x
+php y.php "$(curl -s "http://localhost:8080/m.php?name=Team&op=team")" http://localhost:8080/x
+test -f f && bash -c "cd x && php y.php \"http://localhost/a&b\" http://localhost/x"
+test -f f && bash -c "cd x && php y.php \"http://localhost:8080/a&b\" http://localhost:8080/x"
+test -f f && bash -c 'cd x && php y.php $(( 1 & 3 )) http://localhost/x'
+test -f f && bash -c 'cd x && php y.php $(( 1 & 3 )) http://localhost:8080/x'
+test -f f && eval "cd x && php y.php \"http://localhost/a&b\" http://localhost/x"
+test -f f && eval "cd x && php y.php \"http://localhost:8080/a&b\" http://localhost:8080/x"
+php y.php `echo 1 & echo 2` http://localhost/x
+php y.php `echo 1 & echo 2` http://localhost:8080/x
+(cd x && php y.php http://localhost/a & test "$(cat u)" = "http://localhost/ok")
+(cd x && php y.php http://localhost:8080/a & test "$(cat u)" = "http://localhost/ok")
+EOF
+for ((i = 0; i < ${#GP_PAIR[@]}; i += 2)); do
+    chk "still rewritten: ${GP_PAIR[i]}" eq "$(row_rewrite "${GP_PAIR[i]}")" "${GP_PAIR[i + 1]}"
+done
+# The php arguments end with the bash -c string, so CI sees the bare host after it.
+chk 'production curl after a bash -c string runs local' routes_local \
+    'test -f f && bash -c "LC_ALL=C php y.php http://localhost/x" && curl -s iblhoops.net/y'
+# Words after the closing quote are still arguments of that php call.
+mapfile -t GP_ARGS << 'EOF'
+test -f f && bash -c 'cd x && php y.php "$1"' _ https://iblhoops.net/
+test -f f && bash -c 'cd x && php y.php '"$X"' https://iblhoops.net/'
+test -f f && eval "cd x && php y.php" https://iblhoops.net/
+test -f f && bash -c "sh -c 'A=1 php y.php \$1' _ https://iblhoops.net/"
+EOF
+for r in "${GP_ARGS[@]}"; do
+    chk "production URL after the closing quote runs local: $r" routes_local "$r"
+done
+# The guard reads to the end of the row, so an & nested in the php arguments
+# cannot hide the URL after it.
+mapfile -t GP_NEST << 'EOF'
+php y.php $(( 1 & 3 )) https://iblhoops.net/x
+php y.php "$(curl -s "http://localhost/m.php?name=Team&op=team")" https://iblhoops.net/
+test -f f && bash -c "cd x && php y.php \"http://localhost/a&b\" https://iblhoops.net/"
+php y.php `echo 1 & echo 2` https://iblhoops.net/
+php y.php "`echo "1 & 2"`" https://iblhoops.net/
+php y.php ${X:-a&b} https://iblhoops.net/
+bun y.ts $(( 1 & 3 )) https://iblhoops.net/x
+php y.php $(echo 1; echo 2) https://iblhoops.net/
+php y.php http://localhost/a "$(curl -s iblhoops.net/x)"
+EOF
+for r in "${GP_NEST[@]}"; do
+    chk "production URL after a nested operator runs local: $r" routes_local "$r"
+done
+# A single & ends the php call, so the curl after it is checked on its own.
+mapfile -t GP_AMP << 'EOF'
+LC_ALL=C php y.php http://localhost/a & curl -s iblhoops.net/x
+test -f f && { php y.php http://localhost/a & curl -s iblhoops.net/x; }
+test -f f && bash -c 'A=1 php y.php http://localhost/a & curl -s iblhoops.net/x'
+php y.php http://localhost/a 2>&1 & curl -s iblhoops.net/x
+EOF
+for r in "${GP_AMP[@]}"; do
+    chk "production curl after a single & runs local: $r" routes_local "$r"
+done
+chk 'an & in a redirection does not end the php call' routes_local \
+    'php y.php 2>&1 &>o <&3 https://iblhoops.net/x'
+chk "localhost curl grep pattern keeps its route" eq "$(route 'grep -q "curl http://localhost/x" f.txt')" 'CI db web'
+chk "remote curl grep pattern stays LOCAL" routes_local 'grep -q "curl https://iblhoops.net/x" f.txt'
+chk "remote php grep pattern stays LOCAL" routes_local 'grep -qE "a|php https://iblhoops.net/x" f.txt'
+chk "localhost curl text in a nested sh -c keeps its route" eq "$(route 'test -f f && bash -c "grep -q '"'"'curl -H \"a\" http://localhost/x'"'"' f"')" 'CI db web'
+chk "remote curl text in a nested sh -c stays LOCAL" routes_local 'test -f f && bash -c "grep -q '"'"'curl -H \"a\" https://iblhoops.net/x'"'"' f"'
+chk "remote php after an escaped quote in \$'...' stays LOCAL" routes_local "grep -q \$'a\\'b' f; php -r 'echo f(\"https://iblhoops.net/\");'"
+chk "remote php after an assignment stays LOCAL" routes_local 'LC_ALL=C php y.php https://iblhoops.net/'
+for lead in '{ LC_ALL=C' '{' '{ time' '{ ! LC_ALL=C'; do
+    chk "remote php after '$lead' stays LOCAL" routes_local "test -f f && $lead php y.php https://iblhoops.net/; }"
+done
+for lead in '{' 'if' 'then' 'do' 'time' '! {'; do
+    for asg in '' 'LC_ALL=C '; do
+        chk "remote php after '$lead $asg' in a list stays LOCAL" routes_local "test -f f && $lead ${asg}php y.php https://iblhoops.net/"
+        chk "localhost php after '$lead $asg' rewritten" eq "$(row_rewrite "test -f f && $lead ${asg}php y.php http://localhost/a")" "test -f f && $lead ${asg}php y.php http://localhost:8080/a"
+    done
+done
+chk "remote php in a loop body stays LOCAL" routes_local 'test -f f && for i in a; do A=b php y.php https://iblhoops.net/; done'
+chk "remote curl inside a quoted assignment stays LOCAL" routes_local 'grep -q x f && A="$(curl -s https://iblhoops.net/x)" php y.php'
+chk "remote backtick curl inside a quoted assignment stays LOCAL" routes_local 'grep -q x f && A="`curl -s https://iblhoops.net/x`" php y.php'
+chk "remote php inside a quoted assignment stays LOCAL" routes_local 'grep -q x f && A="$(php x.php https://iblhoops.net/x)" php y.php'
+chk "second remote curl inside a quoted assignment stays LOCAL" routes_local 'grep -q x f && A="$(curl -s http://localhost/a) $(curl -s https://iblhoops.net/b)" php y.php'
+chk "remote php after a curl in its assignment stays LOCAL" routes_local 'grep -q x f && A="$(curl -s http://localhost/a)" php y.php https://iblhoops.net/'
+chk "remote php after a substitution in its assignment stays LOCAL" routes_local 'grep -q x f && A="$(date)" php y.php https://iblhoops.net/'
+chk "remote php after nested quotes in its assignment stays LOCAL" routes_local 'grep -q x f && A="$(curl -s "http://localhost/x")" php y.php https://iblhoops.net/'
+chk "remote bun after a quoted date format stays LOCAL" routes_local 'grep -q x f && A="$(date "+%Y")" bun y.ts https://iblhoops.net/'
+for sep in ';' '&&' '|'; do
+    chk "remote curl after $sep in a quoted assignment stays LOCAL" routes_local 'grep -q x f && A="$(curl -s http://localhost/a '"$sep"' curl -s https://iblhoops.net/b)" php y.php'
+done
+chk "remote php after a capital A in \$'...' stays LOCAL" routes_local "php -r \$'\$A=1; echo file_get_contents(\"https://iblhoops.net/\");'"
+chk "remote php after a grep and an assignment stays LOCAL" routes_local 'grep -q "a|php x" f && X=1 php y.php https://iblhoops.net/'
+chk "remote curl after an assignment in a grep pattern stays LOCAL" routes_local 'grep -qE "a|x=" f && curl -s https://iblhoops.net/y && grep -q " php " g'
+chk "remote curl text in a single-quoted assignment stays LOCAL" routes_local "test -f f; CMD='curl iblhoops.net/x' php y.php"
+# The parser does not know env, timeout or a sh -c string as the start of a
+# command, but the guard reads every row that names a fetching word.
+while IFS= read -r row; do
+    chk "stays LOCAL: $row" routes_local "$row"
+done << 'EOF'
+test -f f && env php y.php https://iblhoops.net/
+test -f f && timeout 30 php y.php https://iblhoops.net/
+test -f f && bash -c "php y.php https://iblhoops.net/"
+test -f f && U=https://iblhoops.net php y.php
+test -f f && /usr/bin/curl https://iblhoops.net/
+test -f f && $(which php) y.php https://iblhoops.net/
+EOF
+# A row that ends by only naming curl keeps its CI route.
+while IFS= read -r row; do
+    chk "a named curl keeps the CI route: $row" routes_ci "$row"
+done << 'EOF'
+curl -sf http://localhost/x | grep -c curl
+curl -sf "http://x.localhost/x?a=1&b=2" | grep -qi curl
+curl -s 'http://127.0.0.1:8080/x' | grep curl
+php -l x.php && which curl
+php -l x.php; which curl
+php -l x.php | grep -c curl
+curl -s http://localhost/x -A "curl 8"
+curl -s http://localhost/x --user-agent 'curl 8.4.0'
+EOF
+# Every spelling that runs curl still needs its own URL. Each one is also tried
+# with a named curl at the end, which must not excuse the call before it.
+while IFS= read -r call; do
+    for row in "php -l x.php && $call" "php -l x.php && $call | grep -c curl" \
+        "php -l x.php && $call && which curl" "$call -A \"curl 8\"" \
+        "curl -s http://localhost/x && $call | grep -c curl"; do
+        chk "a curl call with no scheme stays LOCAL: $row" routes_local "$row"
+    done
+done << 'EOF'
+curl iblhoops.net/y
+echo iblhoops.net/y | xargs curl
+env curl iblhoops.net/y
+env A=b curl iblhoops.net/y
+command curl iblhoops.net/y
+time curl iblhoops.net/y
+sudo curl iblhoops.net/y
+"curl" iblhoops.net/y
+'curl' iblhoops.net/y
+env "curl" iblhoops.net/y
+\curl iblhoops.net/y
+/usr/bin/curl iblhoops.net/y
+"/usr/bin/curl" iblhoops.net/y
+echo $(curl iblhoops.net/y)
+echo $("curl" iblhoops.net/y)
+echo `curl iblhoops.net/y`
+sh -c "curl iblhoops.net/y"
+sh -c "'curl' iblhoops.net/y"
+EOF
+# These only look like the named shapes. In each one curl can still run, or the
+# call before it can reach a second host.
+while IFS= read -r row; do
+    chk "a near miss of a named curl stays LOCAL: $row" routes_local "$row"
+done << 'EOF'
+curl http://localhost/x iblhoops.net/y | grep -c curl
+curl http://localhost/x iblhoops.net/y -A "curl 8"
+curl -s http://localhost/x -A "curl 8" iblhoops.net/y
+curl -sf iblhoops.net/x | grep -c curl
+curl -s iblhoops.net/x -A "curl 8"
+curl -sf https://iblhoops.net/x | grep -c curl
+curl -s http://localhost.iblhoops.net/x -A "curl 8"
+curl -s http://localhost@iblhoops.net/x -A "curl 8"
+php -l x.php && sh -c "curl 8"
+php -l x.php && which curl && curl iblhoops.net/y
+C=curl; php -l x.php; $C iblhoops.net/y; which curl
+EOF
+# A quoted curl that is only an argument is not a call.
+chk "a quoted curl pattern keeps the CI route" routes_ci 'php -l x.php && grep -c "curl" f'
+# ci_row_rewrite does not see these spellings, so CI would call the wrong port.
+for c in 'php -l x.php && "curl" http://localhost/x' \
+    'php -l x.php && \curl http://localhost/x' \
+    'php -l x.php && /usr/bin/curl http://localhost/x' \
+    'test -f f && \curl http://localhost/y' \
+    'test -f f && timeout 30 /usr/bin/curl http://localhost/y'; do
+    chk "a curl spelling the rewrite misses stays LOCAL with a localhost URL: $c" routes_local "$c"
+done
+# A long sh -c row with many quotes is read once, not once per quote.
+long="bash -c 'cd x && php y.php"
+for ((i = 0; i < 200; i++)); do long+=' <"a$(echo b)c"'; done
+t0=$SECONDS
+out="$(row_rewrite "$long' http://localhost/a")"
+chk "a sh -c row with many quotes is rewritten" eq "$out" "$long' http://localhost:8080/a"
+chk "a sh -c row with many quotes is rewritten within 5 s" test "$((SECONDS - t0))" -le 5
+# An assignment value is read once, not once per space.
+long='A="'
+for ((i = 0; i < 900; i++)); do long+='a '; done
+t0=$SECONDS
+out="$(row_rewrite "$long\" php y.php http://localhost/x")"
+chk "a long quoted assignment is rewritten" eq "$out" "$long\" php y.php http://localhost:8080/x"
+chk "a long quoted assignment is rewritten within 5 s" test "$((SECONDS - t0))" -le 5
+chk "an escaped space does not end an assignment" \
+    eq "$(row_rewrite 'A=b\ c php y.php http://localhost/x')" 'A=b\ c php y.php http://localhost:8080/x'
+# A wrapper option may take the next word, so curl is not the word after it.
+for c in 'sudo -u www-data /usr/bin/curl' 'sudo -n --user www-data "curl"' 'env -u FOO \curl' \
+    'eval \curl' 'xargs -n 1 \curl' 'timeout --signal KILL 5 \curl' 'nice -n 5 \curl' \
+    'stdbuf -o L \curl'; do
+    chk "a wrapped curl to a remote host stays LOCAL: $c" routes_local "test -f f && $c iblhoops.net/y"
+done
+chk "a wrapped grep for curl keeps the CI route" routes_ci 'test -f f && sudo -n grep "curl" f'
+chk "a remote URL in a row with no fetching word still routes to CI" eq "$(route 'grep -q "https://iblhoops.net/" ibl5/index.php')" 'CI '
+# These spellings hold no word _fetch_split finds, so the row has no segment.
+for c in 'test -f f && \curl iblhoops.net/y' \
+    'test -f f && timeout 30 /usr/bin/curl iblhoops.net/y' \
+    'test -f f && timeout -k 5 -s KILL 30s \curl iblhoops.net/y' \
+    'test -f f && env LC_ALL=C nice -n 5 /usr/bin/curl iblhoops.net/y' \
+    'LC_ALL=C \curl iblhoops.net/y'; do
+    chk "escaped or wrapped curl with no scheme stays LOCAL: $c" routes_local "$c"
+done
+chk "a timed command that is not curl keeps the CI route" routes_ci 'test -f f && timeout 30 bin/curl-report x'
+chk "remote curl after a php grep pattern stays LOCAL" routes_local 'grep -qE "a|php x" f && curl https://iblhoops.net/x'
 end_case
 
 # A leading ! does not hide php, bun or bunx from the remote-URL guard, the
@@ -627,6 +1061,11 @@ chk "! php with a remote URL stays LOCAL" routes_local "! php -r 'echo file_get_
 chk "cd && ! php with a remote URL stays LOCAL" routes_local 'cd ibl5 && ! php x.php https://iblhoops.net/ibl5/'
 chk "! bun with a remote URL stays LOCAL" routes_local '! bun run x.ts https://iblhoops.net/ibl5/'
 chk "test && ! bunx needs bun" eq "$(route 'test -f x && ! bunx tsx x.ts')" 'CI bun'
+chk "phpunit is not taken for a php at the end of the row" eq "$(row_rewrite 'test -f f && phpunit http://localhost/a && which php')" 'test -f f && phpunit http://localhost/a && which php'
+chk "phpunit is not taken for a php command at the end of the row" eq "$(row_rewrite 'test -f f && phpunit http://localhost/a && php')" 'test -f f && phpunit http://localhost/a && php'
+chk "an & inside \${ } does not end php arguments" eq "$(row_rewrite 'php y.php ${X:-a&b} http://localhost/x')" 'php y.php ${X:-a&b} http://localhost:8080/x'
+chk "a ; or ) inside \${ } does not end php arguments" eq "$(row_rewrite 'php y.php ${X:-a;b)} http://localhost/x')" 'php y.php ${X:-a;b)} http://localhost:8080/x'
+chk "an & after \${ } ends php arguments" eq "$(row_rewrite 'php y.php ${X:-a} & echo http://localhost/x')" 'php y.php ${X:-a} & echo http://localhost/x'
 chk "! php localhost URL rewritten" eq "$(row_rewrite '! php x.php http://localhost/api')" '! php x.php http://localhost:8080/api'
 chk "cd && ! php localhost URL rewritten" eq "$(row_rewrite 'cd ibl5 && ! php x.php http://localhost/api')" 'cd ibl5 && ! php x.php http://localhost:8080/api'
 end_case
@@ -843,6 +1282,10 @@ OUT=$(cd "$R" && "$LIB" local "$NMX_PLAN" 2>"$TMP/nmx.err"); RC=$?
 chk "exits 3 (got $RC)" eq "$RC" 3
 chk "stderr names the missing matrix" has "$(cat "$TMP/nmx.err")" "FAIL plan has no Verification Matrix"
 chk "stdout is empty" eq "$OUT" ""
+cp "$REPO_ROOT/bin/fixtures/fence-aware-matrix/rows-unclosed.plan.txt" "$NMX_PLAN"
+OUT=$(cd "$R" && "$LIB" local "$NMX_PLAN" 2>"$TMP/nmx.err"); RC=$?
+chk "a plan with fenced rows exits 3 (got $RC)" eq "$RC" 3
+chk "stderr says a fence hides the rows" has "$(cat "$TMP/nmx.err")" "or a code fence hides its rows"
 end_case
 
 # A stub curl on PATH logs the arguments it got and exits 0, so ci can run

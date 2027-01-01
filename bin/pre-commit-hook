@@ -116,14 +116,46 @@ if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/
     if ! budget_out=$("$REPO_ROOT/bin/check-rules-byte-budget" 2>&1); then
         printf '%s\n' "$budget_out"
         echo ""
-        # Name the kind of file that failed: trimming a rule cannot clear a skill that
-        # is over its cap. gitad.py matches the start of both lines. The rule line is
-        # also the default when the gate printed no FAIL line.
+        # Match the advice to the kind of FAIL line: each kind needs its own action, and
+        # trimming a rule clears only an over-cap rule. gitad.py matches the start of each
+        # advice line. The rule line is also the default when the gate printed no
+        # recognisable FAIL line.
         budget_fails=$(grep '^FAIL  ' <<< "$budget_out")
+        advised=0
         if grep -q '  capped file  ' <<< "$budget_fails"; then
             echo "Trim the skill file(s) above (cut old or duplicated wording) before committing."
+            advised=1
         fi
-        if grep -qv '  capped file  ' <<< "$budget_fails"; then
+        if grep -q '  paths: glob matches no tracked file: ' <<< "$budget_fails"; then
+            echo "Fix or remove the dead paths: glob(s) above so each glob matches a tracked"
+            echo "file, before committing."
+            advised=1
+        fi
+        if grep -q ' now names .*, which this change also edits, but no paths: glob matches it' <<< "$budget_fails"; then
+            echo "Add each changed file named above (or its directory) to that rule's paths:, or"
+            echo "end the line with <!-- paths-ok: <reason, 15+ characters> -->, before committing."
+            advised=1
+        fi
+        if grep -q ' is path-scoped but .* no longer names it' <<< "$budget_fails"; then
+            echo "Restore the stub pointer(s) above: name each path-scoped file in the body of"
+            echo "the always-on file listed with it, before committing. If you removed that"
+            echo "always-on file, name its path-scoped files in another one and update their"
+            echo "STUB_REFS rows in bin/check-rules-byte-budget."
+            advised=1
+        fi
+        if grep -q '^FAIL  always-loaded rule NOT in allowlist' <<< "$budget_fails"; then
+            echo "Scope the unlisted rule(s) above with a paths: key, or add each one to ALLOWLIST"
+            echo "in bin/check-rules-byte-budget with a reason, before committing."
+            advised=1
+        fi
+        if grep -q '^FAIL  allowlisted always-loaded rule missing' <<< "$budget_fails"; then
+            echo "Restore the allowlisted rule(s) above as files with no paths: key, or remove each"
+            echo "one from ALLOWLIST in bin/check-rules-byte-budget with a reason, before committing."
+            echo "A removed rule's STUB_REFS rows there must name another always-on file."
+            advised=1
+        fi
+        if [ "$advised" -eq 0 ] \
+            || grep -qE '\(path-(un)?scoped\) tier  |^FAIL  aggregate path-unscoped rules: ' <<< "$budget_fails"; then
             echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
             echo "companion) before committing."
         fi

@@ -22,8 +22,10 @@
 #   git and diff), no merge-base outside a trailing comment, and at least one
 #   origin/<ref> operand that is not followed by `...` and is not the right
 #   side of an `origin/<ref>...` pair. So `HEAD...origin/<ref>` is still a hit.
-#   One closing quote may sit between the ref and the dots, one opening quote
-#   may sit after them, and either quote may be backslash-escaped. The right
+#   One closing quote may sit between the ref and the dots, opening quotes may
+#   sit after them, and any quote may be backslash-escaped. The ref may start
+#   with quotes or a backslash, as in origin/"$B", "origin/"$B or origin/\$B,
+#   and a ref that does may hold more quotes and escaped substitutions. The right
 #   side may also be spelled remotes/origin/<ref> or refs/remotes/origin/<ref>.
 #   The ref may hold dots, ${VAR:-default}, $(cmd) or $((n)) with one level of
 #   nested parentheses, and @{...}. A backtick substitution is read when it
@@ -41,14 +43,20 @@
 # merge commit at the workspace root; a job that checks out the PR head branch
 # takes the marker. The bin rule does not see a -C argument holding a space, a
 # ref held in a variable, a command split over two lines, or a Python
-# argument list. It also does not see a ref that starts with a quote or a
-# backslash right after origin/, as in origin/"$B" or origin/\$B, so a two-dot
-# diff written that way passes.
+# argument list. After a quote or a backslash that follows origin/, it reads a
+# ref only when a letter, a digit, an underscore or a $ substitution comes next.
+# So a two-dot diff passes when a backtick substitution follows the quote or the
+# backslash, when two or more backslashes come first, or when Python joins the
+# ref with +, as in "origin/"+base. It also passes when a $(...) after the quote
+# or the backslash holds parentheses nested two or more levels deep or a quoted
+# parenthesis, when $@ or $* follows the quote, or when the backslash
+# is followed by a plain letter, as in origin/\main.
 # ---
 # The bin rule wrongly flags a correct three-dot diff, which takes the marker,
 # when the ref holds: parentheses nested two or more levels deep; a parenthesis
 # quoted inside a substitution; a space after an inner closing brace, as in
-# ${A:-${B} y}; a quote or a backtick substitution in the middle of the name;
+# ${A:-${B} y}; a backtick substitution in the middle of the name; a quote or a
+# backslash in the middle of a name that does not start with one;
 # or one of the characters # % = , ! & ( ) outside a substitution. It also flags
 # an origin/<ref> inside a substitution that is not itself part of an origin/
 # ref, as in "$(f origin/x)"...HEAD.
@@ -68,7 +76,7 @@ ROOT=""
 for arg in "$@"; do
     case "$arg" in
         -h|--help)
-            sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'
+            awk '/^# Usage:/ { p = 1 } p && !/^#/ { exit } p { sub(/^# ?/, ""); print }' "$0"
             exit 0 ;;
         --root=*)
             ROOT="${arg#--root=}"
@@ -100,7 +108,15 @@ BEGIN {
   sub_re = "[$][(]([^()]|[(][^()]*[)])*[)]|[$][{][^}]*[}]|@[{][^}]*[}]"
   bt_re = "`[^`]*`"
   part = "([A-Za-z0-9_${}.@+~^/-]|" sub_re ")"
-  ref_re = "origin/(" bt_re part "*|" part "+)"
+  # A ref may open with quotes or a backslash. A letter, digit, underscore or
+  # substitution must follow, so a quote that ends a message string at origin/
+  # is not a ref. Only such a ref may hold more quotes or escaped substitutions.
+  qt = "[\\\\]?[\"\047]"
+  var = "([$][A-Za-z0-9_]|" sub_re ")"
+  esc = "[\\\\]" var
+  open_re = "((" qt ")+([A-Za-z0-9_]|" var "|" esc ")|" esc ")"
+  tail_re = "(" part "|" qt "|" esc ")*"
+  ref_re = "origin/(" bt_re part "*|" part "+|" open_re tail_re ")"
 }
 function marked(s,   i, r) {
   i = index(s, "two-dot-ok:")
@@ -147,7 +163,7 @@ function hit(rule, s,   t) {
       if (substr(after, 1, 3) != "...") bad = 1
       else {
         # Drop the whole right operand, so an origin/ inside it is not re-read.
-        sub(/^\.\.\.(\\?["\047])?((refs\/)?remotes\/)?/, "", after)
+        sub(/^\.\.\.(\\?["\047])*((refs\/)?remotes\/)?/, "", after)
         if (match(after, ref_re) && RSTART == 1) after = substr(after, RLENGTH + 1)
       }
       rest = after

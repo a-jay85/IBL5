@@ -112,7 +112,26 @@ cat > "$STUBBIN/docker" << 'DOCKERSTUB'
 [ -n "${DOCKER_ARGV_LOG:-}" ] && printf '%s\n' "$*" >> "$DOCKER_ARGV_LOG"
 [ -z "$DOCKER_FIXTURE" ] && exit 0
 args="$*"
-if [[ "$args" == *'com.docker.compose.project.working_dir'* ]]; then
+# A fixture with a "live" row forgets what a removal names; the others are static.
+if grep -q '^live' "$DOCKER_FIXTURE"; then
+    case "$args" in
+        "rm "*|"rmi "*|"volume rm "*)
+            for _gone in "$@"; do
+                awk -F'\t' -v g="$_gone" '$2!=g' "$DOCKER_FIXTURE" > "$DOCKER_FIXTURE.new"
+                mv "$DOCKER_FIXTURE.new" "$DOCKER_FIXTURE"
+            done
+            exit 0 ;;
+        *'label=com.docker.compose.project='*working_dir*) ;;
+        *'label=com.docker.compose.project='*)
+            _p=$(printf '%s' "$args" | grep -oE 'project=[^"[:space:]]+' | cut -d= -f2)
+            if [ "$1" = ps ]; then _k=project; else _k=vol; fi
+            awk -F'\t' -v k="$_k" -v p="$_p" '$1==k && ($2==p || index($2, p "_")==1) {print $2}' "$DOCKER_FIXTURE"
+            exit 0 ;;
+    esac
+fi
+if [ "$1" = inspect ] && [[ "$args" == *'.Config.Labels'* ]]; then
+    exit 1   # no php container: wt_project_name falls back to ibl5-<slug>
+elif [[ "$args" == *'com.docker.compose.project.working_dir'* ]]; then
     project=$(printf '%s' "$args" | grep -oE 'project=[^"[:space:]]+' | tail -1 | cut -d= -f2)
     if awk -F'\t' -v p="$project" '$1=="workdirfail" && $2==p {f=1} END{exit !f}' "$DOCKER_FIXTURE"; then
         exit 1
@@ -907,6 +926,28 @@ assert_match "stack-real-run-control-removed" '^rmi ibl5-ctl-php' "$(cat "$DOCKE
 assert_has "stack-real-run-record-names-owner" "$(phys "$a")" \
     "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-far" 2>/dev/null)"
 
+# A record goes with the last of its stack, whichever pass removes that.
+forgets() {   # <case> <project> <fixture row>...
+    local name="$1" project="$2" env fx
+    shift 2
+    env="$(new_env)"
+    own_record "$env" "$project"
+    fx="$(stack_fx 'live\t-' "$@")"
+    own_workdir "$env" "$fx" "$project"
+    run_cleanup_docker_real "$env" "$fx" >/dev/null
+    if [ -e "$IBL5_STACK_RECORD_DIR/$project" ]; then failcase "$name"; else pass "$name"; fi
+}
+forgets "stack-record-goes-with-its-containers" ibl5-gone1 \
+    'project\tibl5-gone1' 'image\tibl5-gone1-php' 'vol\tibl5-gone1_db-data'
+forgets "stack-record-goes-with-its-last-image" ibl5-gone2 'image\tibl5-gone2-php'
+forgets "stack-record-goes-with-its-last-volume" ibl5-gone3 'vol\tibl5-gone3_db-data'
+
+e="$(new_env)"
+own_record "$e" ibl5-stuck
+run_cleanup_docker_real "$e" "$(stack_fx 'image\tibl5-stuck-php')" >/dev/null
+assert_has "stack-record-stays-with-an-image-that-would-not-go" "$(phys "$e")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-stuck" 2>/dev/null)"
+
 e="$(new_env)"
 fx="$(stack_fx 'project\tibl5-dry')"
 own_workdir "$e" "$fx" ibl5-dry
@@ -1067,6 +1108,115 @@ if has_untracked_files "$hu"; then
     pass "helper-untracked-nonignored-detected"
 else
     failcase "helper-untracked-nonignored-detected"
+fi
+
+# ----------------------------------------------------------------------------
+# Named cleanup and another clone's stack (backlog#2718)
+# ----------------------------------------------------------------------------
+# Two clones share the IBL5-worktrees parent and one docker daemon. Cleanup run
+# from the first clone must leave the second clone's stack and worktree alone.
+nso="$TMP/nso"; mkdir -p "$nso/IBL5-worktrees" "$nso/seed/bin"
+cp "$SCRIPT_DIR/wt-remove" "$SCRIPT_DIR/wt-down" "$SCRIPT_DIR/wt-status" "$nso/seed/bin/"
+cp -R "$SCRIPT_DIR/lib" "$nso/seed/bin/lib"
+printf '.wt-slug\n' > "$nso/seed/.gitignore"
+git -C "$nso/seed" init -q -b master
+git -C "$nso/seed" add -A
+git -C "$nso/seed" -c user.name=t -c user.email=t@example.com commit -q -m seed
+git clone -q --bare "$nso/seed" "$nso/origin.git"
+git clone -q "$nso/origin.git" "$nso/IBL5"
+git clone -q "$nso/origin.git" "$nso/IBL5-b"
+nso_main="$(phys "$nso/IBL5")"; nso_other="$(phys "$nso/IBL5-b")"
+nso_wts="$(phys "$nso/IBL5-worktrees")"
+nso_tip="$(git -C "$nso_main" rev-parse HEAD)"
+git -C "$nso_other" worktree add -q -b theirs "$nso_wts/theirs"
+for b in ours taken broke raced; do git -C "$nso_main" worktree add -q -b "$b" "$nso_wts/$b"; done
+for b in theirs ours taken broke raced; do printf '%s\n' "$b" > "$nso_wts/$b/.wt-slug"; done
+{ printf 'list\t%s\t%s\tMERGED\t1\n' "$nso_tip" "$nso_tip"
+  for b in theirs ours taken broke raced; do printf 'view\t%s\tMERGED\t%s\t2\n' "$b" "$nso_tip"; done
+} > "$nso/gh.tsv"
+nso_fx="$(stack_fx "workdir\tibl5-theirs\t$nso_other/docker" \
+    "workdir\tibl5-taken\t$nso_other/docker" "workdirfail\tibl5-broke")"
+# nso_run <args...>: cleanup from the main clone; sets NSO_OUT, NSO_RC and $DOCKER_LOG.
+nso_run() {
+    : > "$DOCKER_LOG"; NSO_RC=0
+    NSO_OUT="$( cd "$nso_main" && DOCKER_HOST="unix://$TMP/no-docker.sock" \
+        DOCKER_FIXTURE="$nso_fx" DOCKER_ARGV_LOG="$DOCKER_LOG" GH_FIXTURE="$nso/gh.tsv" \
+        PATH="$STUBBIN:$PATH" "$CLEANUP" "$@" 2>&1 )" || NSO_RC=$?
+}
+# nso_rc <name> <want>
+nso_rc() {
+    if [ "$NSO_RC" -eq "$2" ]; then
+        pass "$1"
+    else
+        failcase "$1 — rc $NSO_RC, want $2"
+        sed 's/^/    out: /' <<< "$NSO_OUT"
+    fi
+}
+# nso_no_teardown <name>: the run sent docker no stop or removal verb.
+nso_no_teardown() {
+    local hits
+    hits="$(grep -E ' down -v| stop|rm |volume rm|rmi' "$DOCKER_LOG" || true)"
+    if [ -z "$hits" ]; then
+        pass "$1"
+    else
+        failcase "$1 — docker teardown ran: $hits"
+    fi
+}
+# nso_exists <name> <path>
+nso_exists() {
+    if [ -e "$2" ]; then pass "$1"; else failcase "$1 — missing: $2"; fi
+}
+# nso_branch <name> <branch>
+nso_branch() {
+    if git -C "$nso_main" rev-parse --verify -q "refs/heads/$2" >/dev/null; then
+        pass "$1"
+    else
+        failcase "$1 — branch '$2' is gone"
+    fi
+}
+
+nso_run --dry-run theirs
+nso_rc "named-foreign-dry-run-rc" 3
+assert_has "named-foreign-dry-run-skips" "SKIP theirs:" "$NSO_OUT"
+assert_lacks "named-foreign-dry-run-no-would" "WOULD clean" "$NSO_OUT"
+
+nso_run theirs
+nso_rc "named-foreign-refused-rc" 3
+nso_no_teardown "named-foreign-refused-no-teardown"
+nso_exists "named-foreign-refused-keeps-slug" "$nso_wts/theirs/.wt-slug"
+assert_has "named-foreign-refused-says-why" "another checkout" "$NSO_OUT"
+
+nso_run taken
+nso_rc "named-taken-name-refused-rc" 3
+nso_no_teardown "named-taken-name-refused-no-teardown"
+nso_exists "named-taken-name-refused-keeps-dir" "$nso_wts/taken"
+nso_branch "named-taken-name-refused-keeps-branch" taken
+assert_has "named-taken-name-refused-names-owner" "started from $nso_other" "$NSO_OUT"
+
+nso_run broke
+nso_rc "named-docker-error-refused-rc" 3
+nso_no_teardown "named-docker-error-refused-no-teardown"
+nso_branch "named-docker-error-refused-keeps-branch" broke
+
+# wt-down refuses after cleanup has passed the check (the owner changed between
+# the two). Cleanup must report a skip and keep the worktree and branch.
+printf '#!/usr/bin/env bash\nexit 3\n' > "$nso_main/bin/wt-down"
+nso_run raced
+cp "$SCRIPT_DIR/wt-down" "$nso_main/bin/wt-down"
+nso_rc "named-wt-down-refusal-skips-rc" 3
+nso_exists "named-wt-down-refusal-skips-keeps-dir" "$nso_wts/raced"
+nso_branch "named-wt-down-refusal-skips-keeps-branch" raced
+assert_lacks "named-wt-down-refusal-skips-not-counted" "1 cleaned" "$NSO_OUT"
+
+# Characterization: a worktree of ours whose stack never started is cleaned.
+nso_run ours
+nso_rc "named-never-started-cleaned-rc" 0
+assert_has "named-never-started-cleaned-count" "1 cleaned" "$NSO_OUT"
+assert_has "named-never-started-cleaned-down" "-p ibl5-ours down -v --rmi local" "$(cat "$DOCKER_LOG")"
+if git -C "$nso_main" rev-parse --verify -q refs/heads/ours >/dev/null; then
+    failcase "named-never-started-cleaned-branch-gone — branch 'ours' still present"
+else
+    pass "named-never-started-cleaned-branch-gone"
 fi
 
 # ----------------------------------------------------------------------------
@@ -1762,6 +1912,30 @@ if [ -f "$ppw/.bs-sync.pid" ]; then
     failcase "kill-infra-resumes-without-label"
 else
     pass "kill-infra-resumes-without-label"
+fi
+unset LAUNCHCTL_CMD
+
+# A `post-plan-now --foreground` run has no label: only <git dir>/post-plan-now.lock marks it.
+# The launchctl list is empty here, so the label check alone would say "not live".
+git init -q "$TMP/ppl/pp-lock"
+ppl_wt="$(cd "$TMP/ppl/pp-lock" && pwd -P)"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUBBIN/launchctl-empty"
+chmod +x "$STUBBIN/launchctl-empty"
+export LAUNCHCTL_CMD="$STUBBIN/launchctl-empty"
+mkdir -p "$ppl_wt/.git/post-plan-now.lock"
+printf '%s\n' "$$" > "$ppl_wt/.git/post-plan-now.lock/pid"
+if has_live_postplan_run "$ppl_wt" && is_worktree_in_use "$ppl_wt"; then
+    pass "postplan-lock-marks-worktree-in-use"
+else
+    failcase "postplan-lock-marks-worktree-in-use"
+fi
+sleep 0 & ppl_dead=$!
+wait "$ppl_dead"
+printf '%s\n' "$ppl_dead" > "$ppl_wt/.git/post-plan-now.lock/pid"
+if has_live_postplan_run "$ppl_wt"; then
+    failcase "postplan-stale-lock-is-not-live"
+else
+    pass "postplan-stale-lock-is-not-live"
 fi
 unset LAUNCHCTL_CMD
 

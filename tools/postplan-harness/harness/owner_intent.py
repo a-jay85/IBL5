@@ -154,6 +154,8 @@ def _changes_sentences(turns) -> list[str]:
 
 def pr_section(branch: str) -> str:
     """The marked `## Owner request` section for the PR body; "" when there is no valid file."""
+    from .plain_brackets import plain_brackets  # local: bin/capture-intent loads this file alone
+
     data = load(branch)
     if data is None:
         return ""
@@ -168,18 +170,23 @@ def pr_section(branch: str) -> str:
         provenance = (f"The harness copied these messages from session `{data['session']}` "
                       "with `bin/capture-intent`.")
     changes = _changes_sentences(turns)
-    if changes:
-        provenance += (" The text below is the owner's typed text, byte for byte, "
-                       "except for these changes. " + " ".join(changes))
-    else:
-        provenance += " The text below is the owner's typed text, byte for byte."
     quoted = []
     for turn in turns:
         origin = f" (session `{turn['session'][:8]}`)" if v2 else ""
         lines = [f"> **Message at {turn['timestamp']}**{origin}", ">"]
         lines += [f"> {ln}" if ln else ">" for ln in turn["text"].split("\n")]
         quoted.append("\n".join(lines))
-    return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n" + "\n\n".join(quoted) + "\n"
+    written = "\n\n".join(quoted)
+    plain = plain_brackets(written)
+    if plain != written:
+        changes.append("It changed square checkbox brackets to round ones, so the Manual "
+                       "Testing gate counts no open step here.")
+    if changes:
+        provenance += (" The text below is the owner's typed text, byte for byte, "
+                       "except for these changes. " + " ".join(changes))
+    else:
+        provenance += " The text below is the owner's typed text, byte for byte."
+    return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n{plain}\n"
 
 
 def _next_section(body: str, pos: int) -> int:

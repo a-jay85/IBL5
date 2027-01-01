@@ -1,6 +1,6 @@
 ---
 description: One shared, offline resolver (bin/lib/default-branch) decides the remote default branch name from origin/HEAD, then main, then master; every bash, Python and PHP caller uses it, with no env override and fail-closed on nonzero exit.
-last_verified: 2026-10-27
+last_verified: 2026-12-27
 owner: ajaynicolas
 ---
 

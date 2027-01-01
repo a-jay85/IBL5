@@ -30,7 +30,7 @@
 # bin/cleanup / bin/wt-status, or a failed reap step (so the launchd health
 # check alerts).
 #
-# After the surface counts, six reap steps from bin/lib/wt-gc-reap.sh run in
+# After the surface counts, reap steps from bin/lib/wt-gc-reap.sh run in
 # order, each in a subshell behind its own kill switch ("0" disables it):
 #   empty         WT_GC_REAP_EMPTY         EMPTY worktrees older than
 #                                          WT_GC_EMPTY_DAYS (7), re-verified
@@ -46,6 +46,11 @@
 #                                          remotes absent from `git remote`
 #   tmp-pack      WT_GC_REAP_TMP_PACK      objects/pack/tmp_pack_* older than
 #                                          WT_GC_TMP_PACK_DAYS (1), not open
+#   tmp-copies    WT_GC_REAP_TMP_COPIES    whole-repo copies agents left in the
+#                                          temp dirs (WT_GC_TMP_ROOTS), nothing
+#                                          in the scratch folder changed for
+#                                          WT_GC_TMP_DAYS (2), not open, not a
+#                                          registered worktree, no own commits
 #   docker        WT_GC_DOCKER_PRUNE       image + builder prune, filter
 #                                          until=WT_GC_DOCKER_UNTIL (168h)
 #   stop-stacks   WT_GC_STOP_IDLE_STACKS   stop idle worktree stacks (wt-down --stop, keeps
@@ -86,6 +91,10 @@
 #                             cleanup skips a worktree with a running preview,
 #                             and does not stop preview helpers on the rest.
 #                             Uses WT_GC_DOCKER, which this script exports.
+# ---
+# A live com.ibl5.pr-cycle-* job keeps only worktrees of open PRs, and a live
+# com.ibl5.plan-now-* job keeps only worktrees its prompt names (read from
+# WT_GC_PLAN_NOW_LOG_DIR). When gh or the prompt cannot be read, all are kept.
 # ---
 # Every deleted branch/ref is first written as "<sha> <ref>" to a dated file
 # under WT_GC_TIPS_DIR. Every probe that gates a delete keeps on error. A step
@@ -137,6 +146,7 @@ WT_GC_REAP_T3_MERGED="${WT_GC_REAP_T3_MERGED:-1}"   # sub-switch: 0 = t3-* with 
 WT_GC_REAP_REFS="${WT_GC_REAP_REFS:-1}"
 WT_GC_REF_FALLBACK="${WT_GC_REF_FALLBACK:-1}"   # sub-switch: 0 = backups need a merged PR
 WT_GC_REAP_TMP_PACK="${WT_GC_REAP_TMP_PACK:-1}"
+WT_GC_REAP_TMP_COPIES="${WT_GC_REAP_TMP_COPIES:-1}"
 WT_GC_DOCKER_PRUNE="${WT_GC_DOCKER_PRUNE:-1}"
 WT_GC_DOCKER_CONTAINERS="${WT_GC_DOCKER_CONTAINERS:-1}"
 WT_GC_STOP_IDLE_STACKS="${WT_GC_STOP_IDLE_STACKS:-1}"
@@ -155,6 +165,8 @@ WT_GC_BACKUP_DAYS="${WT_GC_BACKUP_DAYS-7}"
 WT_GC_BACKUP_FALLBACK_DAYS="${WT_GC_BACKUP_FALLBACK_DAYS-14}"
 WT_GC_REF_DAYS="${WT_GC_REF_DAYS-14}"
 WT_GC_TMP_PACK_DAYS="${WT_GC_TMP_PACK_DAYS-1}"
+WT_GC_TMP_DAYS="${WT_GC_TMP_DAYS-2}"
+WT_GC_TMP_NOW="${WT_GC_TMP_NOW:-}"   # test seam: "now" for the tmp-copies age test; empty = now
 WT_GC_STALE_DAYS="${WT_GC_STALE_DAYS-7}"
 WT_GC_DOCKER_UNTIL="${WT_GC_DOCKER_UNTIL-168h}"
 WT_GC_CONTAINER_DAYS="${WT_GC_CONTAINER_DAYS-14}"
@@ -169,6 +181,8 @@ WT_GC_T3_ROOT="${WT_GC_T3_ROOT:-$HOME/.t3/worktrees/IBL5}"
 WT_GC_QUEUE_DIR="${WT_GC_QUEUE_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue}"
 WT_GC_SESSION_REGISTRY="${WT_GC_SESSION_REGISTRY:-$HOME/.claude/session-registry/active.json}"
 WT_GC_LAUNCHCTL="${WT_GC_LAUNCHCTL:-/bin/launchctl}"
+WT_GC_TMP_ROOTS="${WT_GC_TMP_ROOTS:-/tmp:${TMPDIR:-}}"   # colon-separated; empty entries ignored
+WT_GC_PLAN_NOW_LOG_DIR="${WT_GC_PLAN_NOW_LOG_DIR:-${PLAN_NOW_LOG_DIR:-/tmp}}"   # where bin/plan-now keeps its prompts
 # Unpushed open-PR alert (read-only on worktrees; never pushes or deletes).
 WT_GC_PR_ALERT="${WT_GC_PR_ALERT:-1}"   # "0" = alert pass disabled; unset/empty = enabled
 # Newest unpushed commit must be at least this many seconds old. Empty or
@@ -411,19 +425,22 @@ _pra_wt_for_name() {
 }
 
 # _pra_live_label <branch> <pr-number> <launchctl-list-text>: print the label of
-# a live post-plan-now run for <branch> or a live fleet rescue for <pr-number>.
-# Returns 0 when one is live, 1 otherwise.
+# a live post-plan-now run for <branch> or a live fleet rescue for <pr-number>,
+# or "post-plan-now.lock (pid N)" when a run with no label holds the branch's
+# worktree lock. Returns 0 when one is live, 1 otherwise.
 _pra_live_label() {
-    local br="$1" pr="$2" snap="$3" _pid _st label
+    local br="$1" pr="$2" snap="$3" _pid _st label holder
     ljob_postplan_now_live "$(ljob_safe_slug "$br")" "$snap" && return 0
-    [ -n "$pr" ] || return 1
-    while IFS=$'\t' read -r _pid _st label; do
-        case "$label" in
-            com.ibl5.post-plan-fleet-"$pr"|com.ibl5.post-plan-fleet-"$pr"-*)
-                printf '%s\n' "$label"; return 0 ;;
-        esac
-    done <<< "$snap"
-    return 1
+    if [ -n "$pr" ]; then
+        while IFS=$'\t' read -r _pid _st label; do
+            case "$label" in
+                com.ibl5.post-plan-fleet-"$pr"|com.ibl5.post-plan-fleet-"$pr"-*)
+                    printf '%s\n' "$label"; return 0 ;;
+            esac
+        done <<< "$snap"
+    fi
+    holder=$(wtlock_branch_live "$br" "$WT_GC_REPO_ROOT") || return 1
+    printf 'post-plan-now.lock (pid %s)\n' "$holder"
 }
 
 # _pra_unique_shas <branch>: print, newest first, the commits on refs/heads/<branch>
@@ -575,6 +592,7 @@ run_step pool-branches "$WT_GC_REAP_POOL_BRANCHES" WT_GC_REAP_POOL_BRANCHES reap
 run_step stashes      "$WT_GC_DROP_STASHES"      WT_GC_DROP_STASHES      drop_orphan_stashes
 run_step refs         "$WT_GC_REAP_REFS"         WT_GC_REAP_REFS         reap_stale_refs
 run_step tmp-pack     "$WT_GC_REAP_TMP_PACK"     WT_GC_REAP_TMP_PACK     reap_tmp_packs
+run_step tmp-copies   "$WT_GC_REAP_TMP_COPIES"   WT_GC_REAP_TMP_COPIES   reap_tmp_copies
 run_step docker       "$WT_GC_DOCKER_PRUNE"      WT_GC_DOCKER_PRUNE      docker_prune
 run_step stop-stacks  "$WT_GC_STOP_IDLE_STACKS"  WT_GC_STOP_IDLE_STACKS  stop_idle_stacks
 run_step stale-list   "$WT_GC_STALE_LIST"        WT_GC_STALE_LIST        write_stale_list

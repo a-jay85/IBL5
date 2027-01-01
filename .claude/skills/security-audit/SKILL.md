@@ -5,7 +5,7 @@ name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -48,7 +48,7 @@ fetch_pr_diff() {
 DIFF=$(set -o pipefail; fetch_pr_diff | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
   | awk '/^diff --git/{found=0} /^diff --git.*\.php/{found=1} found{print}') \
   || { echo "gh pr diff failed. Stop: do not audit an empty or partial diff." >&2; exit 1; }
-DIFF_SIZE=$(echo "$DIFF" | wc -c)
+DIFF_SIZE=$(printf '%s\n' "$DIFF" | wc -c)
 echo "Diff size: $DIFF_SIZE bytes"
 printf '%s\n' "$DIFF"  # not echo: zsh echo turns a literal \033 in the diff into a raw ESC byte
 ```

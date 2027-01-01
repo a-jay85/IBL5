@@ -4,8 +4,12 @@
 # Usage: source "$(dirname "$0")/lib/wt-guards.sh"  (from bin/)
 #        source "$REPO_ROOT/bin/lib/wt-guards.sh"    (from elsewhere)
 
-# Returns 0 when a detached post-plan run is loaded in launchd for this worktree.
-# Its label is com.ibl5.postplan-now-<SAFE_SLUG>-<YYYYmmdd-HHMMSS>-<pid>, SAFE_SLUG being
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-lock.sh"
+
+# Returns 0 when a post-plan run holds this worktree's post-plan-now.lock, or when a detached
+# post-plan run is loaded in launchd for it. A `--foreground` run has only the lock.
+# The label is com.ibl5.postplan-now-<SAFE_SLUG>-<YYYYmmdd-HHMMSS>-<pid>, SAFE_SLUG being
 # the branch name with every run of chars outside [A-Za-z0-9._-] flattened to "-". The
 # harness `run` wrapper cd's to the harness dir, so only the caffeinate wrapper's cwd shows
 # the worktree: the label is the reliable signal. Both the branch-derived and the
@@ -14,6 +18,8 @@
 has_live_postplan_run() {
     local wt_path="${1%/}" branch snap label slug
     local -a slugs=()
+    # rc 2 (git cannot read the dir) falls through to the labels, so orphan dirs stay cleanable.
+    wtlock_wt_live "$wt_path" >/dev/null && return 0
     slugs[0]=$(basename "$wt_path")
     branch=$(git -C "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     if [ -n "$branch" ] && [ "$branch" != HEAD ]; then

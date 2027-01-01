@@ -102,7 +102,7 @@ fi
 WT=$(git -C "${PFJ_GIT_DIR:-$ROOT}" worktree list --porcelain 2>/dev/null |
   awk -v want="refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0=="branch " want && !f {print p; f=1}') || WT=""
 
-# The plan, resolved the way bin/pr-refire-after-job's owner_call resolves it.
+# The plan, found by branch name.
 # shellcheck source=bin/lib/plan-resolve.sh
 . "$SELF_DIR/lib/plan-resolve.sh"
 # shellcheck disable=SC2034 # resolve_plan_file reads both
@@ -149,10 +149,15 @@ if wt:
     worktree = "Work only in the PR worktree: %s ." % wt
     pgrep = ", and pgrep -f %s for a process that is not yours" % wt
     wtslug = os.path.basename(wt)
+    # A --foreground post-plan run has no launchd job. A lib that will not load must not read as "no run".
+    lock = (", and the worktree lock: bash -c \u0027. \"$1\" || exit 3; wtlock_wt_live \"$2\"\u0027 _ %s %s "
+            "(exit 1 means no run holds it; any other exit means a run may be live)"
+            % ("/Users/ajaynicolas/GitHub/IBL5/bin/lib/worktree-lock.sh", wt))
 else:
     worktree = ("This branch has no worktree yet. Create it with bin/wt-new (slug %s) and work only there."
                 % e["PFJ_SLUG"])
     pgrep = ""
+    lock = ""
     wtslug = e["PFJ_SLUG"]
 
 if plan:
@@ -206,7 +211,7 @@ if repeat:
 
 vals = {
     "N": n, "BRANCH": e["PFJ_BRANCH"], "DATE": e["PFJ_DATE"], "COVERS": e["PFJ_COVERS"],
-    "PLAN_LINE": plan_line, "WORKTREE": worktree, "SLUG": e["PFJ_SLUG"], "PGREP": pgrep,
+    "PLAN_LINE": plan_line, "WORKTREE": worktree, "SLUG": e["PFJ_SLUG"], "PGREP": pgrep, "LOCK": lock,
     "RESULT": e["PFJ_RESULT"], "CONFLICTS": conflicts, "CHORES": chores, "TESTS": tests,
     "WTSLUG": wtslug, "STEP5": step5, "ENDING": endings[e["PFJ_END"]],
     "SIMPLE_RULE": "   Do not wait for CI. Give its state at push time in the .result.\n" if simple else "",

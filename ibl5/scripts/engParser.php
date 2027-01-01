@@ -9,6 +9,8 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../classes/Bootstrap/LocalClassLoader.php';
+\Bootstrap\LocalClassLoader::register(__DIR__ . '/../classes');
 include __DIR__ . '/../config.php';
 include __DIR__ . '/../db/db.php';
 

@@ -1,6 +1,6 @@
 ---
 description: Docker setup, dependency management, testing commands, and database connection details.
-last_verified: 2026-10-29
+last_verified: 2026-12-30
 ---
 
 # IBL5 Development Environment Setup
@@ -22,7 +22,7 @@ vendor/bin/phpunit            # Run all tests (from ibl5/)
 
 ## Dependencies
 
-Install with `composer install` from the `ibl5/` directory. In CI, `.github/workflows/cache-dependencies.yml` and `.github/workflows/tests.yml` handle caching via `actions/cache` keyed on `composer.lock`.
+Install with `composer install` from the `ibl5/` directory. In CI, `.github/workflows/cache-dependencies.yml` and `.github/actions/setup-php-env/action.yml` cache dependencies with `actions/cache` keyed on `composer.lock`.
 
 ---
 
@@ -30,7 +30,7 @@ Install with `composer install` from the `ibl5/` directory. In CI, `.github/work
 
 ```bash
 vendor/bin/phpunit                                    # Run all tests (from ibl5/)
-vendor/bin/phpunit --filter testRenderPlayerHeader    # Run specific test
+vendor/bin/phpunit --filter testRenderNegotiation     # Run specific test
 vendor/bin/phpunit --testsuite "Player Module Tests"  # Run specific suite
 composer run analyse                                  # PHPStan
 ```
@@ -41,7 +41,7 @@ composer run analyse                                  # PHPStan
 
 ```bash
 cd ibl5
-vendor/bin/phpunit --version               # Should show PHPUnit 13.0+
+vendor/bin/phpunit --version               # Should show PHPUnit 13.4+
 vendor/bin/phpcs --version                 # Should show PHP_CodeSniffer version
 ```
 
@@ -72,7 +72,7 @@ vendor/bin/phpcs --version                 # Should show PHP_CodeSniffer version
 - **Host:** `127.0.0.1`
 - **Port:** `3306`
 - **Database Name:** `iblhoops_ibl5`
-- **Credentials Location:** See `ibl5/config.php` (in `.gitignore`)
+- **Credentials Location:** See `ibl5/config.local.php` (gitignored; copy `ibl5/config.local.php.example`)
 
 ### Starting the Database
 
@@ -97,6 +97,6 @@ mariadb -h 127.0.0.1 --skip-ssl \
 
 ### Security Notes
 
-- **Credentials Location:** Database credentials live in `ibl5/config.php` (gitignored)
+- **Credentials Location:** Database credentials live in `ibl5/config.local.php` (gitignored)
 - **Never Share:** Do not copy credentials outside local development
 - **Production Data:** Local database contains production IBL data - be careful with destructive queries

@@ -62,9 +62,8 @@
 #      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
 #      <FILE minus .result>.rc ("exit code unknown" when absent);
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
-#   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
-#      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
-#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes. Two live
+#   4. skips and DMs the owner when the PR body lacks exactly one readable Merge danger line, or that
+#      line says Door: one-way or Self-governing: yes. Two live
 #      states override each of those reasons and fire: the PR has auto-merge on, or the human-signoff
 #      commit status ends failure on the live head after a wait of up to PRRA_SIGNOFF_WAIT seconds
 #      (default 1800) for it to leave pending or missing, with the head unchanged after the wait.
@@ -85,7 +84,6 @@
 # and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
 # PRRA_COOLDOWN (default 300; unset or empty means 300; 0 disables; anything but whole seconds exits 2)
 # sets --launch's cooldown. Set PRRA_COOLDOWN=0 to relaunch on purpose inside the window.
-# PLAN_OVERRIDE (unset or empty means <plans dir>/<branch>.md) names the plan the waiter reads.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -211,12 +209,12 @@ launch_job() {
       # wait (mostly on CI) lets the cache lapse, and the next call re-writes the whole context. A simple job is
       # told not to wait on CI. The Opus retry keeps the default cache, since it may wait. bin/jsb-port-local does the same.
       printf 'FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-sonnet-5-6 --effort high > %s 2>&1\n' \
-        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok(--dangerously-skip-permissions): the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
       # Retry gate: only a line 1 starting "pass:" passes. The two walls Opus would hit too get no retry. n caps it at one retry.
       printf 'rc=$?\nn=1\ncase "$(head -n 1 %s 2>/dev/null)" in\n  pass:*) o=sonnet-pass ;;\n  "blocked: post-plan run live"*|"blocked: rebase conflict with master"*) o=sonnet-blocked ;;\n  *) o=retry ;;\nesac\nwhile [ "$o" = retry ] && [ "$n" -lt 2 ]; do\n  n=$((n + 1))\n  mv -f %s %s 2>/dev/null\n  mv -f %s %s 2>/dev/null\n' \
         "$(shq "$RESULT")" "$(shq "$RESULT")" "$(shq "$STEM.sonnet.result")" "$(shq "$STEM.log")" "$(shq "$STEM.sonnet.log")" &&
       printf '  CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-6 --effort high > %s 2>&1\n' \
-        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$STEM.retry.txt")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the one Opus retry of the same unattended prep job; perl alarm caps the run
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$STEM.retry.txt")" "$(shq "$STEM.log")" &&  # claude-perm-ok(--dangerously-skip-permissions): the one Opus retry of the same unattended prep job; perl alarm caps the run
       printf '  rc=$?\n  case "$(head -n 1 %s 2>/dev/null)" in pass:*) o="sonnet-fail->opus-pass" ;; *) o=retry ;; esac\ndone\n[ "$o" = retry ] && o="sonnet-fail->opus-fail"\nprintf "%%s\\t#%%s\\t%%s\\t%%s\\t%%s\\n" "$(date +%%FT%%T)" %s "$o" "$rc" %s >> %s\necho "$rc" > %s\nrm -f %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' \
         "$(shq "$RESULT")" "$N" "$(shq "$RESULT")" "$(shq "$outdir/prep-outcomes.tsv")" "$(shq "$STEM.rc")" "$(shq "$STEM.retry.txt")" "$(shq "$stamp")"
     } > "$jscript" && chmod +x "$jscript" || exit 2
@@ -225,7 +223,7 @@ launch_job() {
       # The claude line has its own printf whose format does not start with #. check-claude-cli-invocation
       # reads a format starting with # as one comment line and finds no call in it.
       printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-6 > %s 2>&1\n' \
-        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok(--dangerously-skip-permissions): the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
       printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
     } > "$jscript" && chmod +x "$jscript" || exit 2
   fi
@@ -388,11 +386,8 @@ if run_live; then
   exit 0
 fi
 # Owner-decision skip. A READY verdict could arm a PR the owner has to decide, so the waiter
-# fires nothing and DMs instead. The auto_merge awk is po_plan_hold's frontmatter test
-# (bin/lib/plan-overlap.sh) without its UI-file hold. The Merge danger grammar belongs to
+# fires nothing and DMs instead. The Merge danger grammar belongs to
 # tools/postplan-harness/harness/merge_danger.py.
-# shellcheck source=bin/lib/plan-resolve.sh
-. "$(dirname "$SELF")/lib/plan-resolve.sh"
 HARNESS_DIR="$(dirname "$SELF")/../tools/postplan-harness"
 # Live-state override. Two live states mean a READY verdict cannot newly merge the PR: it already has
 # auto-merge on, or the required human-signoff commit status is failure on the live head, so the PR waits

@@ -17,6 +17,7 @@
 0 bin/test-plan-now
 0 bin/test-usage-gate
 0 bin/test-run-meta-checks-local
+0 bin/test-check-pinned-test-count
 0 bin/test-wt-sync-tick
 0 bin/test-prefire-verify
 0 bin/test-sim-recap-tick
@@ -28,6 +29,7 @@
 0 bin/test-rebuild-css-if-source-changed
 0 bin/test-bug-pipeline-check
 0 bin/test-tick-guards
+0 bin/test-rules-byte-budget-ci-base
 0 bin/test-automouse-concurrency
 0 bin/test-merge-line-select
 0 bin/test-pr-attack
@@ -102,6 +104,7 @@
 1 bin/test-alert-fix
 1 bin/test-errors-watch
 1 bin/test-master-red-watch
+1 bin/test-master-red-fix
 1 bin/test-check-ci-image-registry
 1 bin/test-check-plan-staleness
 1 bin/test-check-relative-path-used-after-cd
@@ -116,6 +119,7 @@
 1 bin/test-automouse-escalation
 1 bin/test-merge-line-watch
 1 bin/test-check-pr-collisions
+1 bin/test-rule-paths-coverage
 1 bin/test-test
 1 bin/test-ci-image-mirror
 2 bin/test-post-plan-fleet
@@ -159,6 +163,7 @@
 2 bin/test-architect-contract-split
 2 bin/test-after-merge-checklist
 2 bin/test-rehearsal-clone-fallback
+2 bin/test-wt-bring-up
 2 bin/test-wt-preview
 2 bin/test-launchd-health-cron-setup
 2 bin/test-check-xml-class-refs
@@ -179,6 +184,7 @@
 2 bin/test-check-workflow-checkout
 2 bin/test-check-workflow-concurrency-key
 2 bin/test-check-workflow-run-interpolation
+2 bin/test-workflow-run-bodies
 2 bin/test-default-branch-agnostic
 2 bin/test-check-e2e-fixture-drift
 2 bin/test-website-affecting

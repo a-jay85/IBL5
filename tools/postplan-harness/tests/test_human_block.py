@@ -44,6 +44,8 @@ _CLASSES = {
     "rebase-conflict": ("rebase-conflict", "predicted by merge-tree probe vs origin/master: a.php, b.php", {}),
     "remote-head-diverged": ("remote-head-diverged", "phase4: head moved", {}),
     "uncommitted-edits": ("uncommitted-edits", "phase4: head moved; not synced", {}),
+    "unchecked-remote-head": ("unchecked-remote-head", "phase4: checked aaaaaaa1 but the sync "
+                              "reset to unchecked bbbbbbb2", {}),
     "llm-usage-limit": ("llm-usage-limit", "Claude usage limit reached", {}),
     "llm-auth-expired": ("llm-auth-expired", "manual-classify: auth-expired: Failed to authenticate", {}),
     "unknown": (None, "", {}),
@@ -169,6 +171,18 @@ def test_remote_diverged_block_gives_inspect_and_reset():
     assert with_pr.split("\n")[0] == "feat/thing did not ship. PR #42 was not updated."
 
 
+# The folder already holds the push, so a fetch, rebase or HEAD..origin log shows nothing.
+def test_unchecked_head_block_shows_the_range_that_was_pushed():
+    from harness import gitutil
+    res = _res(*_CLASSES["unchecked-remote-head"][:2])
+    for text in (_block("unchecked-remote-head"), runner.verdict_line(res, 3, "")):
+        assert "git log --oneline aaaaaaa1..bbbbbbb2" in text
+        assert "HEAD..origin" not in text and "rebase" not in text and "reset to it" not in text
+    # A record without the two commits still gets a command that works.
+    res = _res(gitutil.UNCHECKED_HEAD_KIND, "phase4: head moved")
+    assert "`git log --oneline -10`" in runner.verdict_line(res, 3, "")
+
+
 def test_usage_limit_block_says_wait():
     assert "Wait for the limit to reset" in _block("llm-usage-limit")
 
@@ -291,3 +305,29 @@ def test_sync_failed_block_and_result_quote_git_and_claim_no_edits():
         assert "index.lock': File exists." in text
         assert "uncommitted" not in text and "stash" not in text
         assert "git reset" not in text and "rebase" not in text
+
+
+def test_sync_failed_text_does_not_credit_git_with_a_harness_cause():
+    cause = ("could not update this folder: no branch is checked out, "
+             "so its remote branch is unknown")
+    res = _res("sync-failed", "sync-failed: " + cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    for text in (block, line):
+        assert "no branch is checked out" in text
+        for claim in ("git could not", "Git's own message", "git's message", "git reports"):
+            assert claim not in text
+    assert "The cause is below." in block and "git switch feat/thing" in block
+    res.slug = ""
+    assert "git switch <branch>" in runner.human_block(res, 3, WT, LOG)
+
+
+@pytest.mark.parametrize("cause", [
+    "content_equivalent: git fetch did not finish within 120 seconds",
+    "stacked_child_merge_equivalent: gh api exited 1: HTTP 502",
+])
+def test_sync_failed_step_after_a_timeout_or_gh_failure_is_to_wait(cause):
+    res = _res("sync-failed", "sync-failed: could not compare: " + cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    assert cause in block and "Wait a few minutes, then try again" in block
+    assert "git's message" not in block

@@ -163,7 +163,7 @@ handleDraftSelection(string $teamName, ?string $playerName, int $draftRound, int
 **ibl_draft** - Active draft structure
 - `round` - Round number
 - `pick` - Pick number within round
-- `team` - Team with this pick
+- `team` - Original team for this pick. The current owner of a traded pick is `ibl_draft_picks.ownerofpick`
 - `player` - Selected player (empty = available)
 - `date` - Selection timestamp
 

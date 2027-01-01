@@ -74,6 +74,8 @@ jobs:
           echo "ran=$(jq -r '.ran' "$out" 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
           echo "added=$(jq -r '.added' "$out" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
           echo "drop=$(jq -r '.drop' "$out" 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
+          # Ids the baseline had as a hit and this run missed. A drop always lists at least one.
+          echo "lost=$(jq -r '(.lost // []) | join(", ")' "$out" 2>/dev/null)" >> "$GITHUB_OUTPUT"
           # Ids whose review failed. A time-budget stop is expected and not listed here.
           echo "errored=$(jq -r '[.not_scored[]? | select(.why == "errored") | .id] | join(", ")' "$out" 2>/dev/null)" >> "$GITHUB_OUTPUT"
           if [ -f "$RUNNER_TEMP/rew/pr-body.md" ]; then cat "$RUNNER_TEMP/rew/pr-body.md" >> "$GITHUB_STEP_SUMMARY"; fi
@@ -98,6 +100,8 @@ jobs:
           git checkout -B "$branch"
           git add tools/postplan-harness/fixtures/reviewer-eval/corpus.json \
             tools/postplan-harness/fixtures/reviewer-eval/baseline.json
+          cache=tools/postplan-harness/fixtures/reviewer-eval/case-results.json
+          if [ -f "$cache" ]; then git add "$cache"; fi
           git commit -m "$title"
           # The lease names the sha seen on the remote. An empty sha means the branch must not exist.
           seen=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
@@ -120,14 +124,23 @@ jobs:
           webhook-url: ${{ secrets.DISCORD_DEV_WEBHOOK_URL }}
           fail-on-delivery: 'false'
 
-      - name: Write score-drop alert
-        if: always() && steps.weekly.outputs.drop == 'true'
+      # The bot PR writes a lost case into baseline.json as a miss, so a later run never lists
+      # it again. Alert even when a gained case keeps the net hit count level.
+      - name: Write lost-case alert
+        if: always() && steps.weekly.outputs.lost != ''
+        env:
+          DROP: ${{ steps.weekly.outputs.drop }}
+          LOST: ${{ steps.weekly.outputs.lost }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          lost=$(jq -r '.lost | join(", ")' "$RUNNER_TEMP/rew/outcome.json")
-          echo "Reviewer eval: recall dropped on already-scored cases. Lost: $lost" > /tmp/discord-msg.txt
+          if [ "$DROP" = "true" ]; then
+            echo "Reviewer eval: recall dropped on already-scored cases. Lost: $LOST" > /tmp/discord-msg.txt
+          else
+            echo "Reviewer eval: the reviewer missed a case it used to catch. The net hit count did not drop. Lost: $LOST. $RUN_URL" > /tmp/discord-msg.txt
+          fi
 
-      - name: Send score-drop alert
-        if: always() && steps.weekly.outputs.drop == 'true'
+      - name: Send lost-case alert
+        if: always() && steps.weekly.outputs.lost != ''
         uses: ./.github/actions/notify-discord
         with:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}

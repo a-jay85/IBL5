@@ -205,7 +205,8 @@ build_git_sandbox() {
     "${gq[@]}" -C "$SB" push -q origin master >/dev/null 2>&1
     "${gq[@]}" -C "$SB" fetch -q origin >/dev/null 2>&1
     cp "$REPO_ROOT/bin/wt-remove" "$REPO_ROOT/bin/wt-down" "$SB/bin/"
-    cp "$REPO_ROOT/bin/lib/wt-guards.sh" "$REPO_ROOT/bin/lib/gh-pr.sh" "$SB/bin/lib/"
+    cp "$REPO_ROOT/bin/lib/wt-guards.sh" "$REPO_ROOT/bin/lib/gh-pr.sh" \
+    "$REPO_ROOT/bin/lib/worktree-lock.sh" "$REPO_ROOT/bin/lib/claim-file.sh" "$SB/bin/lib/"
     cat > "$SB/bin/wt-new" <<'W'
 #!/usr/bin/env bash
 set -e

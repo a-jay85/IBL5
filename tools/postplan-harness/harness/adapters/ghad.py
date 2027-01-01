@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import body_cap, followcap, netretry, review_done
+from .. import body_cap, followcap, netretry, public_cut, review_done
 from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
@@ -43,9 +43,24 @@ PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
 _VERDICT_STICKY_RE = re.compile(r"(?:\A|\n)" + re.escape(PR_STICKY_MARKER) + r"\s*\Z")
 
 
+def _strip_footer(body: str | None) -> str:
+    """The body without the one attribution footer the local gh shim appends (backlog#2699)."""
+    return review_done.ATTRIBUTION_FOOTER_RE.sub("", body or "", count=1)
+
+
+def _comparable_body(body: str | None) -> str:
+    """The form a read-back compares two bodies in: footer, CRLF and outer whitespace dropped.
+
+    Use it on the sent body too: the shim replaces a footer that body already carries
+    (backlog#2832)."""
+    return _strip_footer(body).replace("\r\n", "\n").strip()
+
+
 def _is_verdict_sticky(body: str | None) -> bool:
-    """True when the body's last line is the verdict marker, so a quoted copy never counts."""
-    return bool(body) and _VERDICT_STICKY_RE.search(body) is not None
+    """True when the body's last line is the verdict marker, so a quoted copy never counts.
+
+    One trailing attribution footer is ignored."""
+    return _VERDICT_STICKY_RE.search(_strip_footer(body)) is not None
 
 
 # Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
@@ -86,9 +101,16 @@ def _last_code_review(data) -> dict:
     return {"scanned": True, "comment": found}
 
 
+# netretry and pr_create read these in a gh error detail, also when the scan cannot run.
+_CLASSIFY_KEEP = netretry.TRANSIENT_MARKERS + (
+    "API rate limit exceeded", "API rate limit already exceeded", "already exists")
+
+
 def _sticky_tail(comment: str) -> str:
-    """The upsert marker on the comment's last line, or "" when it carries none."""
-    m = _STICKY_TAIL_RE.search((comment or "").replace("\r\n", "\n").rstrip())
+    """The upsert marker on the comment's last line, or "" when it carries none.
+
+    One trailing attribution footer is ignored."""
+    m = _STICKY_TAIL_RE.search(_strip_footer(comment).replace("\r\n", "\n").rstrip())
     return m.group(1) if m else ""
 
 
@@ -455,7 +477,7 @@ class LiveGh(RecordingGh):
         except subprocess.TimeoutExpired:
             raise HarnessError("gh", f"gh {' '.join(args[:2])}: exceeded {limit}s")
         if proc.returncode != 0:
-            raise HarnessError("gh", f"gh {' '.join(args[:3])}: {proc.stderr.strip()[:400]}")
+            raise HarnessError("gh", f"gh {' '.join(args[:3])}: {public_cut.cut(proc.stderr.strip(), 400, keep=_CLASSIFY_KEEP)}")
         return proc.stdout
 
     def _gh_landed(self, argv: tuple[str, ...], *, label: str,
@@ -492,10 +514,10 @@ class LiveGh(RecordingGh):
 
     def _matching_count(self, pr: int, field: str, body: str) -> int:
         """Count comments (field="comments") or reviews (field="reviews") on the
-        PR whose body equals `body` after CRLF/whitespace normalisation."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
+        PR whose body equals `body` under _comparable_body."""
         data = json.loads(self._gh("pr", "view", str(pr), "--json", field))
-        return sum(1 for item in data.get(field, []) if norm(item.get("body")) == norm(body))
+        want = _comparable_body(body)
+        return sum(1 for item in data.get(field, []) if _comparable_body(item.get("body")) == want)
 
     def record(self, action: str, **payload) -> None:
         super().record(action, executed=True, **payload)
@@ -560,7 +582,7 @@ class LiveGh(RecordingGh):
             return self._adopt_open_pr(str(exc))
         m = re.search(r"/pull/(\d+)", out)
         if not m:
-            raise HarnessError("gh", f"pr create returned no PR URL: {out[:200]}")
+            raise HarnessError("gh", f"pr create returned no PR URL: {public_cut.cut(out, 200)}")
         self._meta = None
         self.record("pr_create", title=title, body=body[:8000], base=base,
                     pr=int(m.group(1)))
@@ -579,7 +601,7 @@ class LiveGh(RecordingGh):
                                          "but no open PR resolved")
             pr = int(listed[0]["number"])
         self._meta = None
-        self.record("pr_create_adopted", pr=pr, reason=why[:400])
+        self.record("pr_create_adopted", pr=pr, reason=public_cut.cut(why, 400))
         return pr
 
     def unresolved_findings(self, pr: int) -> list[str]:
@@ -683,7 +705,7 @@ class LiveGh(RecordingGh):
         except Exception as e:
             raise HarnessError("thread-resolve-failed", str(e))
         if proc.returncode != 0:
-            raise HarnessError("thread-resolve-failed", proc.stderr.strip()[-400:])
+            raise HarnessError("thread-resolve-failed", public_cut.cut(proc.stderr.strip(), 400, tail=True))
         self.record("pr_resolve_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def reply_review_thread(self, pr: int, comment_id: int, body: str) -> None:
@@ -698,7 +720,7 @@ class LiveGh(RecordingGh):
         except Exception as e:
             raise HarnessError("thread-reply-failed", str(e))
         if proc.returncode != 0:
-            raise HarnessError("thread-reply-failed", proc.stderr.strip()[-400:])
+            raise HarnessError("thread-reply-failed", public_cut.cut(proc.stderr.strip(), 400, tail=True))
         self.record("pr_reply_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def pr_edit_body(self, pr: int, body: str) -> None:
@@ -777,7 +799,7 @@ class LiveGh(RecordingGh):
             return None
         self._code_review_seen[pr] = _last_code_review(data)
         try:
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("authorAssociation") in review_done.TRUSTED_ASSOCIATIONS]
         except (AttributeError, TypeError):
@@ -792,7 +814,7 @@ class LiveGh(RecordingGh):
         """
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("viewerDidAuthor") is True]
         except (HarnessError, ValueError, OSError, AttributeError, TypeError):
@@ -816,7 +838,7 @@ class LiveGh(RecordingGh):
                        "--label", label, "--title", title, "--body", body)
         m = re.search(r"/issues/(\d+)", out)
         if not m:
-            raise HarnessError("gh", f"issue create returned no issue URL: {out[:200]}")
+            raise HarnessError("gh", f"issue create returned no issue URL: {public_cut.cut(out, 200)}")
         n = int(m.group(1))
         self.record("issue_create", title=title, label=label, issue=n)
         return n
@@ -913,7 +935,6 @@ class LiveGh(RecordingGh):
 
     def _patch_comment(self, cid: str, comment: str) -> None:
         """Edit one issue comment; landed when a read-back by id shows the new body."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
         path = f"repos/{{owner}}/{{repo}}/issues/comments/{cid}"
 
         def landed():
@@ -921,7 +942,8 @@ class LiveGh(RecordingGh):
                 body = self._gh("api", path, "--jq", ".body")
             except HarnessError:
                 return (False, None)
-            return (True, "") if norm(body) == norm(comment) else (False, None)
+            same = _comparable_body(body) == _comparable_body(comment)
+            return (True, "") if same else (False, None)
 
         self._gh_landed(("api", "--method", "PATCH", path, "--input", "-"),
                         label="gh api comment PATCH", landed=landed,

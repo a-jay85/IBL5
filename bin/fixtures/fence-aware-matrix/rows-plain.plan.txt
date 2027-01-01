@@ -1,0 +1,14 @@
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |
+| 2 | old | CLI-executable | pre-impl | `false` |
+| 3 | once (one-time-check: corpus diff) | CLI-executable | post-impl | `false` |
+| 4 | pipe | CLI-executable | post-impl | `echo a \| cat` |
+~~struck note~~
+``two ticks``
+| 5 | check 5 | CLI-executable | post-impl | `true` |
+
+## Out of Scope
+| 6 | check 6 | CLI-executable | post-impl | `false` |

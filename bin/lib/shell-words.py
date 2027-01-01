@@ -1,10 +1,11 @@
 """shell-words: decode shell words and pipelines from the shfmt syntax tree.
 
-Both shell gates (bin/check-claude-cli-invocation and bin/check-pipefail-grep-q)
-read shell through this one walker, so a quoting spelling is decoded once.
+Five shell gates read shell through this one walker, so a quoting spelling is decoded
+once: bin/check-claude-cli-invocation, bin/check-pipefail-grep-q, bin/check-gh-list-limit,
+bin/check-pipe-without-pipefail and bin/check-loop-stdin-consumed-by-child.
 
 usage: python3 -I bin/lib/shell-words.py [--view=tokens|pipes] [--format=tsv|json]
-           [--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...
+           [--heredocs=skip|substs|parse|runner] [--parse-errors=fail|record] FILE...
        python3 -I bin/lib/shell-words.py --pin          # prints the pinned version
        python3 -I bin/lib/shell-words.py --check-shfmt  # exit 0 when the pinned shfmt resolves
 defaults: --view=tokens --format=tsv --heredocs=skip --parse-errors=fail
@@ -26,14 +27,23 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   assign (value NAME= or NAME+=), arr_open, arr_close, op (; & && || | |& !),
   redir (value = fd + operator, followed by its target word), kw (reserved
   words, grouping, test operators; a case pattern's closing paren is 'pat)'),
-  subst_open, subst_close. A $(...) inside a
+  subst_open, subst_close, glued (value = the next word's text when its
+  expansions are empty; emitted only when that text starts with '-' and
+  differs from the word's own value). A $(...) inside a
   word emits subst_open, the inner tokens, subst_close, then the enclosing word.
   A parse_error record (with --parse-errors=record) carries the message in value.
   --heredocs=runner (delimiter naming 'runner', or a body fed to bash, sh, zsh
   or dash) and --heredocs=parse (every heredoc) re-parse the bodies and add,
   before end_file, hdoc_open (value = delimiter), the body records on file
   lines, then hdoc_close. A body shfmt cannot parse gives one hdoc_unparsed
-  record instead, with flags 'c' when it names claude.
+  record instead, with flags 'c' when it names claude and raw 'run' when a shell
+  runs the body. With parse, each $(...)
+  that bash runs in an unquoted body but the re-parse missed follows in its own
+  hdoc_open and hdoc_close pair. The subst_open of each one has raw 'live<N>': the
+  shell N heredocs out runs it, with that shell's options.
+  --heredocs=substs reads no body as a script. It adds only each $(...) that bash runs
+  in an unquoted body, in place: after the heredoc's redir record and before its
+  delimiter word. The command that owns the heredoc therefore holds the $(...).
 
 pipes view, TSV, per file: 'file TAB path', then for every pipeline
   'pipe TAB line TAB end_line TAB nstages TAB heredoc' followed by nstages lines
@@ -63,7 +73,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 USAGE = (
     "usage: shell-words.py [--view=tokens|pipes] [--format=tsv|json] "
-    "[--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...\n"
+    "[--heredocs=skip|substs|parse|runner] [--parse-errors=fail|record] FILE...\n"
     "       shell-words.py --pin | --check-shfmt\n"
 )
 
@@ -274,6 +284,47 @@ def decode_word(src, word):
     return value, slice_node(src, word), dyn, ansi
 
 
+# empty_text: a word's text when each expansion in it is empty. "$e"--add-dir gives --add-dir.
+# ${x:-W} gives W. An expansion that cannot be empty ($((..)), <(..), $#, $$, $?, ${#x},
+# ${x:?}) gives "0", so nothing after it can start a flag. Once a --name= is complete, later
+# expansions stay as written, so a reader still sees that the value is dynamic.
+FLAG_EQ = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*=")
+
+
+# never_empty: 1 for a parameter expansion that always gives text. It reads shfmt's own fields,
+# so any subscript (${a[$i]:?}) or indirect name (${!x:?}) counts like a plain name.
+def never_empty(p):
+    if p.get("Length") or (p.get("Exp") or {}).get("Op") == ":?":
+        return True
+    if p.get("Excl") or (p.get("Param") or {}).get("Value") not in ("$", "?", "#"):
+        return False
+    return not any(p.get(k) for k in ("Slice", "Repl", "Exp"))
+
+
+def empty_text(src, parts, in_dq, out=""):
+    for p in parts:
+        t = p.get("Type")
+        if t == "DblQuoted":
+            out = empty_text(src, p.get("Parts", []), True, out)
+        elif t == "SglQuoted" and in_dq and not p.get("Dollar"):
+            # bash keeps these quotes: "${e:-'--add-dir'}" gives '--add-dir', quotes included.
+            out += slice_node(src, p)
+        elif t not in DYN_PARTS:
+            out += decode_parts(src, [p], in_dq)[0]
+        elif t == "ExtGlob" or FLAG_EQ.match(out):
+            out += slice_node(src, p)
+        elif t in ("ArithmExp", "ProcSubst"):
+            out += "0"
+        elif t == "ParamExp":
+            exp = p.get("Exp") or {}
+            if never_empty(p):
+                out += "0"
+            elif exp.get("Op") in (":-", ":="):
+                word = exp.get("Word") or {}
+                out = empty_text(src, word.get("Parts", []), in_dq, out)
+    return out
+
+
 def collect_comments(node, found):
     if isinstance(node, dict):
         if "Hash" in node and "Text" in node:
@@ -290,8 +341,9 @@ def collect_comments(node, found):
 
 
 class Tokens:
-    def __init__(self, src):
+    def __init__(self, src, heredoc_substs=False):
         self.src = src
+        self.heredoc_substs = heredoc_substs
         self.items = []
         self.seq = 0
 
@@ -312,6 +364,9 @@ class Tokens:
         value, raw, dyn, ansi = decode_word(self.src, w)
         if dyn:
             self.substs(w.get("Parts", []))
+            bare = empty_text(self.src, w.get("Parts", []), False)
+            if bare.startswith("-") and bare != value:
+                self.add(w["End"]["Offset"], 1, "glued", w["Pos"]["Line"], bare)
         self.add(w["End"]["Offset"], 1, "word", w["Pos"]["Line"], value, raw, dyn, ansi)
 
     def substs(self, node):
@@ -358,16 +413,31 @@ class Tokens:
             end = st["End"]
             lines = [it[1][1] for it in self.items[start:]]
             line = max(lines) if lines else end["Line"]
-            self.add(end["Offset"], 3, "op", line, "&" if st.get("Background") else ";")
+            # A written ; or & sits before End, where the next statement can start.
+            at = st.get("Semicolon", end)
+            self.add(at["Offset"], 3, "op", line, "&" if st.get("Background") else ";")
 
     def redir(self, r):
         n = r.get("N", {}).get("Value", "")
         self.add(r["OpPos"]["Offset"], 2, "redir", r["OpPos"]["Line"], n + r["Op"])
+        if self.heredoc_substs:
+            for node in subst_nodes(r.get("Hdoc", {}).get("Parts", [])):
+                sub = Tokens(self.src, True)
+                sub.subst(node)
+                # The body sits lines below. These records sort in just after the redir.
+                for rec in sub.finish():
+                    self.add(r["OpPos"]["Offset"], 2, *rec)
         if "Word" in r:
             self.word(r["Word"])
 
     def assign(self, a):
         name = a.get("Name", {}).get("Value", "")
+        at = a["Pos"]["Offset"]
+        if "Index" in a:
+            # The records of a $( ) in the index come first, so that a value still
+            # follows its assignment directly.
+            self.substs(a["Index"])
+            at = a["Index"]["End"]["Offset"]
         if a.get("Naked"):
             if "Value" in a:
                 self.word(a["Value"])
@@ -376,13 +446,14 @@ class Tokens:
                 self.add(nm["End"]["Offset"], 1, "word", nm["Pos"]["Line"], name, name)
             return
         suffix = "+=" if a.get("Append") else "="
-        self.add(a["Pos"]["Offset"], 0, "assign", a["Pos"]["Line"], name + suffix, "1" if "Value" in a else "")
+        self.add(at, 0, "assign", a["Pos"]["Line"], name + suffix, "1" if "Value" in a else "")
         if "Value" in a:
             self.word(a["Value"])
         arr = a.get("Array")
         if arr:
             self.add(arr["Lparen"]["Offset"], 0, "arr_open", arr["Lparen"]["Line"], "(")
             for e in arr.get("Elems", []):
+                self.substs(e.get("Index"))
                 if "Value" in e:
                     self.word(e["Value"])
             self.add(arr["Rparen"]["Offset"], 4, "arr_close", arr["Rparen"]["Line"], ")")
@@ -526,8 +597,8 @@ class Tokens:
             raise Unhandled(str(t))
 
 
-def tokens_view(src, tree):
-    tk = Tokens(src)
+def tokens_view(src, tree, heredoc_substs=False):
+    tk = Tokens(src, heredoc_substs)
     tk.stmts(tree.get("Stmts", []))
     found = {}
     collect_comments(tree, found)
@@ -617,6 +688,29 @@ def producer_infos(src, st, info):
 HEREDOC_ESC = re.compile(rb"\\([$`\\])")
 
 
+def subst_nodes(node):
+    """The outermost $( ), backtick and process substitution nodes under node."""
+    if isinstance(node, dict):
+        if node.get("Type") in ("CmdSubst", "ProcSubst"):
+            return [node]
+        node = list(node.values())
+    if isinstance(node, list):
+        return [found for v in node for found in subst_nodes(v)]
+    return []
+
+
+def unescape_heredoc(body, hd):
+    """What bash writes out for an unquoted body. It keeps the text inside a
+    substitution as it is, for the shell that runs the command."""
+    base = hd["Pos"]["Offset"]
+    out, at = [], 0
+    for node in subst_nodes(hd.get("Parts", [])):
+        start, end = node["Pos"]["Offset"] - base, node["End"]["Offset"] - base
+        out += [HEREDOC_ESC.sub(rb"\1", body[at:start]), body[start:end]]
+        at = end
+    return b"".join(out) + HEREDOC_ESC.sub(rb"\1", body[at:])
+
+
 class PipeWalker:
     def __init__(self, src, shfmt, heredocs, line_off, heredoc_flag, out):
         self.src = src
@@ -687,7 +781,7 @@ def heredoc_body_tree(src, hd, delim, shfmt):
     if not quoted:
         # Parse what bash writes out. The raw body stays as a second try,
         # for prose where an unescaped backtick no longer pairs up.
-        texts.insert(0, HEREDOC_ESC.sub(rb"\1", body))
+        texts.insert(0, unescape_heredoc(body, hd))
     line_off = hd["Pos"]["Line"] - 1
     for text_ in texts:
         try:
@@ -746,10 +840,53 @@ def stmt_command_name(src, st):
     return command_name(src, st.get("Cmd")) if isinstance(st, dict) else ""
 
 
-def heredoc_redirs(src, node, found, fed=""):
-    """Collect (redirect, command name) for every redirect carrying a heredoc. A
+_SSH_VALUE_OPT_RE = re.compile(r"^-[46AaCfGgKkMNnqsTtVvXxYy]*[BbcDEeFIiJLlmOoPpQRSWw]$")
+
+_SHELL_HOSTS = ("docker", "podman", "docker-compose", "kubectl", "su")
+
+
+def runs_stdin(src, cmd):
+    """True when the command hands its stdin to a shell as a script: bash, sudo bash -s,
+    docker exec -i box sh, ssh host, ssh host 'bash -s'. False when the shell has a
+    script of its own (bash x.sh, bash -c '...') and stdin is data."""
+    if not (isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args")):
+        return False
+    words = []
+    for arg in cmd["Args"]:
+        value, _raw, dyn, _ansi = decode_word(src, arg)
+        words.append("$dynamic" if dyn else value)
+    name = command_name(src, cmd)
+    if name == "ssh":
+        rest = words[[os.path.basename(w) for w in words].index("ssh") + 1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2 if _SSH_VALUE_OPT_RE.match(rest[0]) else 1:]
+        if len(rest) == 1:
+            return True  # only a host: the login shell reads stdin
+        words = " ".join(rest[1:]).split()
+    elif name not in _RUNNER_SHELLS + _SHELL_HOSTS:
+        return False
+    for i, word in enumerate(words):
+        if os.path.basename(word) in _RUNNER_SHELLS:
+            args = words[i + 1:]
+            while args and args[0].startswith("-") and args[0] != "-":
+                if args[0].startswith("--"):
+                    args = args[1:]
+                elif "c" in args[0]:
+                    return False
+                elif "s" in args[0]:
+                    return True
+                else:
+                    args = args[2 if args[0][-1] in "oO" else 1:]
+            return not args or args[0] == "-"
+    return False
+
+
+def heredoc_redirs(src, node, found, fed="", run=False):
+    """Collect (redirect, command name, whether a shell runs the body) for every redirect
+    carrying a heredoc. A
     heredoc in a pipe stage that feeds a later shell stage (cat <<EOF | bash) takes
-    that shell's name; fed carries it into the stage."""
+    that shell's name; fed carries it into the stage, and run says that a later stage
+    runs its stdin."""
     if isinstance(node, dict):
         if is_pipe(node.get("Cmd")):
             stages = []
@@ -757,23 +894,50 @@ def heredoc_redirs(src, node, found, fed=""):
             names = [stmt_command_name(src, st) for st in stages]
             for i, st in enumerate(stages):
                 later = next((n for n in names[i + 1:] if n in _RUNNER_SHELLS), "")
-                heredoc_redirs(src, st, found, later or fed)
+                heredoc_redirs(src, st, found, later or fed, run or any(
+                    runs_stdin(src, s.get("Cmd")) for s in stages[i + 1:]))
             for r in node.get("Redirs") or []:
                 if "Hdoc" in r:
-                    found.append((r, fed))
+                    found.append((r, fed, run))
             return
         redirs = node.get("Redirs")
         if redirs:
             first = fed or command_name(src, node.get("Cmd"))
             for r in redirs:
                 if "Hdoc" in r:
-                    found.append((r, first))
+                    found.append((r, first, run or runs_stdin(src, node.get("Cmd"))))
         for v in node.values():
             if isinstance(v, (dict, list)):
-                heredoc_redirs(src, v, found, fed)
+                heredoc_redirs(src, v, found, fed, run)
     elif isinstance(node, list):
         for v in node:
-            heredoc_redirs(src, v, found, fed)
+            heredoc_redirs(src, v, found, fed, run)
+
+
+def live_substs(src, hd, line_off):
+    """Token records, on file lines, for each $( ) that bash runs in an unquoted
+    heredoc body: one list per substitution, read from the tree of the file."""
+    runs = []
+    for node in subst_nodes(hd.get("Parts", [])):
+        tk = Tokens(src)
+        tk.subst(node)
+        runs.append([(r[0], r[1] + line_off) + r[2:] for r in tk.finish()])
+    return runs
+
+
+def mark_live(recs, start, run, used):
+    """Find the substitution run in recs from start on, and set the raw field of its
+    subst_open to live<N>: the shell N heredocs out runs it. False when it is not there.
+    used holds the places that earlier runs took."""
+    bare = [r[:3] + (run[0][3],) + r[4:] if r[0] == "subst_open" else r for r in recs]
+    for i in range(start, len(recs) - len(run) + 1):
+        if i not in used and bare[i:i + len(run)] == run:
+            used.add(i)
+            kinds = [r[0] for r in recs[start:i]]
+            depth = kinds.count("hdoc_open") - kinds.count("hdoc_close")
+            recs[i] = recs[i][:3] + (f"live{depth}",) + recs[i][4:]
+            return True
+    return False
 
 
 def heredoc_records(src, tree, shfmt, heredocs, line_off):
@@ -783,7 +947,7 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
     heredoc_redirs(src, tree, found)
     found.sort(key=lambda it: it[0]["OpPos"]["Offset"])
     out = []
-    for r, first in found:
+    for r, first, run in found:
         word = r.get("Word", {})
         delim = decode_word(src, word)[0] if word else ""
         if heredocs != "parse" and not is_runner_heredoc(delim, first):
@@ -794,16 +958,30 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
         body, sub, off = got
         opener = r["OpPos"]["Line"] + line_off
         off += line_off
+        last = off + body.rstrip(b"\n").count(b"\n") + 1
+        start = len(out)
         if sub is None:
             flag = "c" if b"claude" in body.lower() else "-"
-            out.append(("hdoc_unparsed", opener, delim, "-", flag, False))
+            out.append(("hdoc_unparsed", opener, delim, "run" if run else "-", flag, False))
+        else:
+            out.append(("hdoc_open", opener, delim, "-", False, False))
+            for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):
+                out.append((kind, line + off, value, raw, dyn, ansi))  # map body lines to file lines
+            out.extend(heredoc_records(body, sub, shfmt, heredocs, off))
+            out.append(("hdoc_close", last, "-", "-", False, False))
+        if heredocs != "parse":
             continue
-        last = off + body.rstrip(b"\n").count(b"\n") + 1
-        out.append(("hdoc_open", opener, delim, "-", False, False))
-        for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):
-            out.append((kind, line + off, value, raw, dyn, ansi))  # map body lines to file lines
-        out.extend(heredoc_records(body, sub, shfmt, heredocs, off))
-        out.append(("hdoc_close", last, "-", "-", False, False))
+        # Prose can fail to parse, or parse with a $( ) hidden behind an apostrophe
+        # or a #. Bash runs that $( ) either way, so it is added from the file's tree.
+        used = set()
+        missed = [found_run for found_run in live_substs(src, r["Hdoc"], line_off)
+                  if not mark_live(out, start, found_run, used)]
+        if missed:
+            out.append(("hdoc_open", opener, delim, "-", False, False))
+            for one in missed:
+                out.append(one[0][:3] + ("live1",) + one[0][4:])
+                out.extend(one[1:])
+            out.append(("hdoc_close", last, "-", "-", False, False))
     return out
 
 
@@ -910,8 +1088,8 @@ def process(path, opts, shfmt):
         return [], msg, None
     try:
         if opts["view"] == "tokens":
-            recs = tokens_view(src, tree)
-            if opts["heredocs"] != "skip":
+            recs = tokens_view(src, tree, opts["heredocs"] == "substs")
+            if opts["heredocs"] not in ("skip", "substs"):
                 recs.extend(heredoc_records(src, tree, shfmt, opts["heredocs"], 0))
             lines = render_tokens(path, recs, opts["format"], None)
         else:
@@ -926,7 +1104,7 @@ def parse_args(argv):
             "pin": False, "check": False, "files": []}
     choices = {"--view": ("view", ("tokens", "pipes")),
                "--format": ("format", ("tsv", "json")),
-               "--heredocs": ("heredocs", ("skip", "parse", "runner")),
+               "--heredocs": ("heredocs", ("skip", "substs", "parse", "runner")),
                "--parse-errors": ("parse_errors", ("fail", "record"))}
     i = 0
     while i < len(argv):

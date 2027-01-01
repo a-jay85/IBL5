@@ -1039,6 +1039,9 @@ INSERT INTO ibl_olympics_league_config (season_ending_year, team_slot, team_name
 INSERT INTO ibl_olympics_plr (pid, name, teamid, pos) VALUES
   (1, 'Test Player', 1, 'SG');
 
+-- A press imports Olympics.sch and keeps only games between real teams.
+UPDATE ibl_olympics_team_info SET is_real_team = 1 WHERE teamid BETWEEN 1 AND 4;
+
 -- ============================================================
 -- Trade offers (for Trading review E2E tests)
 -- Test user is on Metros (tid=1). Offers must involve Metros.

@@ -40,6 +40,15 @@ class ExtensionRepositoryTest extends WideUnitTestCase
     // WRITE OPERATIONS
     // ============================================
 
+    public function testUpdatePlayerContractReturnsFalseWhenNoRowChanges(): void
+    {
+        $this->mockDb?->setAffectedRows(0);
+        $offer = ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0];
+
+        $this->assertFalse($this->repo()->updatePlayerContract(1, $offer, 800));
+        $this->assertQueryExecuted('COALESCE(ordinal, 0) <=');
+    }
+
     public function testMarkExtensionUsedThisSimReturnsFalseWhenNoRowChanged(): void
     {
         $this->mockDb?->setAffectedRows(0);
@@ -67,7 +76,17 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessageIsOrContains('Failed to mark extension used this season');
 
-        (new ExtensionRepository($db, $news))->saveAcceptedExtension(
+        $repo = new class ($db, $news) extends ExtensionRepository {
+            protected function execute(string $query, string $types = '', mixed ...$params): int
+            {
+                $changedRows = parent::execute($query, $types, ...$params);
+
+                // The player write changes its row; only the team flag claim finds nothing to change.
+                return str_contains($query, '`ibl_plr`') ? 1 : $changedRows;
+            }
+        };
+
+        $repo->saveAcceptedExtension(
             1,
             'Test Player',
             'Test Team',

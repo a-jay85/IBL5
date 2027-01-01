@@ -31,7 +31,7 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
 
     /** @var array{allStar: int, threePoint: int, dunkContest: int, rookieSoph: int}|null */
     private ?array $cachedAllStarWeekendCounts = null;
-    private ?string $cachedAllStarWeekendPlayerName = null;
+    private ?int $cachedAllStarWeekendPid = null;
 
     /**
      * Constructor - inherits from BaseMysqliRepository
@@ -130,33 +130,33 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
     /**
      * @see PlayerRepositoryInterface::getAllStarGameCount()
      */
-    public function getAllStarGameCount(string $playerName): int
+    public function getAllStarGameCount(int $pid): int
     {
-        return $this->getAllStarWeekendCounts($playerName)['allStar'];
+        return $this->getAllStarWeekendCounts($pid)['allStar'];
     }
 
     /**
      * @see PlayerRepositoryInterface::getThreePointContestCount()
      */
-    public function getThreePointContestCount(string $playerName): int
+    public function getThreePointContestCount(int $pid): int
     {
-        return $this->getAllStarWeekendCounts($playerName)['threePoint'];
+        return $this->getAllStarWeekendCounts($pid)['threePoint'];
     }
 
     /**
      * @see PlayerRepositoryInterface::getDunkContestCount()
      */
-    public function getDunkContestCount(string $playerName): int
+    public function getDunkContestCount(int $pid): int
     {
-        return $this->getAllStarWeekendCounts($playerName)['dunkContest'];
+        return $this->getAllStarWeekendCounts($pid)['dunkContest'];
     }
 
     /**
      * @see PlayerRepositoryInterface::getRookieSophChallengeCount()
      */
-    public function getRookieSophChallengeCount(string $playerName): int
+    public function getRookieSophChallengeCount(int $pid): int
     {
-        return $this->getAllStarWeekendCounts($playerName)['rookieSoph'];
+        return $this->getAllStarWeekendCounts($pid)['rookieSoph'];
     }
 
     /**
@@ -164,9 +164,9 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
      *
      * @return array{allStar: int, threePoint: int, dunkContest: int, rookieSoph: int}
      */
-    private function getAllStarWeekendCounts(string $playerName): array
+    private function getAllStarWeekendCounts(int $pid): array
     {
-        if ($this->cachedAllStarWeekendCounts !== null && $this->cachedAllStarWeekendPlayerName === $playerName) {
+        if ($this->cachedAllStarWeekendCounts !== null && $this->cachedAllStarWeekendPid === $pid) {
             return $this->cachedAllStarWeekendCounts;
         }
 
@@ -177,12 +177,13 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
                 SUM(CASE WHEN award LIKE 'Three-Point Contest%' THEN 1 ELSE 0 END) AS threePoint,
                 SUM(CASE WHEN award LIKE 'Slam Dunk Competition%' THEN 1 ELSE 0 END) AS dunkContest,
                 SUM(CASE WHEN award LIKE 'Rookie-Sophomore Challenge' THEN 1 ELSE 0 END) AS rookieSoph
-            FROM (SELECT DISTINCT year, award FROM `ibl_awards` WHERE name = ?) a",
-            "s",
-            $playerName
+            FROM `ibl_awards`
+            WHERE pid = ?",
+            "i",
+            $pid
         );
 
-        $this->cachedAllStarWeekendPlayerName = $playerName;
+        $this->cachedAllStarWeekendPid = $pid;
         $this->cachedAllStarWeekendCounts = [
             'allStar' => (int) ($result['allStar'] ?? 0),
             'threePoint' => (int) ($result['threePoint'] ?? 0),
@@ -198,14 +199,17 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
      *
      * @return list<AwardRow>
      */
-    public function getAwards(string $playerName): array
+    public function getAwards(int $pid): array
     {
+        if ($pid <= 0) {
+            return [];
+        }
+
         /** @var list<AwardRow> */
         return $this->fetchAll(
-            // Two players of one name can hold one award in one year; a name shows it once.
-            "SELECT year, award, name FROM `ibl_awards` WHERE name = ? GROUP BY year, award, name ORDER BY year ASC, award ASC",
-            "s",
-            $playerName
+            "SELECT * FROM `ibl_awards` WHERE pid = ? ORDER BY year ASC, award ASC, table_id ASC",
+            "i",
+            $pid
         );
     }
 

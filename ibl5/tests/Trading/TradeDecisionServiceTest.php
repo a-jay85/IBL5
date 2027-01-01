@@ -28,7 +28,7 @@ class TradeDecisionServiceTest extends TestCase
     protected function tearDown(): void
     {
         EventLogger::reset();
-        Discord::init('');
+        Discord::init(false);
         LoggerFactory::reset();
     }
 
@@ -316,7 +316,7 @@ class TradeDecisionServiceTest extends TestCase
         // Only the other GM lacks a Discord ID, so sendDM() logs a skip and returns before any network call.
         $handler = new TestHandler();
         LoggerFactory::forTesting($handler);
-        Discord::init('iblhoops.net');
+        Discord::init(true);
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['trade_from' => 'Stars', 'trade_to' => 'Metros']]);
         $offerRepo->method('deleteTradeOffer')->willReturn(true);

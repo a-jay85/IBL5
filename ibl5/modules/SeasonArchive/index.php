@@ -39,9 +39,7 @@ if ($year > 0) {
         foreach ($teamColors as $name => $data) {
             $teamIds[$name] = $data['teamid'];
         }
-        $mvpNames = array_values(array_filter(array_column($seasons, 'mvp'), static fn(string $n): bool => $n !== ''));
-        $playerIds = $repository->getPlayerIdsByNames($mvpNames);
-        echo $indexView->renderIndex($seasons, $teamColors, $playerIds, $teamIds, $repository->getTeamColorsByYear());
+        echo $indexView->renderIndex($seasons, $teamColors, $teamIds, $repository->getTeamColorsByYear());
     }
 } else {
     $seasons = $service->getAllSeasons();
@@ -50,9 +48,7 @@ if ($year > 0) {
     foreach ($teamColors as $name => $data) {
         $teamIds[$name] = $data['teamid'];
     }
-    $mvpNames = array_values(array_filter(array_column($seasons, 'mvp'), static fn(string $n): bool => $n !== ''));
-    $playerIds = $repository->getPlayerIdsByNames($mvpNames);
-    echo $indexView->renderIndex($seasons, $teamColors, $playerIds, $teamIds, $repository->getTeamColorsByYear());
+    echo $indexView->renderIndex($seasons, $teamColors, $teamIds, $repository->getTeamColorsByYear());
 }
 
 PageLayout\PageLayout::footer();

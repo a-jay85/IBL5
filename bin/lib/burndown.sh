@@ -20,11 +20,12 @@ BD_CODE_REPO="a-jay85/IBL5"
 BD_LABEL_BLOCKED="blocked"
 BD_LABEL_OUT_OF_REPO="out-of-repo"
 BD_SKIP_LABELS_JSON='["blocked","out-of-repo","deferred"]'
-# Repeat-skip park (backlog#2108). Selection skips an issue whose free-text
-# skips (why=, no skip label) fall on BD_REPEAT_SKIP_DAYS distinct days, until
-# BD_REPEAT_SKIP_COOLDOWN_DAYS after the latest one. bd_repeat_skips computes
-# the park from the ledgers on every run and writes nothing to GitHub.
-BD_REPEAT_SKIP_DAYS=2
+# Repeat-skip park (backlog#2108, backlog#2856). Selection skips an issue whose
+# free-text skips (why=, no skip label) fall in BD_REPEAT_SKIP_COUNT batches,
+# on one day or several, until BD_REPEAT_SKIP_COOLDOWN_DAYS after the latest
+# one. A failed fire (burndown-fire exit N) is not such a skip. bd_repeat_skips
+# computes the park from the ledgers on every run and writes nothing to GitHub.
+BD_REPEAT_SKIP_COUNT=2
 BD_REPEAT_SKIP_COOLDOWN_DAYS=3
 BD_WEBSITE_PATH_RE='^ibl5/(classes|modules|themes|migrations|includes|blocks|language|config|jslib|design)/|^ibl5/[^/]+\.php$'
 BD_RANKS='^P[1-4]$'
@@ -41,7 +42,7 @@ bd_die() {
 }
 
 # bd_repeat_skips: print one TSV row per parked issue on stdout:
-# issue_num, distinct free-text skip days, latest skip time, parked-until time.
+# issue_num, batches with a free-text skip, latest skip time, parked-until time.
 # Reads every ledger under $BD_REPORTS_DIR. BURNDOWN_NOW (Unix epoch seconds,
 # the same override bd_sweep_cutoff reads) replaces the clock; unset and empty
 # both mean real time. jq renders it as local time, the clock a ledger's
@@ -56,7 +57,7 @@ bd_repeat_skips() {
     done
     [ "${#ledgers[@]}" -gt 0 ] || return 0
     jq -rs --argjson nowe "$nowe" \
-        --argjson mindays "$BD_REPEAT_SKIP_DAYS" \
+        --argjson minskips "$BD_REPEAT_SKIP_COUNT" \
         --argjson cool "$BD_REPEAT_SKIP_COOLDOWN_DAYS" '
         def ep: strptime("%Y-%m-%dT%H:%M:%S") | mktime;
         ($nowe | strflocaltime("%Y-%m-%dT%H:%M:%S")) as $now |
@@ -67,22 +68,22 @@ bd_repeat_skips() {
                    and (.route // "") != "ad-hoc"
                    and (.skip_label // "") == ""
                    and ((.reason // "") | length) > 0
-                   and ((.reason // "") | test("^(skip-label|sweep:|tracked by|burndown-prompt exit|pair:|over budget)") | not))
+                   and ((.reason // "") | test("^(skip-label|sweep:|tracked by|burndown-prompt exit|pair:|over budget|burndown-fire exit [0-9])") | not))
           | {n: .issue_num, c: $c[0:19]} ]
         | group_by(.n)[]
-        | (map(.c[0:10]) | unique | length) as $d
+        | (map(.c) | unique | length) as $k
         | (map(.c) | max) as $last
-        | select($d >= $mindays)
+        | select($k >= $minskips)
         | (($last | ep) + $cool * 86400) as $until
         | select(($now | ep) < $until)
-        | [.[0].n, $d, $last, ($until | strftime("%Y-%m-%dT%H:%M:%S"))] | @tsv
+        | [.[0].n, $k, $last, ($until | strftime("%Y-%m-%dT%H:%M:%S"))] | @tsv
     ' "${ledgers[@]}" || bd_die 3 "repeat-skip ledger scan failed"
 }
 
 # bd_repeat_skip_reason <num> <parked.tsv>: the SKIP-row text for a parked
 # issue, or nothing.
 bd_repeat_skip_reason() {
-    awk -F'\t' -v n="$1" '$1==n{printf "repeat-skip: free-text skips on %s days, last %s; parked until %s\n",$2,$3,$4; exit}' "$2"
+    awk -F'\t' -v n="$1" '$1==n{printf "repeat-skip: free-text skips in %s batches, last %s; parked until %s\n",$2,$3,$4; exit}' "$2"
 }
 
 bd_init() {

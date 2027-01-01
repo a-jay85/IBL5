@@ -23,6 +23,10 @@ on:
       - '.github/workflows/e2e-tests.yml'
       - '.github/actions/setup-docker-e2e/**'
       - '.github/scripts/**'
+  # bin/master-red-watch --sweep starts this on master when the newest push run is red and a
+  # merge outside the paths list above moved the head (backlog#2767, ADR-0149 addendum).
+  # The `src` output and the concurrency group below both carry a workflow_dispatch term.
+  workflow_dispatch:
   # Two callers. Refresh mode (see the VR refresh ADR): .github/workflows/vr-refresh.yml
   # calls this workflow once per stale open visual PR with all three inputs set. Only the
   # `e2e` job does work in this mode. Regen mode: .github/workflows/update-baselines.yml
@@ -58,7 +62,8 @@ concurrency:
   # suffix that kept other labels from cancelling the regen now lives in that caller.
   # Refresh mode appends a per-PR suffix: in a called workflow github.workflow and github.ref
   # are the caller's, so without it every matrix leg would share one group and cancel the rest.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.refresh_pr && format('-vr-refresh-{0}', inputs.refresh_pr) || '' }}
+  # A red recheck run gets its own group, so it never cancels a push run on master.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.refresh_pr && '-red-recheck' || '' }}${{ inputs.refresh_pr && format('-vr-refresh-{0}', inputs.refresh_pr) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +86,7 @@ jobs:
       # NOTE: a `labeled` event intentionally does NOT set src=true. Adding any
       # label used to force the full E2E suite (api-e2e/shards/mutators) to rerun.
       # Only the Visual Regression job should respond to a label — see `baseline` below.
-      src: ${{ github.event_name == 'push' || github.event.pull_request.user.login == 'dependabot[bot]' || steps.filter.outputs.src == 'true' }}
+      src: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_pr) || github.event.pull_request.user.login == 'dependabot[bot]' || steps.filter.outputs.src == 'true' }}
       # True only for the `update-baselines` label. Gates the Visual Regression job
       # alone so applying that label reruns baseline regen without a CI storm.
       baseline: ${{ github.event.action == 'labeled' && github.event.label.name == 'update-baselines' }}
@@ -232,6 +237,7 @@ jobs:
 
   e2e:
     name: Visual Regression
+    # self-trigger-ok: commits go to the PR head branch (labelled runs) or gh-pages (GITHUB_TOKEN); on.push watches master
     needs: [changes, ci-memo-check, mirror-ready]
     if: inputs.refresh_pr || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true' || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.outputs.vr_needed != 'false')
     runs-on: ubuntu-26.04
@@ -759,7 +765,7 @@ jobs:
 
       - name: Post sticky visual-review comment
         if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
-        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: visual-review
           number: ${{ env.VRCTX_PR }}
@@ -770,7 +776,7 @@ jobs:
       - name: Post sticky manual-row screenshot comment
         if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && hashFiles('vr-manual-comment.md') != ''
         continue-on-error: true
-        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: manual-row-screenshots
           number: ${{ env.VRCTX_PR }}

@@ -158,11 +158,10 @@ class PlayerPageController
 
         // Trading card
         $playerRepository = new PlayerRepository($this->mysqliDb);
-        $playerName = $player->getName() ?? '';
-        $asg = $playerRepository->getAllStarGameCount($playerName);
-        $threepointcontests = $playerRepository->getThreePointContestCount($playerName);
-        $dunkcontests = $playerRepository->getDunkContestCount($playerName);
-        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerName);
+        $asg = $playerRepository->getAllStarGameCount($playerID);
+        $threepointcontests = $playerRepository->getThreePointContestCount($playerID);
+        $dunkcontests = $playerRepository->getDunkContestCount($playerID);
+        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerID);
 
         $contractDisplay = implode('/', $player->getRemainingContractArray());
         $html .= '<tr><td colspan="2"><h1 class="ibl-title">'
@@ -301,7 +300,7 @@ class PlayerPageController
                 PlayerStatsCardView::wrap($viewFactory->createRatingsAndSalaryView()->renderRatingsAndSalary($playerID), '', '', $colorScheme)
             ),
             PlayerPageType::AWARDS_AND_NEWS => $this->wrapInFullWidthRow(
-                PlayerStatsCardView::render($viewFactory->createAwardsAndNewsView()->renderAwardsAndNews($playerName), '', $colorScheme)
+                PlayerStatsCardView::render($viewFactory->createAwardsAndNewsView()->renderAwardsAndNews($playerID, $playerName), '', $colorScheme)
             ),
             PlayerPageType::ONE_ON_ONE => $this->wrapInFullWidthRow(
                 PlayerStatsCardView::render($viewFactory->createOneOnOneView()->renderOneOnOneResults($playerName), '', $colorScheme)

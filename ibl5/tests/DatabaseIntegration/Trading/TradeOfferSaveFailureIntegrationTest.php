@@ -26,13 +26,13 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
     {
         parent::setUp();
         $_SERVER['SERVER_NAME'] = 'localhost';
-        Discord::init('');
+        Discord::init(false);
     }
 
     protected function tearDown(): void
     {
         unset($_SERVER['SERVER_NAME']);
-        Discord::init('');
+        Discord::init(false);
         parent::tearDown();
     }
 

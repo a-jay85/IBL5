@@ -169,7 +169,9 @@ func (t *teamState) drainAndRecover(step int) {
 	for i := range t.players {
 		pid := t.players[i].PID
 		onCourt[pid] = true
-		t.minutes[pid] += float64(step)
+		if !t.undressed[pid] {
+			t.minutes[pid] += float64(step)
+		}
 	}
 	for i := range t.roster {
 		t.settlePlayer(i, onCourt[t.roster[i].PID], step)

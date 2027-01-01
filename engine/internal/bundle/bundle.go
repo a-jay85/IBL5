@@ -121,6 +121,9 @@ type Player struct {
 	// franchise N holds records 30(N-1)+1 to 30N. The bench-recovery cap
 	// (sim/energy.go) reads it. 0 on a bundle built without a .plr.
 	Ordinal int `json:"ordinal,omitempty"`
+	// StandInOrdinal marks an Ordinal the sim made up because the bundle has no
+	// .plr records (sim.withStandInOrdinals). The closing refill ignores it.
+	StandInOrdinal bool `json:"-"`
 	// Pos is the roster position text, trimmed (PG, SG, SF, PF, C). The sub
 	// ladder reads it. Empty on a bundle built without a .plr.
 	Pos string `json:"pos,omitempty"`

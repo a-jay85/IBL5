@@ -88,7 +88,7 @@ jh_case() {
         printf 'set -euo pipefail\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\nSELF_DIR=%q\n' "$(dirname "$JH_RUN")"
         for fn in automouse_branch_for_plan automouse_worktree_for_plan plan_jsb_landed \
                   hold_plan_jsb_unmerged dispose_plan_done dispose_resumed_postplan_lock \
-                  postplan_no_worktree_dispose_if_merged; do
+                  postplan_no_worktree_dispose_if_merged reap_orphan_handoffs; do
             jh_fn "$fn"
         done
         cat <<'EOS'
@@ -128,6 +128,7 @@ jh_held "claim-time"
 jh_check "claim-time: record names the commit" "$(cat "$JH_T/night/skipped/p1.md.jsb-hold")" "p1-native $JH_SHA"
 jh_check "claim-time: owner-hold line" "$(grep -cxF 'automouse-hold: task-report' "$JH_REPORT")" 1
 jh_check "claim-time: report names the commit" "$(jh_text "$JH_REPORT" "$JH_SHA")" yes
+jh_check "claim-time: report covers work that landed in another form" "$(jh_text "$JH_REPORT" 'landed in another form')" yes
 jh_check "claim-time: worktree kept" "$(jh_has "$JH_T/wts/p1/jsb-native/work.txt")" yes
 jh_check "claim-time: handoff kept" "$(jh_has "$JH_T/handoff/p1.md.json")" yes
 jh_check "claim-time: attempt count removed" "$(jh_has "$JH_T/night/queue/p1.md.attempts")" no
@@ -139,6 +140,12 @@ jh_case open 'dispose_resumed_postplan_lock p1.md "$T/lock"'
 jh_held "resumed-postplan"
 jh_case crumb 'dispose_resumed_postplan_lock p1.md "$T/lock"'
 jh_held "resumed-postplan breadcrumb"
+jh_check "breadcrumb: the handoff names its branch" \
+    "$(jq -r .branch "$JH_T/handoff/p1.md.json" 2>/dev/null)" crumb-branch
+jh_case open 'dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 claim-time other-branch'
+jh_held "other branch"
+jh_check "other branch: the handoff takes the branch and keeps the rest" \
+    "$(jq -r '.branch + " " + .worktree' "$JH_T/handoff/p1.md.json" 2>/dev/null)" "other-branch $JH_T/wts/p1"
 jh_case gone 'postplan_no_worktree_dispose_if_merged p1.md p1 post-plan-now-7'
 jh_held "merged-no-worktree"
 jh_case requeued "$JH_CLAIM"
@@ -146,6 +153,15 @@ jh_held "requeued with a hold record"
 jh_case offline "$JH_CLAIM"
 jh_held "offline"
 jh_check "offline: report says unverified" "$(jh_text "$JH_REPORT" 'jsb-native unverified:')" yes
+
+# The end-of-run cleanup keeps a held plan's handoff and drops the others.
+jh_case open "$JH_CLAIM"'; printf "{}\n" > "$HANDOFF_DIR/gone.md.json"; printf "{}\n" > "$HANDOFF_DIR/live.md.json"
+queue_entry_for_slug() { [ "$2" = live.md ]; }
+reap_orphan_handoffs'
+jh_held "cleanup"
+jh_check "cleanup: held plan's handoff kept" "$(jh_has "$JH_T/handoff/p1.md.json")" yes
+jh_check "cleanup: queued plan's handoff kept" "$(jh_has "$JH_T/handoff/live.md.json")" yes
+jh_check "cleanup: orphan removed" "$(jh_has "$JH_T/handoff/gone.md.json")" no
 
 jh_case landed "$JH_CLAIM"
 jh_done "landed"

@@ -443,6 +443,13 @@ out="$(run_heal --dry-run 2>&1)"
 h_contains "row20 dry run names the hold" "$out" "held in skipped/: plan-jsbmerged.md"
 assert_absent "row20 dry run writes no record" "$NDIR/skipped/plan-jsbmerged.md.jsb-hold"
 
+# Row 20b: with jsb-native's remote down the line says so, and does not say unmerged.
+JURL="$(jg -C "$JN" remote get-url origin)"
+jg -C "$JN" remote set-url origin "$TMP/no-such.git"
+out="$(run_heal --dry-run 2>&1)"
+jg -C "$JN" remote set-url origin "$JURL"
+h_contains "row20b names the failed fetch" "$(grep 'held in skipped/: plan-jsbmerged.md' <<< "$out")" "jsb-native unverified: fetch of origin main failed"
+
 # Row 21: a real run holds it, records the commit, and does not requeue it as stale.
 out="$(run_heal 2>&1)"
 h_contains "row21 names the hold" "$out" "held in skipped/: plan-jsbmerged.md (merged PR https://example.invalid/pull/9"

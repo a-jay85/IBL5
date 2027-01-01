@@ -615,6 +615,56 @@ echo edit > "$DEST/pjl-dirty-edit.txt"
 run_landed "$(basename "$WT")"
 h_eq "landed_dirty_branch: exit 1" 1 "$RC"
 
+# The nested checkout is level with main. The branch named after the worktree holds work.
+mknest pjl-clean-branch
+add_commit "$DEST" pjl-clean-branch.txt one
+setup git_q -C "$JSB" branch pjl-clean-branch b-pjl-clean-branch
+setup git_q -C "$DEST" checkout -q --detach origin/main
+run_landed "$(basename "$WT")"
+h_eq "landed_clean_branch: exit 1" 1 "$RC"
+h_contains "landed_clean_branch: names the branch" "$OUT" "jsb-native at: pjl-clean-branch "
+
+# The same, with the work on a branch only the handoff names.
+mknest pjl-other-branch
+add_commit "$DEST" pjl-other-branch.txt one
+setup git_q -C "$JSB" branch pjl-handoff-name b-pjl-other-branch
+setup git_q -C "$DEST" checkout -q --detach origin/main
+run_landed "$(basename "$WT")" pjl-handoff-name
+h_eq "landed_other_branch: exit 1" 1 "$RC"
+
+# One unmerged branch, checked out and named after the worktree, is one finding.
+mknest pjl-once
+add_commit "$DEST" pjl-once.txt one
+setup git_q -C "$DEST" checkout -q -b pjl-once
+run_landed "$(basename "$WT")"
+h_eq "landed_once: exit 1" 1 "$RC"
+h_eq "landed_once: one finding" 1 "$(grep -c '^jsb-native at:' <<< "$OUT")"
+
+# A worktree another plan made and this plan claimed, known by the claim key alone.
+mknest pjl-taken
+add_commit "$DEST" pjl-taken.txt one
+setup git_q -C "$PJL_MAIN" config "automouseclaim.$(basename "$WT").plan" pjl-taker
+run_landed pjl-taker
+h_eq "landed_claim_key: exit 1" 1 "$RC"
+run_landed pjl-not-taker
+h_eq "landed_claim_key: another plan is not held" 0 "$RC"
+
+# A plain jsb-native folder with a file in it. Its "HEAD" is the IBL5 repo's, so no commit is
+# recorded, and the hold clears once the folder is gone.
+mkwt pjl-plain
+mkdir -p "$DEST"
+echo stray > "$DEST/stray.txt"
+run_landed "$(basename "$WT")"
+h_eq "landed_plain_folder: exit 1" 1 "$RC"
+h_contains "landed_plain_folder: says why" "$OUT" "is not a"
+h_not_contains "landed_plain_folder: names no commit" "$OUT" "jsb-native at:"
+PJL_HOLD="$TMP/pjl-plain.md.jsb-hold"
+( . "$PJL_LIB"; jsb_native_hold_write "$PJL_HOLD" "$OUT" )
+rm -f "$DEST/stray.txt"
+rmdir "$DEST"
+run_landed "$(basename "$WT")" "" "" "$PJL_HOLD"
+h_eq "landed_plain_folder_gone: exit 0" 0 "$RC"
+
 # The worktree is gone and the branch has another name, so only the hold file knows.
 mknest pjl-held
 add_commit "$DEST" pjl-held.txt one
@@ -632,8 +682,8 @@ run_landed pjl-held "" "" "$PJL_HOLD"
 h_eq "landed_hold_commit_squashed: exit 0" 0 "$RC"
 printf 'HEAD unknown\n' > "$PJL_HOLD"
 run_landed pjl-held "" "" "$PJL_HOLD"
-h_eq "landed_hold_unknown: exit 1" 1 "$RC"
-h_contains "landed_hold_unknown: unverified" "$OUT" "jsb-native unverified: git cannot open unknown"
+h_eq "landed_hold_unknown: a later check that finds nothing clears it" 0 "$RC"
+h_eq "landed_hold_unknown: silent" "" "$OUT"
 
 # The nested checkout moved off the held commit. It passes, but the record still counts.
 mknest pjl-moved

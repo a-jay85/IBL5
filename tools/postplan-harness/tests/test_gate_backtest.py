@@ -279,6 +279,21 @@ def test_registry_covers_every_check_script():
     assert _uncovered_check_scripts(REPO_ROOT) == []
 
 
+def test_no_gate_reads_header_names_a_bare_directory():
+    # reads entries are fnmatch globs, so "bin" matches no file under bin/. A partial fix that
+    # skips a bin/ file would then count as safe. "bin/*" matches at every depth.
+    bare = []
+    for path in sorted(glob.glob(os.path.join(REPO_ROOT, "bin", "check-*"))):
+        if not os.path.isfile(path):
+            continue
+        rel = os.path.relpath(path, REPO_ROOT)
+        with open(path, encoding="utf-8") as handle:
+            spec = resolve_spec(rel, handle.read())[1]
+        bare += [(rel, token) for token in (spec.reads if spec else ())
+                 if os.path.isdir(os.path.join(REPO_ROOT, token))]
+    assert bare == []
+
+
 def test_manual_testing_corpus_gate_is_not_replayable():
     """Its corpus and recorded renders are absent from older trees, so each replay exits 2."""
     rel = "bin/check-manual-testing-gate-corpus"

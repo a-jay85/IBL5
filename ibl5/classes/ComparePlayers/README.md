@@ -1,6 +1,6 @@
 ---
 description: Side-by-side comparison of two players' ratings, current season stats, and career stats. Players are picked from a type-ahead list.
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 ---
 
 # ComparePlayers Module
@@ -189,7 +189,7 @@ if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
 
 A player with a unique name is listed by name alone. A player who shares a name is listed as `Name (retired, age 40, #10)` or `Name (active, age 29, #3906)`. The service leaves the age out when it is unknown. The `#` number is the player id, so two entries never match.
 
-Picking one of those entries compares that exact player. Typing only the shared name picks the active player.
+Picking one of those entries compares that exact player. Typing only the shared name picks the active player. When all of them are retired, or more than one is active, it picks the one with the highest player id.
 
 ## Database Fields
 

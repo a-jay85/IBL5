@@ -19,7 +19,7 @@ interface ComparePlayersServiceInterface
      * and structures it for side-by-side comparison display.
      * 
      * Each argument is a player name or a label from getPlayerLabels().
-     * A plain shared name still picks the active player.
+     * A plain shared name picks the active player, or the highest pid when several match.
      *
      * Returns null if either player doesn't exist (validation failure).
      * Returns comparison array with both players' data if valid.

@@ -187,4 +187,24 @@ test.describe('Compare Players flow', () => {
 
     await expect(page.locator('.ibl-empty-state')).toContainText('not found');
   });
+
+  // At the old w-40 width the box showed only "Mavericks Guard (retire".
+  for (const width of [1280, 390]) {
+    test(`a picked namesake label fits its box at ${width} wide`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const player1 = page.locator('#Player1');
+      const player2 = page.locator('#Player2');
+      await player1.fill('Mavericks Guard (retired, age 36, #2650)');
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      const box1 = await player1.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      expect(box1.scroll).toBeLessThanOrEqual(box1.client);
+      expect(await player2.evaluate((el) => el.clientWidth)).toBe(box1.client);
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    });
+  }
 });

@@ -53,8 +53,9 @@ if ($day < 1 || $day > 12) {
     $day = 1;
 }
 
-$repository = new FreeAgencyAdminRepository($mysqli_db, new LeagueContext());
-$processor = new FreeAgencyAdminProcessor($repository, $mysqli_db);
+$leagueContext = new LeagueContext();
+$repository = new FreeAgencyAdminRepository($mysqli_db, $leagueContext);
+$processor = new FreeAgencyAdminProcessor($repository, $mysqli_db, leagueContext: $leagueContext);
 $actionMessage = '';
 $actionCompleted = false;
 
@@ -111,8 +112,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
 }
 
-// Process the day to get offer data
-$dayData = $processor->processDay($day);
+// Process the day to get offer data. backlog#2688: the repository reads IBL offers in any
+// context, but Team lookups follow the league, so processing them in the Olympics would throw.
+$dayData = $leagueContext->isOlympics()
+    ? ['signings' => [], 'rejections' => [], 'autoRejections' => [], 'allOffers' => [], 'newsHomeText' => '', 'newsBodyText' => '', 'discordText' => '', 'processed_at' => null]
+    : $processor->processDay($day);
+
+// The empty view needs a reason. A refusal from the POST above keeps its own message.
+if ($leagueContext->isOlympics() && $actionMessage === '') {
+    $actionMessage = 'Free agency signings are not available in the Olympics.';
+}
 
 $signings = $dayData['signings'];
 $allOffers = $dayData['allOffers'];
@@ -263,7 +272,9 @@ $csrfToken = CsrfGuard::generateRawToken('free_agency_admin');
     ?></textarea>
 
     <br>
-    <?php if ($processedAt !== null || $actionCompleted): ?>
+    <?php if ($leagueContext->isOlympics()): ?>
+        <?php // No action runs in the Olympics, so no button is offered. ?>
+    <?php elseif ($processedAt !== null || $actionCompleted): ?>
         <button type="button" class="action-button-red" data-fa-admin-action="show-clear">Clear All Free Agency Offers</button>
     <?php else: ?>
         <button type="button" class="action-button" data-fa-admin-action="show-assign">Assign Free Agents to Teams and Insert News Story</button>

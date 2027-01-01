@@ -502,6 +502,8 @@ ROWS = [
      [("(8 invocation(s) scanned in 555", "(9 invocation(s) scanned in 556")], [("FAIL: 1 ", "FAIL: 2 ")]),
     ("git-name", "x\ncheck-git-name-only-quoting: files=539 statements=141711 hits=1",
      [("files=539 statements=141711", "files=540 statements=141800")], [("hits=1", "hits=2")]),
+    ("git-repo-root", "x\ncheck-git-repo-root-arg: files=539 statements=141711 hits=1",
+     [("files=539 statements=141711", "files=540 statements=141800")], [("hits=1", "hits=2")]),
     ("concurrency summary", "check-workflow-concurrency-key: scanned 51 files, 2 in-scope blocks",
      [("51 files, 2 in", "52 files, 3 in")], [("check-w", "a.yml: workflow concurrency: missing head_sha\ncheck-w")]),
     ("concurrency pass line", "a.yml: job x concurrency: no key",
@@ -2275,7 +2277,7 @@ new_ppn_case() {
         git commit -q -m init
         git push -q origin master
         git fetch -q origin
-        git worktree add -q -b feat-x "$WT" master
+        git worktree add -q -b feat-x "$WT" master  # git-cwd-ok: the subshell cds into the fixture repo first
     ) || { echo "HARNESS-SETUP: ppn fixture failed" >&2; exit 2; }
     git -C "$WT" config branch.feat-x.iblBase master
     printf 'new\n' > "$WT/NewTest.php"

@@ -9,7 +9,7 @@ namespace SimRecap;
  *
  * @phpstan-type InjuryLine array{name:string,teamAbbrev:string,injuryDescription:string,injuryGamesMissed:int}
  */
-final class InjuryLineFormatter
+final class InjuryLineBuilder
 {
     /**
      * Day header with no zero padding, for example "2009-01-04" -> "**1/4/09**".

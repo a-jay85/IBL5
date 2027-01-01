@@ -104,7 +104,7 @@ if [ "${1:-}" = "--verdict" ]; then
         exit 0
     fi
     VERDICT_PLAN="$2"
-    MAIN_CHECKOUT=$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !f {print $2; f=1}') || MAIN_CHECKOUT=""
+    MAIN_CHECKOUT=$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !f {print $2; f=1}') || MAIN_CHECKOUT="" # git-cwd-ok: --verdict judges the repo at the cwd, as the git status call below does
     MATRIX_SCRIPT="${MATRIX_SCRIPT:-$MAIN_CHECKOUT/bin/lib/plan-matrix-assertions}"
     if [ ! -f "$VERDICT_PLAN" ]; then
         MATRIX_VERDICT=skipped

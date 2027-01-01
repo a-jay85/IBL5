@@ -27,9 +27,9 @@ interface ComparePlayersViewInterface
      * - Two text inputs (Player1, Player2)
      * - Submit button
      * 
-     * @param array<int, string> $playerNames Array of all active player names
-     *     Used to populate JavaScript autocomplete suggestions
-     *     Each name is JSON-encoded and stripped of SQL escaping
+     * @param array<int, string> $playerNames Datalist entries from ComparePlayersServiceInterface::getPlayerLabels():
+     *     player names, or labels for players who share a name.
+     *     Each entry is stripped of SQL escaping and HTML-escaped
      * 
      * @return string Complete HTML form with embedded JavaScript
      *     Ready to be displayed in page output

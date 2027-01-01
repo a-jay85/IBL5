@@ -23,7 +23,6 @@ final class ComparePlayersFactory implements ModuleFactoryInterface
         $view = new \ComparePlayers\ComparePlayersView();
 
         return new \ComparePlayers\ComparePlayersController(
-            $repository,
             $service,
             $view,
             $this->services->nukeCompat()

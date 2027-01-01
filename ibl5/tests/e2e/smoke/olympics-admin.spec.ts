@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
-import { runUpdater } from '../helpers/updater';
+import { readOlympicsTeamCard, type OlympicsTeamCard } from '../helpers/olympics-team-card';
+import { runUpdater, triggerUpdater } from '../helpers/updater';
 
 // Olympics admin page — verify pipeline loads in Olympics context.
 test.describe('Olympics admin smoke tests', () => {
@@ -12,6 +13,24 @@ test.describe('Olympics admin smoke tests', () => {
     await runUpdater(page, { league: 'olympics' });
     await expect(page.locator('body')).toContainText('Olympics');
     await assertNoPhpErrors(page, 'on Olympics pipeline');
+  });
+
+  test('updater press keeps card games back correct', async ({ page, request }) => {
+    const output = await triggerUpdater(request, { league: 'olympics' });
+    expect(output).toContain('The Olympics standings table has been updated.');
+
+    const cards: OlympicsTeamCard[] = [];
+    for (const teamid of [1, 2, 3, 4]) {
+      cards.push(await readOlympicsTeamCard(page, teamid));
+    }
+
+    // Played games in the tracked Olympics.sch. An updater that stores 0.0 for everyone fails here.
+    expect(cards).toEqual([
+      { wins: 4, losses: 0, group: 'Group A', gamesBack: 0 },
+      { wins: 2, losses: 2, group: 'Group A', gamesBack: 2 },
+      { wins: 0, losses: 3, group: 'Group B', gamesBack: 1 },
+      { wins: 1, losses: 2, group: 'Group B', gamesBack: 0 },
+    ]);
   });
 
   test('runUpdater times out when no POST reaches the named script', async ({ page }) => {

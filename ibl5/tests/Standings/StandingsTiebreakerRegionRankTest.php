@@ -30,35 +30,34 @@ class StandingsTiebreakerRegionRankTest extends TestCase
         self::assertSame([3, 1], $this->rank($rows, 'Group A', true));
     }
 
-    public function testRegionRankOrdersByGamesBackFirst(): void
+    public function testRegionRankOrdersByWinPctFirst(): void
     {
         $rows = [
-            self::row(1, 'Group A', '', '2.0', '2.0', '0.900', 0, 9),
-            self::row(2, 'Group A', '', '0.0', '0.0', '0.100', 0, 1),
+            self::row(1, 'Group A', '', '0.0', '0.0', '0.100', 0, 1),
+            self::row(2, 'Group A', '', '2.0', '2.0', '0.900', 0, 9),
         ];
 
         self::assertSame([2, 1], $this->rank($rows, 'Group A', true));
     }
 
-    public function testRegionRankUsesConferenceGamesBackForConferences(): void
+    public function testRankRegionIgnoresGamesBackWhenGamesPlayedDiffer(): void
     {
         $rows = [
-            self::row(1, 'Group A', 'Pool 1', '2.0', '0.0', '0.500', 0, 5),
-            self::row(2, 'Group A', 'Pool 1', '0.0', '2.0', '0.500', 0, 5),
+            self::row(2, 'Group A', '', '-0.5', '-0.5', '0.750', 0, 3),
+            self::row(1, 'Group A', '', '0.0', '0.0', '1.000', 0, 1),
         ];
 
-        self::assertSame([2, 1], $this->rank($rows, 'Group A', true));
-        self::assertSame([1, 2], $this->rank($rows, 'Pool 1', false));
+        self::assertSame([1, 2], $this->rank($rows, 'Group A', true));
     }
 
-    public function testRegionRankBreaksGamesBackTieByWinPct(): void
+    public function testRegionRankFiltersByDivisionForDivisionRanks(): void
     {
         $rows = [
-            self::row(1, 'Group A', '', '0.0', '0.0', '0.400', 0, 5),
-            self::row(2, 'Group A', '', '0.0', '0.0', '0.600', 0, 5),
+            self::row(1, 'Group A', 'Pool 1', '0.0', '0.0', '0.400', 0, 4),
+            self::row(2, 'Group A', 'Pool 2', '0.0', '0.0', '0.600', 0, 6),
         ];
 
-        self::assertSame([2, 1], $this->rank($rows, 'Group A', true));
+        self::assertSame([1], $this->rank($rows, 'Pool 1', false));
     }
 
     public function testRegionRankBreaksWinPctTieByClinchTier(): void
@@ -79,6 +78,16 @@ class StandingsTiebreakerRegionRankTest extends TestCase
         ];
 
         self::assertSame([2, 1], $this->rank($rows, 'Group A', true));
+    }
+
+    public function testRegionRankPutsUnplayedTeamAheadOfWinlessTeam(): void
+    {
+        $rows = [
+            self::row(3, 'Group A', '', '0.0', '0.0', '0.000', 0, 0, 2),
+            self::row(7, 'Group A', '', '0.0', '0.0', '0.000', 0, 0, 0),
+        ];
+
+        self::assertSame([7, 3], $this->rank($rows, 'Group A', true));
     }
 
     public function testRegionRankBreaksFullTieByTeamid(): void
@@ -112,6 +121,7 @@ class StandingsTiebreakerRegionRankTest extends TestCase
         string $pct,
         int $clinchedPlayoffs,
         int $wins,
+        int $losses = 0,
     ): array {
         return [
             'teamid' => $teamid, 'team_name' => '', 'league_record' => '', 'pct' => $pct,
@@ -120,7 +130,7 @@ class StandingsTiebreakerRegionRankTest extends TestCase
             'conf_magic_number' => 0, 'div_magic_number' => 0,
             'clinched_conference' => 0, 'clinched_division' => 0,
             'clinched_playoffs' => $clinchedPlayoffs, 'clinched_league' => 0,
-            'wins' => $wins, 'homeGames' => 0, 'awayGames' => 0,
+            'wins' => $wins, 'losses' => $losses, 'homeGames' => 0, 'awayGames' => 0,
             'conference' => $conference, 'division' => $division, 'color1' => '', 'color2' => '',
         ];
     }

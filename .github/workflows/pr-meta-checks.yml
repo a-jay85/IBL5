@@ -168,6 +168,13 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: bin/check-doc-counts --since=HEAD^1
 
+      # --- line-number-ref gate: on-touch only. Fails when a PR adds a doc line or
+      # a bin/ comment that cites a line number of a bin/ script (backlog#2402).
+      # Hard gate. HEAD^1 for the same reason as the doc-count gate above. ---
+      - name: Run bin/check-doc-line-number-refs (added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: bin/check-doc-line-number-refs --since=HEAD^1
+
       # --- PR body shape gate: UNCONDITIONAL (no path filter). Must run on every
       # PR regardless of which files changed — a prose ## Manual Testing section
       # is invisible to pr_manual_testing_clearance in bin/lib/pr-armable.sh and

@@ -16,6 +16,7 @@ use Trading\Contracts\BuyoutLedgerRepositoryInterface;
 use Trading\TradeItemType;
 use Trading\TradeOffer;
 use Trading\TradeValidator;
+use League\JsbConstants;
 use Season\Season;
 use Discord\Discord;
 use Validation\ValidationError;
@@ -420,7 +421,9 @@ class TradeOfferTest extends TestCase
         $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $offerRepository->expects($this->never())->method('insertTradeItem');
 
-        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
+        // Both rows sit on one side, so that side's team owns the asset.
+        $owner = $switchCounter === 0 ? 2 : 1;
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId($owner), false)
             ->createTradeOffer($tradeData);
 
         $this->assertSame(['success' => false, 'error' => TradeOffer::REPEATED_ASSET_ERROR], $result);
@@ -435,6 +438,27 @@ class TradeOfferTest extends TestCase
         ];
     }
 
+    /** @return array<string, array{string, string}> */
+    public static function assetRefusalMessages(): array
+    {
+        return [
+            'missing asset' => [TradeOffer::MISSING_ASSET_ERROR, 'is not a real player or draft pick.'],
+            'unowned asset' => [TradeOffer::UNOWNED_ASSET_ERROR, 'no longer belongs to the team sending it.'],
+            'repeated asset' => [TradeOffer::REPEATED_ASSET_ERROR, 'is checked more than once.'],
+        ];
+    }
+
+    /** The trade form is already fresh when the GM reads these, so none asks for a reload. */
+    #[DataProvider('assetRefusalMessages')]
+    public function testAssetRefusalPutsTheNextStepOnItsOwnLine(string $message, string $reasonEnd): void
+    {
+        $lines = explode("\n", $message);
+
+        $this->assertCount(2, $lines);
+        $this->assertStringEndsWith($reasonEnd, $lines[0]);
+        $this->assertSame('Check your players and picks, then send the offer again.', $lines[1]);
+    }
+
     /**
      * @param array<int, string> $index
      * @param array<int, string> $type
@@ -442,21 +466,27 @@ class TradeOfferTest extends TestCase
     #[DataProvider('differentAssets')]
     public function testSavesDifferentAssetsFromOneSide(array $index, array $type): void
     {
-        $this->assertSavesTwoRows(2, $index, $type);
+        $this->assertSavesTwoRows($index, $type);
     }
 
-    public function testSavesTheSamePlayerOnceOnEachSide(): void
+    /** Only one team can hold the player, so the other side's row is refused as not theirs. */
+    public function testRefusesTheSamePlayerCheckedOnBothSides(): void
     {
-        $this->assertSavesTwoRows(1, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']);
+        $tradeData = $this->makeTradeData(1, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = [0 => '100', 1 => '100'];
+        $tradeData['type'] = [0 => '1', 1 => '1'];
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(1)]);
     }
 
     /**
      * @param array<int, string> $index
      * @param array<int, string> $type
      */
-    private function assertSavesTwoRows(int $switchCounter, array $index, array $type): void
+    private function assertSavesTwoRows(array $index, array $type): void
     {
-        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData = $this->makeTradeData(2, 2);
         $tradeData['check'] = [0 => 'on', 1 => 'on'];
         $tradeData['index'] = $index;
         $tradeData['type'] = $type;
@@ -521,7 +551,13 @@ class TradeOfferTest extends TestCase
         );
         $cashHandler->method('insertCashTradeData')->willReturn(true);
         $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn(1);
+        $commonRepo->method('getTidFromTeamname')->willReturnCallback(
+            static fn (string $name): ?int => match ($name) {
+                'Lakers' => 1,
+                'Celtics' => 2,
+                default => null,
+            }
+        );
 
         return $this->makeTradeOffer(
             $offerRepository,
@@ -538,11 +574,13 @@ class TradeOfferTest extends TestCase
     {
         $assetRepository = self::createStub(TradeAssetRepositoryInterface::class);
         $assetRepository->method('getPlayerById')->willReturnCallback(
-            static fn (int $pid): ?array => $pid === 100 ? ['name' => 'Real Player', 'pos' => 'PG'] : null
+            static fn (int $pid): ?array => $pid === 100
+                ? ['name' => 'Real Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]
+                : null
         );
         $assetRepository->method('getDraftPickById')->willReturnCallback(
             static fn (int $pickId): ?array => $pickId === 200
-                ? ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => null]
+                ? ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => null, 'owner_teamid' => 2]
                 : null
         );
 
@@ -550,13 +588,11 @@ class TradeOfferTest extends TestCase
     }
 
     /** Both lookups find a row, so only the posted type can cause a refusal. */
-    private function assetsForEveryId(): TradeAssetRepositoryInterface
+    private function assetsForEveryId(int $owner = 1): TradeAssetRepositoryInterface
     {
         $assetRepository = self::createStub(TradeAssetRepositoryInterface::class);
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Real Player', 'pos' => 'PG']);
-        $assetRepository->method('getDraftPickById')->willReturn(
-            ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => null]
-        );
+        $assetRepository->method('getPlayerById')->willReturn($this->playerRow($owner));
+        $assetRepository->method('getDraftPickById')->willReturn($this->pickRow($owner));
 
         return $assetRepository;
     }
@@ -598,7 +634,7 @@ class TradeOfferTest extends TestCase
 
         $offerRepository->method('insertTradeItem')->willReturn(1);
         $assetRepository->method('getDraftPickById')->willReturn(null);
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
 
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($tradeData);
@@ -623,7 +659,7 @@ class TradeOfferTest extends TestCase
         $commonRepo->method('getTidFromTeamname')->willReturn(1);
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
@@ -646,7 +682,7 @@ class TradeOfferTest extends TestCase
         $commonRepo->method('getTidFromTeamname')->willReturn(1);
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
@@ -678,10 +714,171 @@ class TradeOfferTest extends TestCase
         $tradeData['contract'] = [0 => '500', 1 => '600'];
 
         $offerRepository->expects($this->exactly(2))->method('insertTradeItem')->willReturn(1);
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
 
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($tradeData);
+
+        $this->assertTrue($result['success']);
+    }
+
+    // ── Asset ownership ──────────────────────────────────────────
+
+    public function testOfferWithAnotherTeamsPlayerIsRefused(): void
+    {
+        $this->assertOwnershipRefusal($this->makeOnePlayerTradeData(), [100 => $this->playerRow(2)]);
+    }
+
+    public function testOfferWithAnotherTeamsPickIsRefused(): void
+    {
+        $tradeData = $this->makeOnePlayerTradeData();
+        $tradeData['type'] = [0 => '0'];
+        $tradeData['index'] = [0 => '200'];
+
+        $this->assertOwnershipRefusal($tradeData, [], [200 => $this->pickRow(2)]);
+    }
+
+    public function testOfferWithAWaivedPlayerIsRefused(): void
+    {
+        $this->assertOwnershipRefusal(
+            $this->makeOnePlayerTradeData(),
+            [100 => $this->playerRow(1, JsbConstants::WAIVERS_ORDINAL + 1)],
+        );
+    }
+
+    public function testPlayerAtTheWaiversOrdinalIsSaved(): void
+    {
+        $this->assertOfferIsSaved(
+            $this->makeOnePlayerTradeData(),
+            [100 => $this->playerRow(1, JsbConstants::WAIVERS_ORDINAL)],
+        );
+    }
+
+    public function testPlayerWithoutAnOrdinalIsRefused(): void
+    {
+        $this->assertOwnershipRefusal($this->makeOnePlayerTradeData(), [100 => $this->playerRow(1, null)]);
+    }
+
+    public function testListeningSideAssetMustBelongToTheListeningTeam(): void
+    {
+        $tradeData = $this->makeTradeData(0, 1);
+        $tradeData['check'] = [0 => 'on'];
+        $tradeData['type'] = [0 => '1'];
+        $tradeData['index'] = [0 => '100'];
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(1)]);
+    }
+
+    public function testUnknownOfferingTeamCannotSendAFreeAgent(): void
+    {
+        $tradeData = $this->makeOnePlayerTradeData();
+        $tradeData['offeringTeam'] = 'Nobody';
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(0)]);
+    }
+
+    public function testOfferToAnUnknownTeamIsRefused(): void
+    {
+        $tradeData = $this->makeOnePlayerTradeData();
+        $tradeData['listeningTeam'] = 'Nobody';
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(1)]);
+    }
+
+    public function testOneUnownedRowRefusesTheWholeOffer(): void
+    {
+        $tradeData = $this->makeTradeData(2, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['type'] = [0 => '1', 1 => '1'];
+        $tradeData['index'] = [0 => '100', 1 => '101'];
+
+        $this->assertOwnershipRefusal($tradeData, [100 => $this->playerRow(1), 101 => $this->playerRow(2)]);
+    }
+
+    public function testOwnedPlayerAndPickOnBothSidesAreSaved(): void
+    {
+        $tradeData = $this->makeTradeData(2, 4);
+        $tradeData['check'] = [0 => 'on', 1 => 'on', 2 => 'on', 3 => 'on'];
+        $tradeData['type'] = [0 => '1', 1 => '0', 2 => '1', 3 => '0'];
+        $tradeData['index'] = [0 => '100', 1 => '200', 2 => '101', 3 => '201'];
+
+        $this->assertOfferIsSaved(
+            $tradeData,
+            [100 => $this->playerRow(1), 101 => $this->playerRow(2)],
+            [200 => $this->pickRow(1), 201 => $this->pickRow(2)],
+        );
+    }
+
+    public function testMissingAssetKeepsItsOwnError(): void
+    {
+        $tradeData = $this->makeTradeData(2, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['type'] = [0 => '1', 1 => '1'];
+        $tradeData['index'] = [0 => '100', 1 => '999'];
+
+        $this->assertRefusedForMissingAsset($tradeData, $this->assetsHolding([100 => $this->playerRow(1)]), false);
+    }
+
+    /** @return array{name: string, pos: string, teamid: int, ordinal: int|null} */
+    private function playerRow(int $teamId, ?int $ordinal = 1): array
+    {
+        return ['name' => 'Player', 'pos' => 'PG', 'teamid' => $teamId, 'ordinal' => $ordinal];
+    }
+
+    /** @return array{teampick: string, year: string, round: string, notes: null, owner_teamid: int} */
+    private function pickRow(int $ownerTeamId): array
+    {
+        return ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => null, 'owner_teamid' => $ownerTeamId];
+    }
+
+    /**
+     * @param array<int, array{name: string, pos: string, teamid: int, ordinal: int|null}> $players
+     * @param array<int, array{teampick: string, year: string, round: string, notes: null, owner_teamid: int}> $picks
+     */
+    private function assetsHolding(array $players, array $picks = []): TradeAssetRepositoryInterface
+    {
+        $assetRepository = self::createStub(TradeAssetRepositoryInterface::class);
+        $assetRepository->method('getPlayerById')->willReturnCallback(
+            static fn (int $pid): ?array => $players[$pid] ?? null
+        );
+        $assetRepository->method('getDraftPickById')->willReturnCallback(
+            static fn (int $pickId): ?array => $picks[$pickId] ?? null
+        );
+
+        return $assetRepository;
+    }
+
+    /**
+     * Lakers are team 1, Celtics team 2, and every other name is unknown.
+     *
+     * @param array{offeringTeam: string, listeningTeam: string, switchCounter: int, fieldsCounter: int, check: array<int, string|null>, index: array<int, string>, type: array<int, string>, contract: array<int, string>, userSendsCash: array<int, int>, partnerSendsCash: array<int, int>} $tradeData
+     * @param array<int, array{name: string, pos: string, teamid: int, ordinal: int|null}> $players
+     * @param array<int, array{teampick: string, year: string, round: string, notes: null, owner_teamid: int}> $picks
+     */
+    private function assertOwnershipRefusal(array $tradeData, array $players, array $picks = []): void
+    {
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsHolding($players, $picks), false)
+            ->createTradeOffer($tradeData);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(TradeOffer::UNOWNED_ASSET_ERROR, $result['error'] ?? null);
+    }
+
+    /**
+     * @param array{offeringTeam: string, listeningTeam: string, switchCounter: int, fieldsCounter: int, check: array<int, string|null>, index: array<int, string>, type: array<int, string>, contract: array<int, string>, userSendsCash: array<int, int>, partnerSendsCash: array<int, int>} $tradeData
+     * @param array<int, array{name: string, pos: string, teamid: int, ordinal: int|null}> $players
+     * @param array<int, array{teampick: string, year: string, round: string, notes: null, owner_teamid: int}> $picks
+     */
+    private function assertOfferIsSaved(array $tradeData, array $players, array $picks = []): void
+    {
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsHolding($players, $picks), false)
+            ->createTradeOffer($tradeData);
 
         $this->assertTrue($result['success']);
     }
@@ -737,7 +934,7 @@ class TradeOfferTest extends TestCase
         $tradeData['offeringTeam'] = 'Lakers';
         $tradeData['listeningTeam'] = 'Lakers';
 
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($tradeData);
 
@@ -801,7 +998,7 @@ class TradeOfferTest extends TestCase
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
         // Null discord — should not throw
-        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG', 'teamid' => 1, 'ordinal' => 1]);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 

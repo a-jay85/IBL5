@@ -586,6 +586,12 @@ if [ "$1" = "remove" ] || [ "$1" = "rm" ]; then
         exit 1
     fi
     rm -f "$QUEUE_DIR/$ENTRY" "$QUEUE_DIR/${TARGET}.attempts" "$QUEUE_DIR/${TARGET}.failure" "$QUEUE_DIR/${TARGET}.cap-refunds" "$QUEUE_DIR/${TARGET}.prefire-refunds" "$QUEUE_DIR/${TARGET}.force-override"
+    # A requeued plan that was held for unlanded jsb-native work still has its hold record,
+    # and the runner keeps the handoff while that record exists. Drop both, or a later plan
+    # with this filename inherits them.
+    if [ -e "$SKIPPED_DIR/${TARGET}.jsb-hold" ]; then
+        rm -f "$SKIPPED_DIR/${TARGET}.jsb-hold" "$NIGHTLY_DIR/handoff/${TARGET}.json"
+    fi
     queue_unlock "$QUEUE_DIR"
     echo "Removed from queue: $TARGET (original plan in $PLANS_DIR is untouched)"
     echo ""

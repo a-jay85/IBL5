@@ -883,6 +883,31 @@ C16SSTUB
     want "case16s failing post is logged as spooled" "$(cat "$C16S/log")" "Skip error post undeliverable (spooled)."
     echo 0 > "$C16S/stub-rc"
 
+    # A skip inside $(...) reaches the post through its file, which is then gone.
+    : > "$C16S_CALLS"
+    (
+        set -euo pipefail
+        # shellcheck disable=SC2034
+        SELF_DIR="$C16S/bin/automouse"; LOG="$C16S/log"; STOP_DM_ARMED=1; NIGHTLY_DIR="$C16S"
+        note_failure() { :; }
+        # shellcheck disable=SC1090
+        . "$SKIPS"
+        out=$(note_skip_to_file "Plan c was skipped."; note_skip_to_file "Plan d was skipped."; echo claimed)
+        [ "$out" = claimed ]
+        collect_skip_note_file
+        collect_skip_note_file
+        send_skip_errors
+    ) 2>/dev/null || h_fail "case16s subshell skip: the sender exited nonzero"
+    check "case16s subshell skips go out in one post" test "$(grep -c '^ARGV: ' "$C16S_CALLS" || true)" = 1
+    want "case16s subshell skip: plan c is named" "$(cat "$C16S_CALLS")" "- Plan c was skipped."
+    check "case16s subshell skip: plan d is named once" test "$(grep -cF -- '- Plan d was skipped.' "$C16S_CALLS" || true)" = 1
+    check "case16s subshell skip: the note file is removed" \
+        test -z "$(find "$C16S" -maxdepth 1 -name '.skipnotes-*')"
+    c16s_collect_ln=$(grep -n '^    collect_skip_note_file || true$' "$RUNNER_SRC" | cut -d: -f1)
+    c16s_write_ln=$(grep -n '^    write_stop_file "\$stop_rc"$' "$RUNNER_SRC" | cut -d: -f1)
+    check "case16s cleanup collects the note file before it writes the stop file" \
+        test "${c16s_collect_ln:-999999}" -lt "${c16s_write_ln:-0}"
+
     c16s_call_ln=$(grep -n '^    send_skip_errors$' "$RUNNER_SRC" | cut -d: -f1)
     c16s_stop_ln=$(grep -n 'send_stop_dm "\$stop_rc"' "$RUNNER_SRC" | cut -d: -f1)
     c16s_launch_ln=$(grep -n '^    launch_skip_fixers || true$' "$RUNNER_SRC" | cut -d: -f1)

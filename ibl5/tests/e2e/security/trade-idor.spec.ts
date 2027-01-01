@@ -463,7 +463,7 @@ authTest.describe('Trade submit refuses an oversized row count', () => {
     });
 
     const message =
-      'Your trade offer was not sent because the form data was not valid. Reload the trade page and try again.';
+      'Your trade offer was not sent because the form data was not valid.\nPick your players and picks again, then send the offer.';
     expect(new URL(response.url()).searchParams.get('error')).toBe(message);
     expect(await response.text()).toContain(message);
   });

@@ -1,0 +1,80 @@
+[
+  {
+    "module": "trading",
+    "viewport": "desktop",
+    "title": "trading",
+    "index": 1,
+    "count": 3,
+    "kind": "spot",
+    "region": "top, y 183-642 px",
+    "beforeFile": "changed/trading.1.before.png",
+    "afterFile": "changed/trading.1.after.png",
+    "sideFile": "changed/trading.1.side.png",
+    "stackFile": "changed/trading.1.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "desktop",
+    "title": "trading",
+    "index": 2,
+    "count": 3,
+    "kind": "spot",
+    "region": "middle, y 786-1012 px",
+    "beforeFile": "changed/trading.2.before.png",
+    "afterFile": "changed/trading.2.after.png",
+    "sideFile": "changed/trading.2.side.png",
+    "stackFile": "changed/trading.2.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "desktop",
+    "title": "trading",
+    "index": 3,
+    "count": 3,
+    "kind": "spot",
+    "region": "bottom, y 1039-2598 px",
+    "beforeFile": "changed/trading.3.before.png",
+    "afterFile": "changed/trading.3.after.png",
+    "sideFile": "changed/trading.3.side.png",
+    "stackFile": "changed/trading.3.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "mobile",
+    "title": "trading-mobile",
+    "index": 1,
+    "count": 3,
+    "kind": "spot",
+    "region": "top, y 115-643 px",
+    "beforeFile": "changed/trading-mobile.1.before.png",
+    "afterFile": "changed/trading-mobile.1.after.png",
+    "sideFile": "changed/trading-mobile.1.side.png",
+    "stackFile": "changed/trading-mobile.1.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "mobile",
+    "title": "trading-mobile",
+    "index": 2,
+    "count": 3,
+    "kind": "spot",
+    "region": "top, y 826-1106 px",
+    "beforeFile": "changed/trading-mobile.2.before.png",
+    "afterFile": "changed/trading-mobile.2.after.png",
+    "sideFile": "changed/trading-mobile.2.side.png",
+    "stackFile": "changed/trading-mobile.2.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "mobile",
+    "title": "trading-mobile",
+    "index": 3,
+    "count": 3,
+    "kind": "spot",
+    "region": "bottom, y 1133-2962 px",
+    "beforeFile": "changed/trading-mobile.3.before.png",
+    "afterFile": "changed/trading-mobile.3.after.png",
+    "sideFile": "changed/trading-mobile.3.side.png",
+    "stackFile": "changed/trading-mobile.3.stack.png"
+  }
+]

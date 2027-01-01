@@ -11,7 +11,7 @@ last_verified: 2027-01-01
 
 ## Context
 
-A citation of the shape `<script>:N` goes stale on the next edit above that line, and nothing checked it. Backlog issue [backlog#2402](https://github.com/a-jay85/IBL5-backlog/issues/2402) lists three occurrences: the post-plan skill doc `.claude/skills/post-plan/_phase-2-conflict-resolution.md` (example) (removed since), a comment in `bin/automouse/skip-classify`, and ADR `0111`. The regex the issue proposed reads markdown only and catches just the first. A run of the gate over the whole tree on 2027-01-01 found `34` citations in markdown (`26` with a colon, `7` in the form `lines N`, `1` in the form `line N of`) and `32` in script comments.
+A citation of the shape `<script>:N` goes stale on the next edit above that line, and nothing checked it. Backlog issue [backlog#2402](https://github.com/a-jay85/IBL5-backlog/issues/2402) lists three occurrences: the post-plan skill's conflict-resolution doc (removed since), a comment in `bin/automouse/skip-classify`, and ADR `0111`. The regex the issue proposed reads markdown only and catches just the first. A run of the gate over the whole tree on 2027-01-01 found `34` citations in markdown (`26` with a colon, `7` in the form `lines N`, `1` in the form `line N of`) and `32` in script comments.
 
 ## Decision
 

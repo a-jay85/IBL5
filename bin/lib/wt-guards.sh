@@ -4,8 +4,12 @@
 # Usage: source "$(dirname "$0")/lib/wt-guards.sh"  (from bin/)
 #        source "$REPO_ROOT/bin/lib/wt-guards.sh"    (from elsewhere)
 
-# Returns 0 when a detached post-plan run is loaded in launchd for this worktree.
-# Its label is com.ibl5.postplan-now-<SAFE_SLUG>-<YYYYmmdd-HHMMSS>-<pid>, SAFE_SLUG being
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-lock.sh"
+
+# Returns 0 when a post-plan run holds this worktree's post-plan-now.lock, or when a detached
+# post-plan run is loaded in launchd for it. A `--foreground` run has only the lock.
+# The label is com.ibl5.postplan-now-<SAFE_SLUG>-<YYYYmmdd-HHMMSS>-<pid>, SAFE_SLUG being
 # the branch name with every run of chars outside [A-Za-z0-9._-] flattened to "-". The
 # harness `run` wrapper cd's to the harness dir, so only the caffeinate wrapper's cwd shows
 # the worktree: the label is the reliable signal. Both the branch-derived and the
@@ -14,6 +18,8 @@
 has_live_postplan_run() {
     local wt_path="${1%/}" branch snap label slug
     local -a slugs=()
+    # rc 2 (git cannot read the dir) falls through to the labels, so orphan dirs stay cleanable.
+    wtlock_wt_live "$wt_path" >/dev/null && return 0
     slugs[0]=$(basename "$wt_path")
     branch=$(git -C "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     if [ -n "$branch" ] && [ "$branch" != HEAD ]; then
@@ -248,21 +254,28 @@ kill_leaked_orphans() {
 
 # Check if any process has its working directory inside the worktree.
 # Returns 0 (active) or 1 (safe to modify).
+# is_worktree_in_use <wt_path> [ignore_pids]: ignore_pids is a whitespace list of
+# processes that do not count. A dry run passes the ones a real run would stop.
 is_worktree_in_use() {
-    local wt_path="${1%/}"
+    local wt_path="${1%/}" ignore="${2:-}"
     if has_live_postplan_run "$wt_path"; then
         return 0
     fi
     # lsof -d cwd lists every process's current working directory.
     # Fast: only checks the cwd file descriptor, not all open files.
-    # -Fn prints one `n<path>` line per cwd (safe for paths with spaces). Match
+    # -Fpn prints `p<pid>` then `n<path>` per cwd (safe for paths with spaces). Match
     # literally: the path itself or anything under it (path + "/"). A bare
     # substring match let sibling `feat-bar` block cleanup of `feat`. The path
     # goes via ENVIRON, not -v, so awk does not interpret backslash escapes.
     # awk reads all input (no early exit) so lsof never takes SIGPIPE under pipefail.
-    lsof -d cwd -Fn 2>/dev/null | WTG_P="$wt_path" awk '
-        BEGIN { p = ENVIRON["WTG_P"]; pl = length(p) }
-        substr($0, 1, 1) == "n" {
+    lsof -d cwd -Fpn 2>/dev/null | WTG_P="$wt_path" WTG_IGNORE="$ignore" awk '
+        BEGIN {
+            p = ENVIRON["WTG_P"]; pl = length(p)
+            c = split(ENVIRON["WTG_IGNORE"], ids, /[ \t\n]+/)
+            for (i = 1; i <= c; i++) if (ids[i] != "") skip[ids[i]] = 1
+        }
+        substr($0, 1, 1) == "p" { pid = substr($0, 2) }
+        substr($0, 1, 1) == "n" && !(pid in skip) {
             n = substr($0, 2)
             if (n == p || substr(n, 1, pl + 1) == p "/") found = 1
         }
@@ -385,6 +398,155 @@ nested_jsb_native_keep_reason() {
     if [ "$loose" != "0" ]; then
         echo "$loose jsb-native commit(s) on no branch"
     fi
+    return 0
+}
+
+# nested_checkout_keep_reason <dir>: print why a directory must be kept for what
+# sits below its top level; print nothing when no other checkout and no loose
+# jsb-native work is in there. Always returns 0. Any nested checkout is a keep
+# reason, ours or not: a caller only removes the folder as a whole.
+# <dir>/jsb-native is left to nested_jsb_native_keep_reason <dir>.
+nested_checkout_keep_reason() {
+    local dir="${1%/}" hits hit reason
+    # HEAD finds a bare repository, which has no .git entry.
+    if ! hits=$(find "$dir" -mindepth 1 \( -name .git -print -prune \) \
+            -o \( \( -name HEAD -o -name jsb-native \) -print \) 2>/dev/null); then
+        echo "cannot tell what is inside it (part of it is unreadable)"
+        return 0
+    fi
+    while IFS= read -r hit; do
+        case "$hit" in
+            "$dir/.git" | "$dir/jsb-native" | "$dir/jsb-native/.git") ;;
+            */.git)
+                echo "another checkout lives inside it (${hit%/.git})"
+                return 0
+                ;;
+            */HEAD)
+                if [ -d "${hit%/HEAD}/objects" ] && [ -d "${hit%/HEAD}/refs" ]; then
+                    echo "a bare repository lives inside it (${hit%/HEAD})"
+                    return 0
+                fi
+                ;;
+            */jsb-native)
+                reason="$(nested_jsb_native_keep_reason "${hit%/jsb-native}")"
+                if [ -n "$reason" ]; then
+                    echo "$reason (${hit%/jsb-native})"
+                    return 0
+                fi
+                ;;
+        esac
+    done <<< "$hits"
+    return 0
+}
+
+# linked_record_is_live <dir> [gone]: succeed when the worktree record that <dir>/.git
+# names belongs to a worktree that still exists and uses that record. True for a
+# copy of a live worktree. False for a moved worktree and for a second record of
+# one path, both of which `git worktree prune` drops. Fails when git cannot say.
+# <gone> lists worktrees, one path per line, that a dry run would have removed by
+# now. A record of one of those counts as dropped.
+linked_record_is_live() {
+    local admin home home_admin gone
+    admin=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    home=$(cat "$admin/gitdir" 2>/dev/null) || return 1
+    case "$home" in
+        '') return 1 ;;
+        /*) ;;
+        *) home="$admin/$home" ;;
+    esac
+    [ -e "$home" ] || return 1
+    home_admin=$(git -C "${home%/.git}" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    [ "$home_admin" -ef "$admin" ] || return 1
+    while IFS= read -r gone; do
+        [ -n "$gone" ] && [ "$gone" -ef "${home%/.git}" ] && return 1
+    done <<< "${2:-}"
+    return 0
+}
+
+# orphan_dir_keep_reason <dir> <repo_root> [gone]: print why bin/cleanup must keep a
+# directory that git does not list as a worktree of <repo_root>; print nothing
+# when it is this checkout's leftover. Always returns 0. A second clone beside
+# the main checkout shares IBL5-worktrees, so "not in my list" is no proof of
+# ownership (backlog#2530). Anything that cannot be proven is a keep reason.
+# <gone> goes to linked_record_is_live.
+orphan_dir_keep_reason() {
+    local dir="${1%/}" root="${2%/}" common ptr base owner sib sib_common
+    local registered line parent
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+    if [ -z "$common" ]; then
+        echo "cannot tell which repository owns it (git failed in $root)"
+        return 0
+    fi
+    # A slashed branch name (feat/foo) nests its worktree one level down, so
+    # git does not list the parent folder although live work sits inside it.
+    if ! registered=$(git -C "$root" worktree list --porcelain 2>/dev/null); then
+        echo "cannot tell what is inside it (git worktree list failed in $root)"
+        return 0
+    fi
+    # A real run prunes stale records before it asks and a dry run keeps them, so
+    # a record git marks prunable is no live worktree here.
+    registered=$(awk 'BEGIN { RS = ""; FS = "\n" } !/\nprunable/ { print $1 }' <<< "$registered")
+    while IFS= read -r line; do
+        [[ "$line" == 'worktree '* ]] || continue
+        parent="${line#worktree }"
+        while [[ "$parent" == /*/* ]]; do
+            parent="${parent%/*}"
+            if [ "$parent" -ef "$dir" ]; then
+                echo "a registered worktree lives inside it (${line#worktree })"
+                return 0
+            fi
+        done
+    done <<< "$registered"
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+        if [ -d "$dir/.git" ]; then
+            echo "it is a standalone clone"
+            return 0
+        fi
+        ptr=$(sed -n '1s/^gitdir: //p' "$dir/.git" 2>/dev/null || true)
+        case "$ptr" in
+            '') echo "cannot tell which repository owns it (its .git file names no gitdir)"; return 0 ;;
+            /*) ;;
+            *) ptr="$dir/$ptr" ;;
+        esac
+        # A linked worktree points at <git dir>/worktrees/<id>.
+        base="${ptr%/*}"
+        owner="${base%/*}"
+        if [ "${base##*/}" != worktrees ]; then
+            echo "cannot tell which repository owns it (its .git file points at $ptr)"
+            return 0
+        fi
+        # -ef also matches through symlinks and a different letter case.
+        if ! [ "$owner" -ef "$common" ]; then
+            echo "it belongs to another repository ($owner)"
+            return 0
+        fi
+        # The has_* guards read a broken gitdir as "clean", so ask git first.
+        if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+            echo "git can no longer read it at this path, so unsaved work cannot be ruled out"
+            return 0
+        fi
+        # A moved worktree still reads through its old record until a real run
+        # prunes it. Keep it now, so a dry run and a real run decide alike.
+        if ! linked_record_is_live "$dir" "${3:-}"; then
+            echo "git can no longer read it at this path, so unsaved work cannot be ruled out"
+            return 0
+        fi
+        nested_checkout_keep_reason "$dir"
+        return 0
+    fi
+    # No .git: only the location can prove ownership. Another clone that shares
+    # this parent folder could have left it. Folders inside the repo have no
+    # such neighbour.
+    for sib in "$(dirname "$(dirname "$dir")")"/*/; do
+        sib="${sib%/}"
+        [ -e "$sib/.git" ] && [ -e "$sib/bin/wt-new" ] || continue
+        sib_common=$(git -C "$sib" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || sib_common=""
+        [ "$sib_common" -ef "$common" ] && continue
+        echo "it has no .git file, and $sib uses the same worktrees folder"
+        return 0
+    done
+    # Proof for the top folder says nothing about a checkout further down.
+    nested_checkout_keep_reason "$dir"
     return 0
 }
 

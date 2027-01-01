@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, TextIO
 
 from . import slim_review
+from .adapters import llm as llm_adapter
 from .adapters.llm import ClaudeCli
 from .state import Finding, HarnessError, UsageLedger
 
@@ -34,10 +36,17 @@ from .state import Finding, HarnessError, UsageLedger
 
 LINE_WINDOW = 5
 SCORE_LINE_PREFIX = "reviewer-eval"
+# Inherited, these override `git -C` and point git at the caller's repo.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
 
 
 class EvalUsageError(ValueError):
     """Bad input or corpus; CLI maps this to exit 2."""
+
+
+def _base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
 
 
 def normalize_path(p: str) -> str:
@@ -201,7 +210,8 @@ def read_worktree(root: Path, rel: str) -> Optional[bytes]:
 
 
 def _git(root: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, check=False)
+    return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, check=False,
+                          env=_base_env())
 
 
 def read_git_ref(root: Path, ref: str, rel: str) -> Optional[bytes]:
@@ -426,7 +436,8 @@ _FIX_SUBJECT_RE = re.compile(r"^(fix|revert|Revert)")
 
 def _gitt(root: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *argv],
-                          capture_output=True, text=True, errors="replace", check=False)
+                          capture_output=True, text=True, errors="replace", check=False,
+                          env=_base_env())
 
 
 def diff_line_sets(root: Path, commit: str, path: str,
@@ -675,7 +686,7 @@ def case_input(root: Path, commit: str) -> tuple[dict, str]:
 def extract_tree(root: Path, commit: str, dest: Path) -> None:
     """Write `commit`'s tree into `dest` with `git archive`; it reads the object store only."""
     p = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_base_env())
     try:
         with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
             if hasattr(tarfile, "data_filter"):
@@ -778,7 +789,7 @@ def format_category_line(bug: Sequence[tuple[str, CaseOutcome]], score: Score) -
 def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
              log: Optional[Callable[[str], None]], *, err: Optional[TextIO] = None,
              result: Optional[dict] = None, deadline: Optional[float] = None,
-             first: Iterable[str] = ()) -> int:
+             first: Iterable[str] = (), cache: Optional[dict] = None) -> int:
     """Score the live slim seat over the corpus. Writes nothing in the repo tree.
 
     An errored or degraded case is a miss on a bug case and a degraded run on a clean case.
@@ -788,11 +799,27 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
     not reviewed: it joins `unscored`, adds no outcome, and also makes the exit code 1.
     Bug cases named in `first` are reviewed before the others, so a deadline cuts the
     old cases. When `result` is given it also gets `errored` and `unscored` id lists,
-    and `case_hits` leaves out both."""
+    and `case_hits` leaves out both.
+
+    `cache` holds saved results in the `load_case_cache` shape. A usable entry replaces the
+    review and costs no time budget. `result` then also gets `reused` ids and
+    `case_results`, which holds every scored case and no errored one. None turns this off."""
     err = err if err is not None else sys.stderr
     errored: list[tuple[str, str]] = []
     unscored: list[str] = []
     first_ids = set(first)
+    key = review_key(root) if cache is not None else ""
+    case_results: dict = {"cases": {}, "clean": {}}
+    reused: list[str] = []
+
+    def reuse(group: str, case: dict) -> Optional[list[Finding]]:
+        if cache is None:
+            return None
+        findings = cached_findings(cache, group, case, key, time.time())
+        if findings is not None:
+            case_results[group][case["id"]] = cache[group][case["id"]]
+            reused.append(case["id"])
+        return findings
 
     def out_of_time(case: dict) -> bool:
         if deadline is not None and time.monotonic() >= deadline:
@@ -800,30 +827,43 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
             return True
         return False
 
-    def review(case: dict) -> tuple[list[Finding], str]:
+    def review(group: str, case: dict) -> tuple[list[Finding], str]:
         try:
             findings, degraded = run_case(root, case, llm, log, err=err)
         except EvalUsageError as e:
             findings, degraded = [], f"error: {e}"
+        except HarnessError as e:
+            # A refusal is about this case's input, so a re-run would stop here again. A usage
+            # limit or an expired login hits every case and still ends the run.
+            if e.kind != "llm-refusal":
+                raise
+            findings, degraded = [], e.kind
         if degraded:
             errored.append((case["id"], degraded))
+        elif cache is not None:
+            case_results[group][case["id"]] = cache_entry(key, case["commit"], findings,
+                                                          int(time.time()))
         return findings, degraded
 
     bug: list[tuple[str, CaseOutcome]] = []
     confirmed = [x for x in corpus["cases"] if x["status"] == "confirmed"]
     confirmed.sort(key=lambda x: x["id"] not in first_ids)
     for case in confirmed:
-        if out_of_time(case):
-            continue
-        findings, degraded = review(case)
+        findings, degraded = reuse("cases", case), ""
+        if findings is None:
+            if out_of_time(case):
+                continue
+            findings, degraded = review("cases", case)
         hit = not degraded and case_hit(findings, accepted_ranges(case))
         bug.append((case_category(case), CaseOutcome(case["id"], "bug", tuple(findings),
                                                      (degraded,) if degraded else (), hit)))
     clean: list[CaseOutcome] = []
     for case in corpus["clean"]:
-        if out_of_time(case):
-            continue
-        findings, degraded = review(case)
+        findings, degraded = reuse("clean", case), ""
+        if findings is None:
+            if out_of_time(case):
+                continue
+            findings, degraded = review("clean", case)
         clean.append(CaseOutcome(case["id"], "clean", tuple(findings),
                                  (degraded,) if degraded else (), None))
     score = compute_score([o for _, o in bug], clean,
@@ -834,8 +874,13 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
         result["unscored"] = list(unscored)
         skipped = set(result["errored"]) | set(unscored)
         result["case_hits"] = {o.id: o.hit for _, o in bug if o.id not in skipped}
+        if cache is not None:
+            result["case_results"] = case_results
+            result["reused"] = list(reused)
     print(format_score_line(score), file=out)
     print(format_category_line(bug, score), file=out)
+    if cache is not None:
+        print(f"case cache: reused {len(reused)} saved results", file=err)
     for cid, why in errored:
         print(f"errored {cid}: {why}", file=err)
     for cid in unscored:
@@ -845,11 +890,14 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
 
 def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
                repo: Optional[str] = None, *, budget_s: Optional[float] = None,
-               first: Iterable[str] = (), partial: bool = False) -> int:
+               first: Iterable[str] = (), partial: bool = False,
+               cache_path: Optional[Path] = None) -> int:
     """One paid scoring run. `json_out` gets the baseline-shaped result on exit 0.
 
     With `partial`, exit 1 (errored or unscored cases) also writes it, plus sorted
-    `errored` and `unscored` id lists. `budget_s` stops new reviews after that many seconds."""
+    `errored` and `unscored` id lists. `budget_s` stops new reviews after that many seconds.
+    `cache_path` names saved case results to reuse. This function reads the file and never
+    writes it. The result doc then carries `case_results` and `reused`."""
     root = _repo_root(repo)
     corpus_path = Path(corpus_path) if corpus_path else root / DEFAULT_CORPUS
     corpus = load_corpus(corpus_path)
@@ -863,9 +911,10 @@ def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
 
     result: dict = {}
     deadline = time.monotonic() + budget_s if budget_s is not None else None
+    cache = load_case_cache(Path(cache_path)) if cache_path is not None else None
     try:
         rc = run_eval(root, corpus, llm, sys.stdout, log, result=result,
-                      deadline=deadline, first=first)
+                      deadline=deadline, first=first, cache=cache)
     except HarnessError as e:
         print(f"error: {e.kind}: stopped; re-run once it clears", file=sys.stderr)
         return 3
@@ -874,6 +923,9 @@ def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
         if partial:
             doc["errored"] = sorted(result["errored"])
             doc["unscored"] = sorted(result["unscored"])
+        if cache is not None:
+            doc["case_results"] = result["case_results"]
+            doc["reused"] = sorted(result["reused"])
         Path(json_out).write_text(dump_baseline(doc), encoding="utf-8")
     return rc
 
@@ -882,20 +934,68 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return run_corpus(args.corpus, json_out=args.json_out, repo=args.repo)
 
 
-def _load_cached(path: Path) -> Optional[tuple[list[Finding], list[dict], list[str]]]:
-    """An entry without `scored` predates the verifier checkout and kept every finding
-    unverified, so it reads as a miss."""
+CASE_CACHE_PATH = "tools/postplan-harness/fixtures/reviewer-eval/case-results.json"
+# The cron runs every 7 days. 27 days reuses an entry on the next three weekly runs and
+# reviews the case again on the fourth, so model or CLI drift still shows up monthly.
+CASE_CACHE_MAX_AGE_S = 27 * 86400
+
+
+def review_key(root: Path) -> str:
+    """Names everything but the case that shapes a review: the surface hash plus the source
+    of the functions that build the seat's input, call the CLI and read its answer, plus
+    the call limits. The "surface:" prefix keeps gitleaks from reading the saved hash as a
+    secret: its generic rule takes no colon in a value."""
+    cli = llm_adapter.ClaudeCli
+    builders = (run_case, case_input, _gitt, extract_tree, overlay_seat, subject,
+                normalize_path, _item_finding, slim_findings,
+                llm_adapter._tooled_argv, llm_adapter._tooled_env,
+                llm_adapter._apply_extra_env, llm_adapter._inherited_env,
+                llm_adapter._run_reaped, cli._child_env, cli.call_tooled)
+    src = "".join(inspect.getsource(f) for f in builders)
+    src += _ITEM_RE.pattern + _TRAILING_PR_RE.pattern
+    src += repr((llm_adapter.TOOLED_MAX_TURNS, llm_adapter.TOOLED_TIMEOUT,
+                 llm_adapter.MAX_PROMPT_BYTES, llm_adapter.PERSIST_TOOLS,
+                 llm_adapter.GIT_LOCATION_ENV))
+    return f"surface:{surface_hash_worktree(root)}-{hashlib.sha256(src.encode()).hexdigest()[:12]}"
+
+
+def load_case_cache(path: Path) -> dict:
+    """Saved case results by group. A missing or malformed file reads as empty, so every
+    case is reviewed."""
     try:
-        return parse_entry(json.loads(path.read_text(encoding="utf-8")))
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc["schema_version"] != 1:
+            raise ValueError("unknown case cache schema")
+        return {"cases": dict(doc["cases"]), "clean": dict(doc["clean"])}
     except (OSError, ValueError, KeyError, TypeError):
+        return {"cases": {}, "clean": {}}
+
+
+def cached_findings(cache: dict, group: str, case: dict, key: str,
+                    now: float) -> Optional[list[Finding]]:
+    """The saved findings for this case, or None when it must be reviewed again."""
+    try:
+        entry = cache[group][case["id"]]
+        if entry["key"] != key:
+            return None
+        if entry["commit"] != case["commit"]:
+            return None
+        if not 0 <= now - entry["reviewed_at"] <= CASE_CACHE_MAX_AGE_S:
+            return None
+        findings, _scored, degraded = parse_entry(entry)
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
+    return None if degraded else findings
 
 
 def parse_entry(data: dict) -> tuple[list[Finding], list[dict], list[str]]:
-    """One cache entry in the `_write_cache` shape. Raises on a malformed entry."""
+    """One saved case result in the `cache_entry` shape. Raises on a malformed entry."""
+    raw = data["findings"]
+    if not isinstance(raw, list) or not all(isinstance(f["path"], str) for f in raw):
+        raise ValueError("malformed findings")
     findings = [Finding(source=f["source"], agent=f["agent"], path=f["path"],
                         line=int(f["line"]), body="", score=f["score"])
-                for f in data["findings"]]
+                for f in raw]
     scored = [dict(s) for s in data["scored"]]
     degraded = [str(d) for d in data["degraded"]]
     return findings, scored, degraded
@@ -932,14 +1032,20 @@ def score_from_entries(corpus: dict, entries: dict, *, v: str,
                          c=corpus_digest(corpus) if c is None else c)
 
 
-def _write_cache(path: Path, findings: Sequence[Finding], scored: Sequence[dict]) -> None:
+def cache_entry(key: str, commit: str, findings: Sequence[Finding], reviewed_at: int) -> dict:
+    """One scored review. The finding text is left out, because scoring reads path and line."""
+    return {"key": key, "commit": commit, "reviewed_at": reviewed_at,
+            "findings": [{"source": f.source, "agent": f.agent, "path": f.path,
+                          "line": f.line, "score": f.score} for f in findings],
+            "scored": [],
+            "degraded": []}
+
+
+def write_case_cache(path: Path, results: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"findings": [{"source": f.source, "agent": f.agent, "path": f.path,
-                             "line": f.line, "score": f.score} for f in findings],
-               "scored": list(scored),
-               "degraded": []}
+    payload = {"schema_version": 1, "cases": results["cases"], "clean": results["clean"]}
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -1032,7 +1138,8 @@ def _cmd_weekly(args: argparse.Namespace) -> int:
 
     def run_fn(corpus_path: Path, json_out: Path, first: Iterable[str] = ()) -> int:
         return run_corpus(corpus_path, json_out=json_out, repo=args.repo,
-                          budget_s=WEEKLY_BUDGET_S, first=first, partial=True)
+                          budget_s=WEEKLY_BUDGET_S, first=first, partial=True,
+                          cache_path=_repo_root(args.repo) / CASE_CACHE_PATH)
 
     try:
         return grow.run_weekly(Path(args.out_dir), args.dry_run, args.max_new, run_fn,
@@ -1230,11 +1337,12 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
     return 0
 
 
-def _gh_body_loader(gh: str, pr: str) -> Callable[[], str]:
+def _gh_body_loader(gh: str, pr: str, root: Path) -> Callable[[], str]:
     def load() -> str:
         try:
             r = subprocess.run([gh, "pr", "view", pr, "--json", "body", "-q", ".body"],
-                               capture_output=True, text=True, check=False)
+                               cwd=root, capture_output=True, text=True, check=False,
+                               env=_base_env())
         except OSError as e:
             raise EvalUsageError(f"gh failed for PR {pr}: {e}") from e
         if r.returncode != 0:
@@ -1290,7 +1398,7 @@ def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable
 
 def _cmd_check_claim(args: argparse.Namespace) -> int:
     root = _repo_root(args.repo)
-    loader = _gh_body_loader(args.gh, args.pr) if args.pr else _file_body_loader(args.body_file)
+    loader = _gh_body_loader(args.gh, args.pr, root) if args.pr else _file_body_loader(args.body_file)
     if args.advisory:
         return check_claim_advisory(root, args.base, args.head, loader,
                                     summary_path=os.environ.get("GITHUB_STEP_SUMMARY") or None)

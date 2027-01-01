@@ -89,6 +89,8 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 		t.minutes[p.PID] = 0
 	}
 
+	t.buildRefillPool(allPlayers)
+
 	// Starters' live energy/fatigue come from the seeded map (energy = Stamina at
 	// tip-off; fatigueFactor is 1.0 at every energy).
 	for i := range t.players {

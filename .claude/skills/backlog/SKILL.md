@@ -1,7 +1,7 @@
 ---
 name: backlog
 description: "Backlog findings live as GitHub Issues in a-jay85/IBL5-backlog, not in repo markdown. Use when filing, searching, closing (including the PR-body line that closes an Issue on merge), or attaching a research report to a tracked finding — search before filing so a duplicate Issue is not opened."
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 ---
 
 # Backlog
@@ -49,13 +49,19 @@ Closes a-jay85/IBL5-backlog#N
 
 **With a plan,** post-plan writes the line from each `- closes a-jay85/IBL5-backlog#N` bullet. Do not add it by hand.
 
-**With no plan,** nothing writes it. Wait until the PR is open and any post-plan run on it has finished. A run that is still going can write its older copy of the body over your edit and delete the line. Then add the line to the end of the current body:
+**With no plan,** name each fully fixed issue when you fire, and post-plan writes the line:
 
 ```bash
-gh pr view <pr> -R a-jay85/IBL5 --json body --jq .body > /tmp/body-<pr>.md
-printf '\nCloses a-jay85/IBL5-backlog#%s\n' <n> >> /tmp/body-<pr>.md
-gh pr edit <pr> -R a-jay85/IBL5 --body-file /tmp/body-<pr>.md
+bin/post-plan-now --auto --closes <n>
 ```
+
+Repeat `--closes` for more issues. The launcher remembers the list for the branch, so a retry needs no flag. A later `--closes` replaces the whole list. For a partial fix, never pass the flag. When a plan lists the number as `refs`, the plan wins and the issue stays open.
+
+**Undo a stored number.** First wait for a running or usage-paused post-plan job on the branch to finish. It holds the number and replays it, so it can undo your change. Leaving the flag off reuses the stored list. If a fix shrinks to partial, run `git config --unset branch.<branch>.postplan-closes` before you fire again. If the PR body already has the `Closes` line, delete that line with `gh pr edit`. Then fire with `--closes` for any issues the PR still fully fixes.
+
+For a branch held for the owner, put `--closes <n>` on the command you print for them, and store it before you stop: `git config branch.<branch>.postplan-closes "<n>"`.
+
+If a run finished without the flag, add the line to the PR body with `gh pr edit`.
 
 **Check it.** This prints the issues GitHub will close. The link can take a minute to appear, so retry once before you call it missing.
 

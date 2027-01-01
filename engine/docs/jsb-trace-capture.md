@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-12-21
+last_verified: 2026-12-31
 ---
 
 # JSB per-call trace capture
@@ -106,6 +106,19 @@ The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) 
 A capture or golden change needs the plan's `golden_change:` reason unless the parity lane or trace evidence supplies one. Red CI and the plan-fidelity verdict still hold a lane PR.
 
 When a replay result blocks a row, the parity loop parks that row and starts the next untraced row. The owner hears once, through the `all-parked` blocker, when no untraced row is left and no port is in flight. A new recording of a parked row lets the loop retry it.
+
+## Captures from a forced branch side
+
+A branch row can carry forced passes. The loop adds one pass for each side that no recorded season reached. A pass patches the routine's jumps and waits for its site to run. The hook puts the original code back when that call exits. Every call that reaches a patched jump during the wait also takes the forced side.
+
+- Records from a forced pass come from a made-up state. `out` shows what the forced side computes from the `in` values. The unpatched routine may take the other side for those same values, and the record does not say which side was forced.
+- They do not show that a season reaches that side. Do not use any record from a forced run as a replay reference, whether it was logged before or after the forced call.
+- When the row lists both sides, the pinned test must assert both.
+- The loop blocks a row whose passes did not all run.
+
+### Turning the loop back on
+
+A milestone PR can land while the parity loop is off. `bin/post-merge-steps/jsb-parity-rearm` loads the watcher. The T3 task has its own switch, so turn it on through `schedule_task`. A webhook sent while the task is off is lost. The watcher sends an unchanged state again after 6 hours. It waits 24 hours when every open blocker belongs to a single row, at least one of them needs the owner, and no fixer record is open.
 
 ## Rows blocked on a richer capture
 

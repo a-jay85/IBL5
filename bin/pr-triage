@@ -16,6 +16,7 @@
 # bin/lib/pr-armable.sh, so the arming
 # judgment has one executable home and cannot drift. The live CI-check reading
 # (DIRTY / BLOCKED-CHECK) is pr-triage's own — Phase 6.5 delegates it to `--auto`.
+# So is ui_signoff_passed, which clears the UI hold on a green human-signoff status.
 #
 # Bucket precedence (first match wins):
 #   1. DIRTY                  merge conflict (mergeStateStatus == DIRTY)
@@ -56,7 +57,9 @@
 #   8. PIPELINE-HELD          bug-pipeline PR (pipeline-authored label OR a
 #                             `bug-<id>` branch name); UNCONDITIONAL — no label
 #                             clears it, so it is never armed
-#   9. FEAT-AWAITING-SIGNOFF  feat: title without the human-approved label
+#   9. FEAT-AWAITING-SIGNOFF  UI diff without the human-approved label, unless the
+#                             human-signoff gate's own run already passed this head
+#                             without relying on that label
 #  10. PAUSED                 post-plan paused by the usage gate (ADR-0143) in this PR's
 #                             worktree; the coordinator resumes it, so nothing to do and
 #                             --arm skips it
@@ -110,6 +113,8 @@ source "$SCRIPT_DIR/lib/held-prs.sh"
 source "$SCRIPT_DIR/lib/burndown-memory.sh"
 # shellcheck source=bin/lib/review-size.sh
 . "$SCRIPT_DIR/lib/review-size.sh"
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 
 usage() {
     cat <<'EOF'
@@ -350,11 +355,27 @@ else
 fi
 
 # wt_for_branch <branch> -> the worktree path checked out on that branch, or nothing.
+# A worktree in the middle of a rebase is listed as `detached`, so the rebase's own head-name
+# file names its branch (same rule as wtlock_wt_for_branch, applied to the cached listing).
 wt_for_branch() {
     [ -n "${1:-}" ] || return 0
-    printf '%s\n' "$WT_PORCELAIN" | awk -v b="refs/heads/$1" '
+    local found wt gd f head
+    found="$(printf '%s\n' "$WT_PORCELAIN" | awk -v b="refs/heads/$1" '
         /^worktree / { path = substr($0, 10) }
-        $1 == "branch" && $2 == b { print path; exit }'
+        $1 == "branch" && $2 == b { print path; exit }')"
+    if [ -n "$found" ]; then printf '%s\n' "$found"; return 0; fi
+    while IFS= read -r wt; do
+        [ -n "$wt" ] || continue
+        gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || continue
+        for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
+            [ -r "$f" ] || continue
+            head=""
+            IFS= read -r head < "$f" || [ -n "$head" ] || continue
+            if [ "$head" = "refs/heads/$1" ]; then printf '%s\n' "$wt"; return 0; fi
+        done
+    done < <(printf '%s\n' "$WT_PORCELAIN" | awk '
+        /^worktree / { path = substr($0, 10) }
+        $1 == "detached" { print path }')
 }
 
 # --- --card N: one-call decision-card data for a single PR (read-only) ---------
@@ -458,6 +479,30 @@ card_ui_verdict() {
         ui-paths|ui-vr|vr-missing|ui-unknown) echo "ui-verdict: $v" ;;
         *) echo "ui-verdict: unreadable" ;;
     esac
+}
+
+# ui_signoff_passed <latest-json> <status-list-json>: exit 0 only when the human-signoff gate
+# itself passed this head, so the path-only UI hold is out of date (backlog#2708). The gate
+# also reads the VR gallery and the diff, which pr_ui_hold never sees.
+# state_of on the merged view owns the state: worst wins, so a pending or red status, or a
+# red check run of the same name, is never green. The status list supplies the link, and
+# exactly one status must carry the context. Its verdict must be pass or drop, the two that
+# do not rest on the human-approved label: a keep or record status stays green for a moment
+# after the owner removes that label. The linked run must be the gate workflow on
+# master, which a status posted from a PR's own run is not. Anything unreadable exits 1 and
+# keeps the hold.
+ui_signoff_passed() {
+    local url run meta
+    [ "$(state_of "$1" human-signoff)" = "green" ] || return 1
+    url="$(jq -r '[.[] | select(.context == "human-signoff")]
+        | if all(.[]; .description == "verdict: pass" or .description == "verdict: drop") then . else [] end
+        | if length == 1 then (.[0].target_url // "") else "" end' <<< "$2" 2>/dev/null)" || return 1
+    run="${url#"https://github.com/$SLUG/actions/runs/"}"
+    case "$run" in ''|*[!0-9]*) return 1 ;; esac
+    meta="$($GH_API_CMD "repos/$SLUG/actions/runs/$run" 2>/dev/null)" || return 1
+    jq -e '(.path == ".github/workflows/human-signoff.yml")
+        and (.head_branch == "master")
+        and (.event == "workflow_run" or .event == "workflow_dispatch")' <<< "$meta" >/dev/null 2>&1
 }
 
 # card_merge_wait <combined-status-json>: print "merge-wait: <description>" when All checks
@@ -841,7 +886,7 @@ card_main() {
     if [ "$view_ok" = 1 ]; then
         line="$(grep -m1 -E '^\*\*Merge danger:\*\*' <<< "$body" || true)"
         if [ -n "$line" ]; then echo "merge-danger: ${line#\*\*Merge danger:\*\* }"; else echo "merge-danger: missing"; fi
-        local flat snap lc_ok=1 found="" label _p _s
+        local flat snap lc_ok=1 found="" label _p _s lock_wt holder lock_rc=1
         flat="$(printf '%s' "$branch" | tr -cs 'A-Za-z0-9._-' '-')"
         snap="$($PR_TRIAGE_LAUNCHCTL_CMD list 2>/dev/null)" || lc_ok=0
         if [ "$lc_ok" = 1 ]; then
@@ -851,7 +896,18 @@ card_main() {
                         found="${found:+$found, }$label" ;;
                 esac
             done <<< "$snap"
-            echo "live-run: ${found:-none}"
+        fi
+        # A `post-plan-now --foreground` run has no label; its worktree lock is the only sign.
+        lock_wt="$(wt_for_branch "$branch")"
+        if [ -n "$lock_wt" ]; then
+            lock_rc=0
+            holder="$(wtlock_wt_live "$lock_wt")" || lock_rc=$?
+            [ "$lock_rc" != 0 ] || found="${found:+$found, }post-plan-now.lock (pid $holder)"
+        fi
+        if [ -n "$found" ]; then
+            echo "live-run: $found"
+        elif [ "$lc_ok" = 1 ] && [ "$lock_rc" != 2 ]; then
+            echo "live-run: none"
         else
             card_unknown live-run
         fi
@@ -903,7 +959,21 @@ rerun_id() {
 }
 
 EXPECTED_RED_RE='expected[ -]?red|will be RED|Expected CI check.*RED'
-HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|DNM'
+HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|(^|[^0-9A-Za-z])DNM([^0-9A-Za-z]|$)'
+
+# strip_plan_checks: stdin minus each closed plan-checks block, whose base64 can spell a
+# hold word. Markers count only as whole lines. An unclosed block, or one interrupted by a
+# second begin marker, is printed back so its text can still hold the PR.
+strip_plan_checks() {
+    awk '
+        { line = $0; sub(/[[:space:]]+$/, "", line) }
+        line == "<!-- plan-checks:begin -->" { if (inblk) print buf; buf = $0; inblk = 1; next }
+        inblk && line == "<!-- plan-checks:end -->" { inblk = 0; next }
+        inblk { buf = buf "\n" $0; next }
+        { print }
+        END { if (inblk) print buf }
+    '
+}
 
 PRS_JSON="$("$GH_CMD" pr list --state open --limit 200 \
     --json number,title,body,labels,mergeStateStatus,headRefOid,headRefName,baseRefName,files,author,isDraft,autoMergeRequest,url 2>/dev/null || echo '[]')"
@@ -1135,6 +1205,11 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         | jq -c 'add // []' 2>/dev/null)" || ui_files=""
     golden="$(pr_golden_hold "$ui_files")"
     feat="$(pr_ui_hold "$ui_files" "$labels")"
+    # Only the path hold can be cleared. ui-classifier-error means the file list could not be
+    # judged, and it stays.
+    if [ "$feat" = "ui-awaiting-signoff" ] && ui_signoff_passed "$LATEST" "$STATUS_LIST"; then
+        feat=""
+    fi
     # `| tr` like deps/unresolved below: both axes can fire, and the predicate
     # emits one reason per LINE — an untranslated newline splits the report row.
     pipeline="$(pr_pipeline_authored_hold "$labels" "$head_ref" | tr '\n' ' ')"
@@ -1236,7 +1311,10 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
 
     held_body=0
-    if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
+    if ! hold_text="$(strip_plan_checks <<< "$body")"; then
+        hold_text="$body"
+    fi
+    if grep -qiE "$HELD_BODY_RE" <<< "$hold_text"; then
         held_body=1
     fi
 

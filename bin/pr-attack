@@ -112,6 +112,21 @@ _is_gate_sensitive() {
 }
 
 # ============================================================
+# Helper: save one PR diff (non-fatal; warns with gh's reason)
+# gh refuses a diff with terminal escape sequences without the flag; a gh that
+# predates the flag rejects it, so that case retries the plain call.
+# ============================================================
+_fetch_diff() {
+    local num="$1" out="$2" err="$WORK/diff-err.txt" reason=""
+    "$GH_CMD" pr diff "$num" --allow-escape-sequences > "$out" 2> "$err" && return 0
+    if grep -q 'unknown flag: --allow-escape-sequences' "$err"; then
+        "$GH_CMD" pr diff "$num" > "$out" 2> "$err" && return 0
+    fi
+    IFS= read -r reason < "$err" || true
+    printf 'bin/pr-attack: warning: could not fetch diff for #%s: %s\n' "$num" "$reason" >&2
+}
+
+# ============================================================
 # Invocation 1: --gate-candidates
 # ============================================================
 gate_candidates() {
@@ -268,7 +283,7 @@ gate_candidates() {
     sort -u "$WORK/need-diff.txt" > "$WORK/need-diff.txt.tmp"
     mv "$WORK/need-diff.txt.tmp" "$WORK/need-diff.txt"
     while IFS= read -r pr; do
-        "$GH_CMD" pr diff "${pr#\#}" > "$WORK/diff-${pr#\#}.txt" 2>/dev/null || true
+        _fetch_diff "${pr#\#}" "$WORK/diff-${pr#\#}.txt"
     done < "$WORK/need-diff.txt"
 
     # Step 3c: conflict-cost edges + hub degree via bin/pr-overlap
@@ -378,7 +393,7 @@ gate_candidates() {
 
     echo "## Orderable PRs (non-nominees)"
     while IFS= read -r pr; do
-        if cut -f1 "$WORK/gate-candidates.tsv" | grep -qFx "$pr" 2>/dev/null; then continue; fi
+        if grep -qFx "$pr" < <(cut -f1 "$WORK/gate-candidates.tsv") 2>/dev/null; then continue; fi
         slug=$(jq -r --arg n "${pr#\#}" \
             '.[] | select(.number==($n|tonumber)) | .headRefName' "$WORK/prs.json")
         echo "  $pr $slug"

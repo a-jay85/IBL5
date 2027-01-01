@@ -91,4 +91,15 @@ class WaiversView implements WaiversViewInterface
             . '<p>Sorry, but players may not be added from or dropped to waivers at the present time.</p>'
             . '</div>';
     }
+
+    /**
+     * @see WaiversViewInterface::renderOlympicsRefusal()
+     */
+    public function renderOlympicsRefusal(): string
+    {
+        return '<div class="waivers-page">'
+            . '<h1 class="ibl-title">Waivers</h1>'
+            . \UI\AlertRenderer::render(\Waivers\Contracts\WaiversSubmissionServiceInterface::OLYMPICS_REFUSAL, 'ibl-alert--error')
+            . '</div>';
+    }
 }

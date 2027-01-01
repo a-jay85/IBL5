@@ -6,13 +6,18 @@ namespace Repositories\Contracts;
 
 interface SalaryCapRepositoryInterface
 {
+    /**
+     * Current-season salary total for a team's players and cash-consideration rows.
+     *
+     * A row at contract year 0 counts its year 1 salary.
+     */
     public function getTeamTotalSalary(string $teamName): int;
 
     /**
      * Current-season salary for a single player (or cash-consideration row).
      *
-     * Reads the same `current_salary` basis as {@see self::getTeamTotalSalary()}
-     * from vw_current_salary, keyed by pid, so post-trade cap math
+     * Reads the same in-season basis as {@see self::getTeamTotalSalary()}, including
+     * year 1 for contract year 0, from vw_current_salary, keyed by pid, so post-trade cap math
      * (post = current - sent + received) stays internally consistent.
      */
     public function getPlayerCurrentSalary(int $playerId): int;

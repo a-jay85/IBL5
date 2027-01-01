@@ -17,6 +17,8 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../classes/Bootstrap/LocalClassLoader.php';
+\Bootstrap\LocalClassLoader::register(__DIR__ . '/../classes');
 
 $rawArgv = $_SERVER['argv'] ?? [];
 $cliArgs = is_array($rawArgv) ? array_values(array_filter(array_slice($rawArgv, 1), 'is_string')) : [];

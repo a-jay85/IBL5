@@ -15,6 +15,7 @@
 # ibl5/tests/e2e/, then runs the gate from inside it.
 #
 # Run: bin/test-check-e2e-hygiene  (exit 0 = all pass, 1 = a case failed)
+# Run: bin/test-check-e2e-hygiene <text>  (only the comment cases whose name contains <text>)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -27,6 +28,10 @@ h_tmp TMP
 
 pass()     { h_pass "$1"; }
 failcase() { h_fail "$@"; }
+
+# An argument runs only the comment cases whose name contains it.
+CASE_FILTER="${1:-}"
+CASES_RUN=0
 
 # mk_repo — build a fresh git repo with an ibl5/tests/e2e dir; echo its path.
 mk_repo() {
@@ -49,6 +54,8 @@ lib_list() {
 # One fixture under the repo, gate run in full mode with no args.
 run_case() {
     local name="$1" want="$2" want_re="$3" relpath="$4" body="$5"
+    [[ "$name" == *"$CASE_FILTER"* ]] || return 0
+    CASES_RUN=$((CASES_RUN + 1))
     local d out rc
     d="$(mk_repo)"
     mkdir -p "$d/$(dirname "$relpath")"
@@ -96,6 +103,70 @@ HIT_FOOTER='FAIL: 1 blocking hits across 1 files'
 
 # hit_re <label> — regex for one blocking hit at root-relative path:line.
 hit_re() { printf '%s' "\\[$1\\] ibl5/tests/e2e/x\\.spec\\.ts:[0-9]+:"; }
+
+# --- Comments neither hide nor fake a hit (backlog#2791) ---
+at_re() { printf '%s' "\\[$1\\] ibl5/tests/e2e/x\\.spec\\.ts:$2:"; }
+ONLY="test.only('focus', async () => {});"
+run_case strip-expect-trailing-comment 1 "$(at_re count-no-retry 1) expect\\( // rows\$" "$SPEC" \
+    $'expect( // rows\n  await rows.count(),\n).toBe(1);'
+run_case strip-stored-expect-trailing-comment 1 "$(at_re count-stored-no-retry 1)" "$SPEC" \
+    $'const n = await rows.count();\nexpect( // rows\n  n,\n).toBe(1);'
+run_case strip-raced-comment-after-bracket 1 "$(at_re load-raced-with-click 2)" "$SPEC" \
+    $'await Promise.all([\n  page.waitForLoadState(\'load\'),\n  b.click(),\n] // both\n);'
+run_case strip-op-api-name-in-comment 1 "$(at_re unscoped-op-api-wait 1)" "$SPEC" \
+    $'await page.waitForResponse((r) =>\n  // TODO add name=\n  r.url().includes(\'op=api\'),\n);'
+run_case strip-block-comment-after-await 1 "$(at_re load-after-click 2)" "$SPEC" \
+    $'await b.click();\nawait /* PRG */ page.waitForLoadState(\'load\');'
+run_case strip-block-comment-closes-on-wait-line 1 "$(at_re load-after-click 2)" "$SPEC" \
+    $'await b.click(); /* PRG\n  redirect */ await page.waitForLoadState(\'load\');'
+run_case strip-click-only-in-comment-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// never use .click() here\nawait page.goto(\'x\'); // reload\nawait page.waitForLoadState(\'load\');'
+run_case strip-click-in-comment-line-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// never use .click() here\nawait page.goto(\'x\');\nawait page.waitForLoadState(\'load\');'
+run_case strip-comment-lines-in-expect-window 1 "$(at_re count-no-retry 1)" "$SPEC" \
+    $'expect(\n  // one\n  // two\n  // three\n  await rows.count(),\n).toBe(1);'
+run_case strip-stored-comment-line-after-expect 1 "$(at_re count-stored-no-retry 1)" "$SPEC" \
+    $'const n = await rows.count();\nexpect(\n  // rows\n  n,\n).toBe(1);'
+run_case strip-stored-leading-block-comment 1 "$(at_re count-stored-no-retry 1)" "$SPEC" \
+    $'/* rows */ const n = await rows.count();\nexpect(n).toBe(1);'
+run_case strip-comment-inside-empty-args 1 "$(at_re count-no-retry 1)" "$SPEC" \
+    'expect(await rows.count(/* all */)).toBe(1);'
+run_case strip-commented-else-count 1 "$(at_re 'silent-pass count>0' 1)" "$SPEC" \
+    $'if ((await rows.count()) > 0) {\n  await go();\n}\n// } else {'
+run_case strip-commented-else-visible 1 "$(at_re 'silent-pass isVisible' 1)" "$SPEC" \
+    $'if (await row.isVisible()) {\n  await go();\n}\n/* } else { */'
+run_case strip-commented-out-code-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// const n = body.length;\n/*\ntest.only(\'x\', async () => {});\n*/'
+run_case strip-allow-comment-still-read 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// e2e-hygiene-allow: tracked upstream in the vendor bug\n'"$ONLY"
+# Near misses: text that looks like a comment and is code. Each must still hit.
+run_case strip-glob-string-is-code 1 "$(at_re count-no-retry 2)" "$SPEC" \
+    $'const g = \'ibl5/themes/**\';\nexpect(await rows.count()).toBe(1);\nconst h = \'**/x\';'
+run_case strip-url-string-is-code 1 "$(at_re test-only 1)" "$SPEC" \
+    'const u = "https://x.test/"; '"$ONLY"
+run_case strip-regex-slashes-are-code 1 "$(at_re test-only 1)" "$SPEC" \
+    "const re = /https?:\\/\\/['\"/*]/; $ONLY"
+run_case strip-regex-after-if-paren 1 "$(at_re test-only 1)" "$SPEC" \
+    "if (x) /['\"]\\/\\//.exec(y); $ONLY"
+run_case strip-division-is-not-regex 1 "$(at_re test-only 2)" "$SPEC" \
+    $'const half = (a + b) / 2 + c! / d; // it\'s half\n'"$ONLY"
+run_case strip-nested-template-is-code 1 "$(at_re test-only 2)" "$SPEC" \
+    $'const t = `//${a ? `/*${b /* } */}` : "}"}/*`;\n'"$ONLY"
+# Text the stripper cannot read stops the gate. It never passes.
+run_case strip-unterminated-block-comment-exit2 2 '^line 2: unterminated block comment$' "$SPEC" \
+    $'const a = 1;\n/* open\n'"$ONLY"
+run_case strip-unterminated-string-exit2 2 '^line 1: unterminated string$' "$SPEC" "const a = 'open;"
+run_case strip-unterminated-template-exit2 2 '^line 1: unterminated template literal$' "$SPEC" 'const a = `open;'
+run_case strip-unterminated-regex-exit2 2 '^line 1: unterminated regex literal$' "$SPEC" 'const a = /open;'
+run_case strip-failure-names-file 2 'cannot strip comments from ibl5/tests/e2e/x\.spec\.ts' "$SPEC" "const a = 'open;"
+mkdir -p "$TMP/noperl"
+printf '#!/bin/sh\nexit 127\n' > "$TMP/noperl/perl"
+chmod +x "$TMP/noperl/perl"
+PATH="$TMP/noperl:$PATH" run_case strip-perl-failure-exit2 2 'cannot strip comments from' "$SPEC" 'const a = 1;'
+if [ -n "$CASE_FILTER" ]; then
+    [ "$CASES_RUN" -gt 0 ] || { echo "no comment case matches: $CASE_FILTER" >&2; exit 2; }
+fi
+if [ -n "$CASE_FILTER" ]; then h_done; fi
 
 # --- Blocking patterns ---
 run_case blocking-body-length 1 "$(hit_re 'body\.length')" "$SPEC" \
@@ -700,6 +771,41 @@ async function swap(page, select) {
 TS
 run_case wait-multi-hit-count 1 'FAIL: 2 blocking hits across 1 files' \
     ibl5/tests/e2e/multi.spec.ts "$FX"
+
+# A trailing comment after the click's `;`, or CRLF line endings, must not hide
+# shapes A and B (backlog#2339).
+run_case wait-shape-a-trailing-line-comment 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await tab.click(); // open the tab\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });'
+run_case wait-shape-b-trailing-line-comment 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await btn.click(); // submit\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-a-trailing-block-comment 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await tab.click(); /* open the tab */\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });'
+run_case wait-shape-b-trailing-block-comment 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await btn.click(); /* submit */ // PRG\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-a-crlf 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await tab.click();\r\n\r\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });\r'
+run_case wait-shape-b-crlf 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await btn.click();\r\n\r\nawait page.waitForLoadState(\'load\');\r'
+# A /* */ comment between the click and the wait must not hide them either.
+run_case wait-shape-a-block-comment-line 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await tab.click();\n/* open the tab */\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });'
+run_case wait-shape-b-block-comment-line 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await btn.click();\n/* submit */\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-b-block-comment-multiline 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:5:' "$SPEC" \
+    $'await btn.click();\n/*\n * submit\n */\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-b-block-comment-before-await 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await btn.click();\n/* submit */ await page.waitForLoadState(\'load\');'
+run_case wait-near-miss-code-between-block-comments 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await btn.click();\n/* a */\nawait expect(x).toBeVisible();\n/* b */\nawait page.waitForLoadState(\'load\');'
+# The CR of a CRLF line does not count toward the 20-character allow reason.
+run_case crlf-allow-19-char-previous-line 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await btn.click();\r\n// e2e-hygiene-allow: 1234567890123456789\r\nawait page.waitForLoadState(\'load\');\r'
+run_case crlf-allow-20-char-previous-line 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await btn.click();\r\n// e2e-hygiene-allow: 12345678901234567890\r\nawait page.waitForLoadState(\'load\');\r'
+run_case crlf-allow-19-char-same-line 1 '\[test-only\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    $'test.only(\'x\', async () => {}); // e2e-hygiene-allow: 1234567890123456789\r'
+run_case wait-near-miss-code-after-block-comment 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await btn.click(); /* a */ await expect(x).toBeVisible(); /* b */\nawait page.waitForLoadState(\'load\');'
 
 # Mutation self-check: the goto near-miss pins shape B to `.click(`. Run a copy
 # of the gate with that widened to goto and the same body must be flagged.

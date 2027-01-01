@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,10 +72,7 @@ func TestDiffGroupsNameByteEntries(t *testing.T) {
 // wantCampDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
 // differences; never raise one.
-var wantCampDiffGroups = map[string]int{
-	// The engine does not write the lines after the last row the way JSB does. See the follow-up to a-jay85/IBL5-backlog#2504.
-	"line outside the rows": 6,
-}
+var wantCampDiffGroups = map[string]int{}
 
 // TestOffseasonCampJunkRatings pins the ratings left out of the compare: one for
 // each of the empty slots 841 to 960, and nothing else.
@@ -482,4 +480,63 @@ func TestCampEmptyBlockTurnover(t *testing.T) {
 	if counts[0] != 63 || counts[1] != 57 {
 		t.Errorf("empty slots by games = %v, want 63 with 0 and 57 with 1", counts)
 	}
+}
+
+// TestCampAlignsJunkRatingWidth checks when the old bytes under JSB's junk ratings
+// leave the compare: 63 numbers of 5 digits and signs and 57 of 4, in 3-byte columns.
+func TestCampAlignsJunkRatingWidth(t *testing.T) {
+	const engEnd, jsbEnd = 975009, 975192
+	dir := materializeCampPhase(t)
+	in, err := loadPhaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf, err := readReplay(filepath.Join(dir, "replay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runPhase(offseason.Camp, in, rf.Games[0])
+	if err != nil || res.exhausted != nil {
+		t.Fatalf("camp: err %v, exhausted %v", err, res.exhausted)
+	}
+	jsb, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.plr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := res.post.PLR
+	align := func(jsb, eng []byte) []byte {
+		t.Helper()
+		out, err := alignJunkWidth(in.PLR, jsb, eng)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	t.Run("recording", func(t *testing.T) {
+		got := align(jsb, eng)
+		if len(got) != len(eng)-183 || !bytes.Equal(got[engEnd:], jsb[jsbEnd:]) {
+			t.Errorf("%d of %d bytes left, want 183 fewer and JSB's bytes after the rows", len(got), len(eng))
+		}
+	})
+	t.Run("not the old bytes", func(t *testing.T) {
+		bad := bytes.Clone(eng)
+		bad[engEnd] = 'x'
+		if got := align(jsb, bad); !bytes.Equal(got, bad) {
+			t.Error("bytes that are not in the old file left the compare")
+		}
+	})
+	t.Run("unexplained width", func(t *testing.T) {
+		// The last row loses a byte, so the junk ratings no longer explain the gap.
+		short := slices.Concat(jsb[:jsbEnd-3], jsb[jsbEnd-2:])
+		if got := align(short, eng); !bytes.Equal(got, eng) {
+			t.Error("a gap of 182 bytes was taken for the 183 of the junk ratings")
+		}
+	})
+	t.Run("short file", func(t *testing.T) {
+		few := eng[:1000*(plrRecordLen+2)]
+		if got := align(jsb, few); !bytes.Equal(got, few) {
+			t.Error("a file of 1000 rows was cut")
+		}
+	})
 }

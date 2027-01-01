@@ -29,12 +29,16 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 {
     public const HALT = 'halt-before-redirect';
 
+    /** URL passed to HtmxHelper::redirect(), recorded by the redirect trap. */
+    public static mixed $redirectUrl = null;
+
     private MockDatabase $mockDb;
     private string $csrfToken = '';
 
     protected function setUp(): void
     {
         $this->mockDb = new MockDatabase();
+        self::$redirectUrl = null;
         $_SESSION = [];
         $_POST = [];
         $this->csrfToken = CsrfGuard::generateRawToken('trade_offer');
@@ -45,6 +49,24 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     {
         $_SESSION = [];
         $_POST = [];
+    }
+
+    /**
+     * Mimics the utf8mb4_unicode_ci lookup: case and trailing spaces are ignored,
+     * and the row carries the stored spelling.
+     *
+     * @return array{teamid: int, team_name: string}|null
+     */
+    private static function findTeamRow(string $teamName): ?array
+    {
+        $rows = [
+            'free agents' => ['teamid' => 0, 'team_name' => 'Free Agents'],
+            'metros' => ['teamid' => 1, 'team_name' => 'Metros'],
+            'stars' => ['teamid' => 2, 'team_name' => 'Stars'],
+            'rookies' => ['teamid' => 40, 'team_name' => 'Rookies'],
+        ];
+
+        return $rows[strtolower(rtrim($teamName))] ?? null;
     }
 
     private function buildController(
@@ -58,6 +80,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 
         $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepo->method('getTeamnameFromUsername')->willReturnMap([['metrosgm', $sessionTeam]]);
+        $teamIdentityRepo->method('getTeamByName')->willReturnCallback(self::findTeamRow(...));
 
         $authService = self::createStub(AuthServiceInterface::class);
         $authService->method('getUsername')->willReturn('metrosgm');
@@ -148,10 +171,10 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function postedOfferingTeamWithoutMismatchProvider(): array
     {
         return [
-            'matches session' => [['offeringTeam' => 'Metros']],
-            'empty string' => [['offeringTeam' => '']],
-            'non-string' => [['offeringTeam' => 5]],
-            'absent' => [[]],
+            'matches session' => [['offeringTeam' => 'Metros', 'listeningTeam' => 'Stars']],
+            'empty string' => [['offeringTeam' => '', 'listeningTeam' => 'Stars']],
+            'non-string' => [['offeringTeam' => 5, 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
         ];
     }
 
@@ -216,7 +239,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     {
         $captured = null;
         $controller = $this->buildController($this->buildCapturingTradeOffer($captured));
-        $this->submitUntilHalt($controller, ['fieldsCounter' => '2.5']);
+        $this->submitUntilHalt($controller, ['fieldsCounter' => '2.5', 'listeningTeam' => 'Stars']);
 
         self::assertIsArray($captured);
         self::assertSame(3, $captured['fieldsCounter']);
@@ -242,8 +265,8 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function unusableSwitchCounterProvider(): array
     {
         return [
-            'non-numeric' => [['switchCounter' => 'abc']],
-            'absent' => [[]],
+            'non-numeric' => [['switchCounter' => 'abc', 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
         ];
     }
 
@@ -253,8 +276,156 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function fieldsCounterBoundaryProvider(): array
     {
         return [
-            'non-numeric' => [['fieldsCounter' => 'abc']],
-            'absent' => [[]],
+            'non-numeric' => [['fieldsCounter' => 'abc', 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
+        ];
+    }
+
+    #[DataProvider('counterInsideTheLimitProvider')]
+    public function testCountersInsideTheLimitParseAsBefore(mixed $posted, int $expectedCount): void
+    {
+        $captured = null;
+        $controller = $this->buildController($this->buildCapturingTradeOffer($captured));
+        $this->submitUntilHalt($controller, ['fieldsCounter' => $posted, 'switchCounter' => $posted, 'listeningTeam' => 'Stars']);
+
+        self::assertIsArray($captured);
+        self::assertSame($expectedCount + 1, $captured['fieldsCounter']);
+        self::assertSame($expectedCount, $captured['switchCounter']);
+        self::assertIsArray($captured['check']);
+        self::assertCount($expectedCount + 1, $captured['check']);
+    }
+
+    /**
+     * @return array<string, array{mixed, int}>
+     */
+    public static function counterInsideTheLimitProvider(): array
+    {
+        return [
+            'zero' => ['0', 0],
+            'one' => ['1', 1],
+            'largest measured form' => ['66', 66],
+            'at the limit' => ['500', 500],
+            'fraction above the limit' => ['500.9', 500],
+            'fraction below zero' => ['-0.5', 0],
+            'exponent form' => ['5e2', 500],
+            'leading zeros' => ['007', 7],
+            'leading space' => [' 7', 7],
+            'digits then letters' => ['12abc', 0],
+            'hex text' => ['0x1F', 0],
+            'empty string' => ['', 0],
+            'array' => [['5'], 0],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     */
+    #[DataProvider('outOfRangeCounterProvider')]
+    public function testOutOfRangeCounterIsRefusedBeforeTheOfferIsBuilt(array $post): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=offertrade&partner=Stars&error=Your%20trade%20offer%20was%20not%20sent%20because%20the%20form%20data%20was%20not%20valid.%20Reload%20the%20trade%20page%20and%20try%20again.',
+            $this->captureRedirect($this->buildController($tradeOffer), $post + ['listeningTeam' => 'Stars'])
+        );
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function outOfRangeCounterProvider(): array
+    {
+        return [
+            'fields one over' => [['fieldsCounter' => '501', 'switchCounter' => '1']],
+            'fields exponent over' => [['fieldsCounter' => '6e2', 'switchCounter' => '1']],
+            'fields minus one' => [['fieldsCounter' => '-1', 'switchCounter' => '1']],
+            'switch one over' => [['fieldsCounter' => '2', 'switchCounter' => '501']],
+            'switch minus one' => [['fieldsCounter' => '2', 'switchCounter' => '-1']],
+            'switch far below zero' => [['fieldsCounter' => '2', 'switchCounter' => '-100000000']],
+            'switch over after unusable fields' => [['fieldsCounter' => 'abc', 'switchCounter' => '501']],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     */
+    #[DataProvider('enormousCounterProvider')]
+    public function testEnormousCounterIsRefused(array $post): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        self::assertStringContainsString(
+            '&op=offertrade&partner=Stars&error=Your%20trade%20offer%20was%20not%20sent',
+            $this->captureRedirect($this->buildController($tradeOffer), $post + ['listeningTeam' => 'Stars'])
+        );
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function enormousCounterProvider(): array
+    {
+        return [
+            'value from the issue' => [['fieldsCounter' => '100000000']],
+            'fields too big for an int' => [['fieldsCounter' => '1e300']],
+            'fields infinite' => [['fieldsCounter' => '1e1000']],
+            'switch too big for an int' => [['switchCounter' => '1e300']],
+            'switch too small for an int' => [['switchCounter' => '-1e300']],
+        ];
+    }
+
+    public function testSixDigitFieldsCounterIsRefusedWithoutBuildingRows(): void
+    {
+        $controller = $this->buildController();
+
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $url = $this->captureRedirect($controller, ['listeningTeam' => 'Stars', 'fieldsCounter' => '999999']);
+        $growth = memory_get_peak_usage() - $before;
+
+        self::assertStringContainsString('form%20data%20was%20not%20valid', $url);
+        // The four row arrays need over 60 MB at this count.
+        self::assertLessThan(16 * 1024 * 1024, $growth);
+    }
+
+    public function testRefusedCounterIsAuditLoggedWithTeamAndField(): void
+    {
+        $auditLogger = self::createMock(LoggerInterface::class);
+        $auditLogger->expects(self::once())
+            ->method('warning')
+            ->with('trade_offer_counter_out_of_range', ['team' => 'Metros', 'field' => 'switchCounter'])
+            ->willReturnCallback(static function (): void {
+                throw new \Error(self::HALT);
+            });
+
+        $this->submitUntilHalt(
+            $this->buildController(null, $auditLogger),
+            ['fieldsCounter' => '2', 'switchCounter' => '501']
+        );
+    }
+
+    #[DataProvider('unusablePartnerProvider')]
+    public function testRefusedCounterWithAnUnusablePartnerRedirectsToThePartnerList(mixed $partner): void
+    {
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&error=That%20trade%20partner%20does%20not%20exist.%20Pick%20a%20team%20from%20the%20list.',
+            $this->captureRedirect($this->buildController(), ['listeningTeam' => $partner, 'fieldsCounter' => '501'])
+        );
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public static function unusablePartnerProvider(): array
+    {
+        return [
+            'array' => [['Stars']],
+            'empty' => [''],
+            'made-up name' => ['No Such Team'],
+            'very long name' => [str_repeat('A', 10000)],
         ];
     }
 
@@ -291,6 +462,128 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 
         $controller = $this->buildController($tradeOffer, $auditLogger);
         $this->submitUntilHalt($controller, ['listeningTeam' => 'Stars']);
+    }
+
+    /** @param array<string, mixed> $post */
+    private function assertPartnerRefused(array $post, string $loggedName): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        $auditLogger = self::createMock(LoggerInterface::class);
+        $auditLogger->expects(self::once())
+            ->method('warning')
+            ->with('trade_offer_unknown_partner', ['post' => $loggedName, 'session' => 'Metros'])
+            ->willReturnCallback(static function (): void {
+                throw new \Error(self::HALT);
+            });
+
+        $this->submitUntilHalt($this->buildController($tradeOffer, $auditLogger), $post);
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     */
+    #[DataProvider('unknownPartnerProvider')]
+    public function testUnknownPartnerIsRefusedBeforeCreatingOffer(array $post, string $loggedName): void
+    {
+        $this->assertPartnerRefused($post, $loggedName);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, string}>
+     */
+    public static function unknownPartnerProvider(): array
+    {
+        return [
+            'made up' => [['listeningTeam' => 'Nope FC'], 'Nope FC'],
+            'empty' => [['listeningTeam' => ''], ''],
+            'absent' => [[], ''],
+            'non-string' => [['listeningTeam' => ['Stars']], ''],
+        ];
+    }
+
+    #[DataProvider('partnerNameVariantProvider')]
+    public function testPartnerNameVariantIsRefusedBeforeCreatingOffer(string $name): void
+    {
+        $this->assertPartnerRefused(['listeningTeam' => $name], $name);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function partnerNameVariantProvider(): array
+    {
+        return [
+            'lower case' => ['stars'],
+            'upper case' => ['STARS'],
+            'trailing space' => ['Stars '],
+        ];
+    }
+
+    #[DataProvider('nonFranchisePartnerProvider')]
+    public function testNonFranchisePartnerIsRefusedBeforeCreatingOffer(string $name): void
+    {
+        $this->assertPartnerRefused(['listeningTeam' => $name], $name);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function nonFranchisePartnerProvider(): array
+    {
+        return [
+            'free agents' => ['Free Agents'],
+            'rookies' => ['Rookies'],
+        ];
+    }
+
+    public function testRefusedPartnerRedirectsBeforeCreatingOffer(): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        $originalServer = $_SERVER;
+        $_SERVER = self::buildRedirectTrap($originalServer);
+
+        try {
+            $this->buildController($tradeOffer)->submitTradeOffer(null, ['listeningTeam' => 'Nope FC']);
+            self::fail('submitTradeOffer returned despite an unknown partner');
+        } catch (\Error $e) {
+            self::assertSame(self::HALT, $e->getMessage());
+        } finally {
+            $_SERVER = $originalServer;
+        }
+
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&error=That%20trade%20partner%20does%20not%20exist.%20Pick%20a%20team%20from%20the%20list.',
+            self::$redirectUrl,
+        );
+    }
+
+    /**
+     * HtmxHelper::redirect() checks HTTP_HX_REQUEST right before exit; this records
+     * the redirect URL from the call stack and halts there.
+     *
+     * @param array<string, mixed> $server
+     * @return \ArrayObject<string, mixed>
+     */
+    private static function buildRedirectTrap(array $server): \ArrayObject
+    {
+        return new class ($server) extends \ArrayObject {
+            public function offsetExists(mixed $key): bool
+            {
+                if ($key === 'HTTP_HX_REQUEST') {
+                    foreach (debug_backtrace(0) as $frame) {
+                        if (($frame['class'] ?? '') === \Utilities\HtmxHelper::class && $frame['function'] === 'redirect') {
+                            TradingControllerSubmitOfferCharacterizationTest::$redirectUrl = $frame['args'][0] ?? null;
+                        }
+                    }
+                    throw new \Error(TradingControllerSubmitOfferCharacterizationTest::HALT);
+                }
+                return parent::offsetExists($key);
+            }
+        };
     }
 
     public function testInvalidCsrfTokenRedirectsBeforeCreatingOffer(): void
@@ -334,8 +627,10 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
      *
      * HtmxHelper::redirect() checks HTTP_HX_REQUEST right before exit, so the run halts
      * there and the URL is read from the redirect() call on the stack.
+     *
+     * @param array<string, mixed> $post
      */
-    private function captureRedirect(TradingController $controller): string
+    private function captureRedirect(TradingController $controller, array $post = ['listeningTeam' => 'Stars']): string
     {
         $originalServer = $_SERVER;
         $trap = new class ($originalServer) extends \ArrayObject {
@@ -358,7 +653,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         $_SERVER = $trap;
 
         try {
-            $this->submitUntilHalt($controller, ['listeningTeam' => 'Stars']);
+            $this->submitUntilHalt($controller, $post);
         } finally {
             $_SERVER = $originalServer;
         }

@@ -94,6 +94,12 @@ if [ -z "$SNAPSHOT_FILE" ] && [ "$SEED_DB" = false ] && [ "$PROD_DB" = false ] &
     PROD_DB=true
 fi
 
+# Retry hints must repeat these: without --force a retry can skip the re-seed,
+# and without --pr it builds a second stack under the name slug.
+RETRY_FLAGS=""
+if [ "$FORCE" = true ]; then RETRY_FLAGS+=" --force"; fi
+if [ "$USE_PR" = true ]; then RETRY_FLAGS+=" --pr"; fi
+
 WORKTREE_PATH="$WT_PARENT/$WORKTREE_NAME"
 if [ ! -d "$WORKTREE_PATH" ]; then
     echo "Error: Worktree not found at $WORKTREE_PATH" >&2
@@ -103,16 +109,16 @@ fi
 # Skip the whole stack bring-up if no changed file (vs the master merge-base)
 # affects the actual website. Fails toward building: an unknown path, an empty
 # diff, or any predicate error -> build. Override with --force.
-if [ "$FORCE" = false ]; then
-    CHANGED=$(git -C "$WORKTREE_PATH" diff -z --name-only master...HEAD 2>/dev/null | tr '\0' '\n' || true)
-    if [ -n "$CHANGED" ]; then
-        if ! printf '%s\n' "$CHANGED" | "$REPO_ROOT/bin/website-affecting" >/dev/null 2>&1; then
-            echo "No website-affecting changes vs master — skipping preview." >&2
-            echo "  (docs / .claude / host bin / utility-only diff)" >&2
-            echo "  Pass --force to build anyway." >&2
-            exit 0
-        fi
+# The rule lives in wt_build_skippable, which bin/wt-preview also asks.
+if [ "$FORCE" = false ] && wt_build_skippable "$WORKTREE_PATH" "$REPO_ROOT"; then
+    echo "No website-affecting changes vs master — skipping preview." >&2
+    echo "  (docs / .claude / host bin / utility-only diff)" >&2
+    echo "  Pass --force to build anyway." >&2
+    # bin/wt-preview passes a file here to tell this skip from a build.
+    if [ -n "${WT_UP_SKIP_MARKER:-}" ]; then
+        echo skipped > "$WT_UP_SKIP_MARKER" || true
     fi
+    exit 0
 fi
 
 # Determine URL slug
@@ -216,6 +222,26 @@ echo "$SLUG" > "$WORKTREE_PATH/.wt-slug"
 # Export vars so Docker Compose interpolates them in the static compose file
 wt_compose_export "$SLUG" "$WORKTREE_PATH"
 
+# Failed-start record: bin/wt-stack and bin/wt-preview read it so a stack with a half-loaded
+# database is never reported as up. wt-up writes it itself, so a direct run counts too.
+PHP_ID_BEFORE="$(docker inspect -f '{{.Id}}' "ibl5-php-$SLUG" 2>/dev/null)" || PHP_ID_BEFORE=""
+START_COMPLETE=false
+
+# record_start_result <rc>: 0 clears the record, anything else writes it. Never fatal.
+record_start_result() {
+    "$REPO_ROOT/bin/wt-stack" record-start "$SLUG" "$1" "$PHP_ID_BEFORE" >/dev/null 2>&1 \
+        || echo "WARN: could not record the start result for ibl5-$SLUG" >&2
+}
+
+record_unfinished_start() {
+    local rc="$1"
+    if [ "$START_COMPLETE" = true ]; then return 0; fi
+    # A signal can arrive here with status 0.
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+    record_start_result "$rc"
+}
+trap 'record_unfinished_start "$?"' EXIT
+
 echo "Starting environment for '$WORKTREE_NAME' (slug: $SLUG)..."
 
 # Always tear down existing containers and purge the DB volume so each wt-up
@@ -233,6 +259,10 @@ if ! wt_stack_record "ibl5-$SLUG" "$REPO_ROOT"; then
 fi
 
 wt_compose "ibl5-$SLUG" up -d --build
+
+# The stack counts as failed until the data is loaded. A check made while this run is still
+# loading, or after a SIGKILL that skips the EXIT trap, then sees an unfinished start.
+record_start_result 1
 
 # Wait for MariaDB to be healthy
 echo "Waiting for MariaDB (db-$SLUG) to be ready..."
@@ -269,7 +299,7 @@ if [ "$PROD_DB" = true ] || [ -n "$SNAPSHOT_FILE" ]; then
         # DB_SYNC_ARGS includes --snapshot "$SNAPSHOT_FILE" when a snapshot is set
         echo "Error: db-sync-prod failed. The worktree is up but the database may be empty." >&2
         echo "  Fix REMOTE_* creds in $REPO_ROOT/.env and re-run: bin/db-sync-prod $WORKTREE_NAME" >&2
-        echo "  Or rerun wt-up with --seed (ci fixtures) or --no-data (schema only)." >&2
+        echo "  Or rerun: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS (ci fixtures) or --no-data$RETRY_FLAGS (schema only)." >&2
         exit 1
     fi
 fi
@@ -279,7 +309,12 @@ if [ "$SEED_DB" = true ]; then
     CI_SEED="$WORKTREE_PATH/ibl5/tests/e2e/fixtures/ci-seed.sql"
     if [ -f "$CI_SEED" ]; then
         echo "Importing ci-seed.sql..."
-        db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD < "$CI_SEED"
+        if ! db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD < "$CI_SEED"; then
+            echo "Error: importing ci-seed.sql into $DB_CONTAINER failed. The worktree is up but its database is missing seed data." >&2
+            echo "  Fix the error printed above (if there is none, check the container: docker logs $DB_CONTAINER)." >&2
+            echo "  Then re-run: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS" >&2
+            exit 1
+        fi
         # ci-seed.sql has no login user. CI creates one in
         # .github/actions/setup-docker-e2e/action.yml; do the same for the
         # DEV_AUTO_LOGIN name so the _auto_login=1 cookie works here.
@@ -287,14 +322,20 @@ if [ "$SEED_DB" = true ]; then
         DEV_USER=$(grep -m1 '^DEV_AUTO_LOGIN=' "$WORKTREE_PATH/ibl5/.env.test" 2>/dev/null | cut -d= -f2- | tr -d "\"'\r") || DEV_USER=""
         if [[ "$DEV_USER" =~ ^[A-Za-z0-9_.-]+$ ]]; then
             echo "Creating dev login user $DEV_USER (admin, Metros GM)..."
-            db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD <<SQL
+            if ! db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD <<SQL; then
 INSERT IGNORE INTO auth_users (email, password, username, status, verified, resettable, roles_mask, registered, force_logout)
   VALUES ('wt-dev@example.com', '\$2y\$10\$invalidinvalidinvalidinvalidinvalidinvalidinvalidinv', '$DEV_USER', 0, 1, 1, 1, UNIX_TIMESTAMP(), 0);
 UPDATE ibl_team_info SET gm_username = '$DEV_USER' WHERE team_name = 'Metros';
 SQL
+                echo "Error: creating dev login user $DEV_USER in $DB_CONTAINER failed. The seed data loaded, but auto-login will not work." >&2
+                echo "  Fix the error printed above, then re-run: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS" >&2
+                exit 1
+            fi
         fi
     else
-        echo "Warning: ci-seed.sql not found at $CI_SEED"
+        echo "Error: ci-seed.sql not found at $CI_SEED, so --seed has nothing to import." >&2
+        echo "  Restore the file, or re-run without seed data: bin/wt-up $WORKTREE_NAME --no-data$RETRY_FLAGS" >&2
+        exit 1
     fi
 fi
 
@@ -332,6 +373,8 @@ echo "  URL:     http://$SLUG.localhost/ibl5/"
 echo "  Adminer: http://localhost:8082 (server: ibl5-db-$SLUG)"
 echo "  DB CLI:  docker exec -it $DB_CONTAINER $DB_CMD"
 echo ""
+START_COMPLETE=true
+record_start_result 0
 
 # Safari warning
 if [ "$(uname)" = "Darwin" ]; then

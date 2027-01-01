@@ -232,6 +232,36 @@ grep -qi "cannot resolve\|no such plan\|nonexistent-slug" <<< "$out" \
 assert_absent "case4 no no-queue report" \
     "$NDIR/reports/$(date +%Y-%m-%d)-no-queue.md"
 
+h_contains "case4 says the plan was not found" "$out" "Plan not found: nonexistent-slug"
+
+# ===========================================================================
+# Case 4b: a refusal is not reported as a missing plan
+# ===========================================================================
+echo "--- case 4b: a refused plan keeps the queue's own reason ---"
+reset_state
+printf -- '---\nimpl_model: sonnet\n---\n\n# plan-cloudy\n' > "$PDIR/plan-cloudy.md"
+ln -s "$PDIR/plan-cloudy.md" "$NDIR/skipped/plan-cloudy.md"
+printf 'state=fired\n' > "$NDIR/skipped/plan-cloudy.md.cloud"
+printf 'pr=7\nstarted=1\n' > "$NDIR/skipped/plan-cloudy.md.cloud-shipped"
+errexit_off
+out=$(PLANS_DIR="$PDIR" "$RUNNER" plan plan-cloudy 2>&1); exit_code=$?
+errexit_restore
+h_eq "case4b exit code" 1 "$exit_code"
+h_contains "case4b names a command that works" "$out" "run: bin/automouse/queue plan-cloudy --force"
+h_not_contains "case4b does not call the plan missing" "$out" "no such plan"
+h_not_contains "case4b adds no second error" "$out" "automouse-run plan:"
+h_exists "case4b cloud record kept" "$NDIR/skipped/plan-cloudy.md.cloud-shipped"
+
+# A plan the queue refuses for another reason: the runner names no cause of its own.
+printf -- '# plan-nofront\n' > "$PDIR/plan-nofront.md"
+errexit_off
+out=$(PLANS_DIR="$PDIR" "$RUNNER" plan plan-nofront 2>&1); exit_code=$?
+errexit_restore
+h_eq "case4b impl_model: exit code" 1 "$exit_code"
+h_contains "case4b impl_model: real reason" "$out" "impl_model"
+h_not_contains "case4b impl_model: not called missing" "$out" "no such plan"
+h_contains "case4b impl_model: says nothing ran" "$out" "was not queued, so nothing ran"
+
 # ===========================================================================
 # Case 6 — unusable impl_model is disposed WITHOUT burning an attempt (Phase 4)
 # ===========================================================================

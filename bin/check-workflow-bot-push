@@ -38,7 +38,8 @@ What this gate cannot see:
     or merge itself, such as one that reads a flag;
   - whether a regenerate loop really runs its generator again;
   - whether an `exit 1` after the loop can fire, when a command, an `env:` key or
-    an earlier step sets the flag it tests.
+    an earlier step sets the flag it tests;
+  - a status that `trap '...' EXIT` or `exec` replaces.
 
 Usage: check-workflow-bot-push [workflow.yml ...]
 Default files are .github/workflows/*.yml and *.yaml under the current directory.
@@ -116,6 +117,7 @@ FOR_VAR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\b")
 READ_VARS = re.compile(
     r"(?m)(?:^|[;&|]|\b(?:while|until|if|do|then)\b)[ \t]*(?:IFS=\S*[ \t]+)?read\b([^;\n|&<]*)")
 DELETES = re.compile(r"--delete|-[fnquv46]*d[dfnquv46]*")
+DRY_RUN = re.compile(r"--dry-run|-[fquv46]*n[fnquv46]*")
 TAKES_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 # The head branch of a pull request. Outside a pull request it is empty, so a default applies.
 # preprocess() has already dropped spaces, quotes and `||` from a `${{ }}`.
@@ -1139,6 +1141,9 @@ def ref_may_be_master(job, step, moved, ref):
 
 def reaches_master(job, step, args, values, moved):
     opts, specs = split_push(args)
+    dry = [o for o in opts if o == "--no-dry-run" or DRY_RUN.fullmatch(o)]
+    if dry and dry[-1] != "--no-dry-run":
+        return False                           # it sends nothing
     if any(o in ("--all", "--mirror", "--branches") for o in opts):
         return True
     if "--tags" in opts and not specs or any(DELETES.fullmatch(o) for o in opts):
@@ -1365,6 +1370,21 @@ def around(c, loop):
     return c.frames[:[f for f, _, _ in c.frames].index(loop)]
 
 
+def past_joined(cmds, end):
+    """Index of the first command after cmds[end] that runs whatever status cmds[end] left.
+
+    In `done || exit 1` the exit depends on the loop's status, which is the status of
+    its last command and says nothing about the push.
+    """
+    inside = cmds[end].groups
+    while end + 1 < len(cmds):
+        opened = [g for g in cmds[end + 1].groups if g not in inside]
+        if (opened[0].prev if opened else cmds[end + 1].prev) not in ("&&", "||", "|", "|&"):
+            break
+        end, _ = unit_after(cmds, end, inside)
+    return end + 1
+
+
 def loud_end(cmds, loop, i, scope):
     """True when running out of attempts always reaches a nonzero exit after the loop.
 
@@ -1373,7 +1393,8 @@ def loud_end(cmds, loop, i, scope):
     """
     path, start, names = around(cmds[i], loop), scope[-1] + 1, unlanded(cmds, loop)
     return loud_from(cmds, path, start, names, chain_end(cmds, i) == scope[-1], ()) \
-        or always_exits(cmds, path, start, names, ()) or last_try_fails(cmds, loop, i)
+        or always_exits(cmds, path, past_joined(cmds, scope[-1]), names, ()) \
+        or last_try_fails(cmds, loop, i)
 
 
 def tries(words):

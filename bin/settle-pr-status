@@ -151,6 +151,8 @@ GH_API_CMD="${GH_API_CMD:-gh api}"
 export GH_API_CMD
 # shellcheck source=bin/lib/gh-retry.sh
 . "$(dirname "$0")/lib/gh-retry.sh"
+# shellcheck source=bin/lib/master-red-recheck.sh
+. "$(dirname "$0")/lib/master-red-recheck.sh"
 # shellcheck source=bin/lib/pr-diff-fingerprint.sh
 . "$(dirname "$0")/lib/pr-diff-fingerprint.sh"
 # shellcheck source=bin/lib/overlap-retest.sh
@@ -223,19 +225,33 @@ s_cand=0; s_disp=0; s_fail=0
 SIGNOFF_LOADED=0; SIGNOFF_BLOCKED=""; SIGNOFF_RUNS="[]"
 
 # Master-red brake (ADR-0149 addendum 2026-12-11). Newest master push run per gating
-# workflow; red = completed failure on run attempt 2+. Any read error fails open.
+# workflow; red = completed failure on run attempt 2+. A failed read of these runs fails open.
+# A red E2E Tests run stops counting once a newer dispatched run passes (bin/lib/master-red-recheck.sh).
 MASTER_RED_WORKFLOWS="tests.yml e2e-tests.yml pr-meta-checks.yml"
 master_red_unreadable() {
     echo "::warning::MASTER-RED: master state unreadable ($1); brake skipped, posting as if MASTER_RED_BRAKE were off" >&2
 }
+# master_red_rechecked <red-created-at> <red-sha>: true when a newer dispatched E2E Tests
+# run passed on a later master commit. Master is known red here, so a failed read keeps it.
+master_red_rechecked() {
+    local body state
+    if ! body="$(api_get "$(mrr_runs_path "$REPO")")" || ! state="$(mrr_state "$1" "$2" <<< "$body")"; then
+        echo "::warning::MASTER-RED: recheck runs unreadable; E2E Tests still counts as red" >&2
+        return 1
+    fi
+    [ "$state" = cleared ]
+}
 master_red_read() {
-    local f body row
+    local f body row rest sha created
     MASTER_RED=clear; MASTER_RED_SHA=""
     for f in $MASTER_RED_WORKFLOWS; do
         if ! body="$(api_get "repos/$REPO/actions/workflows/$f/runs?branch=master&event=push&per_page=1")"; then master_red_unreadable "$f"; return 1; fi
-        row="$(jq -r '.workflow_runs as $r | if ($r | type) != "array" then "unparseable" else ($r[0] // {}) | if .status == "completed" and .conclusion == "failure" and ((.run_attempt // 1) >= 2) then "red \(.head_sha)" else "clear" end end' <<< "$body" 2>/dev/null)" || row=unparseable
+        row="$(jq -r '.workflow_runs as $r | if ($r | type) != "array" then "unparseable" else ($r[0] // {}) | if .status == "completed" and .conclusion == "failure" and ((.run_attempt // 1) >= 2) then "red \(.head_sha) \(.created_at // "")" else "clear" end end' <<< "$body" 2>/dev/null)" || row=unparseable
         case "$row" in
-            "red "*) MASTER_RED=red; MASTER_RED_SHA="${row#red }"; return 0 ;;
+            "red "*)
+                rest="${row#red }"; sha="${rest%% *}"; created="${rest#* }"
+                if [ "$f" = "$MRR_WORKFLOW" ] && master_red_rechecked "$created" "$sha"; then continue; fi
+                MASTER_RED=red; MASTER_RED_SHA="$sha"; return 0 ;;
             clear) ;;
             *) master_red_unreadable "$f"; return 1 ;;
         esac

@@ -23,6 +23,10 @@ on:
       - '.github/workflows/e2e-tests.yml'
       - '.github/actions/setup-docker-e2e/**'
       - '.github/scripts/**'
+  # bin/master-red-watch --sweep starts this on master when the newest push run is red and a
+  # merge outside the paths list above moved the head (backlog#2767, ADR-0149 addendum).
+  # The `src` output and the concurrency group below both carry a workflow_dispatch term.
+  workflow_dispatch:
   # Two callers. Refresh mode (see the VR refresh ADR): .github/workflows/vr-refresh.yml
   # calls this workflow once per stale open visual PR with all three inputs set. Only the
   # `e2e` job does work in this mode. Regen mode: .github/workflows/update-baselines.yml
@@ -58,7 +62,8 @@ concurrency:
   # suffix that kept other labels from cancelling the regen now lives in that caller.
   # Refresh mode appends a per-PR suffix: in a called workflow github.workflow and github.ref
   # are the caller's, so without it every matrix leg would share one group and cancel the rest.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.refresh_pr && format('-vr-refresh-{0}', inputs.refresh_pr) || '' }}
+  # A red recheck run gets its own group, so it never cancels a push run on master.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.refresh_pr && '-red-recheck' || '' }}${{ inputs.refresh_pr && format('-vr-refresh-{0}', inputs.refresh_pr) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -81,7 +86,7 @@ jobs:
       # NOTE: a `labeled` event intentionally does NOT set src=true. Adding any
       # label used to force the full E2E suite (api-e2e/shards/mutators) to rerun.
       # Only the Visual Regression job should respond to a label — see `baseline` below.
-      src: ${{ github.event_name == 'push' || github.event.pull_request.user.login == 'dependabot[bot]' || steps.filter.outputs.src == 'true' }}
+      src: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_pr) || github.event.pull_request.user.login == 'dependabot[bot]' || steps.filter.outputs.src == 'true' }}
       # True only for the `update-baselines` label. Gates the Visual Regression job
       # alone so applying that label reruns baseline regen without a CI storm.
       baseline: ${{ github.event.action == 'labeled' && github.event.label.name == 'update-baselines' }}

@@ -1054,6 +1054,10 @@ case "$*" in
                           cat "$PFIX/meta-runs.json" ;;
     *actions/runs/[0-9]*/jobs)
                           cat "$PFIX/meta-jobs.json" ;;
+    *runs\?branch=master\&event=workflow_dispatch*)
+                          [ -f "$PFIX/mruns/recheck.err" ] && { echo 'HTTP 500' >&2; exit 1; }
+                          if [ -f "$PFIX/mruns/recheck.json" ]; then cat "$PFIX/mruns/recheck.json"
+                          else echo '{"total_count":0,"workflow_runs":[]}'; fi ;;
     *actions/workflows/*/runs\?branch=master*)
                           f="$*"; f="${f##*actions/workflows/}"; f="${f%%/*}"
                           [ -f "$PFIX/mruns/$f.err" ] && { echo 'HTTP 500' >&2; exit 1; }
@@ -1732,7 +1736,7 @@ sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re
 # fixtures can tell the exact match from a prefix match.
 sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
 cp "$SCRIPT_DIR/lib/gh-retry.sh" "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" \
-    "$SCRIPT_DIR/lib/overlap-retest.sh" "$sg12_dir/lib/"
+    "$SCRIPT_DIR/lib/overlap-retest.sh" "$SCRIPT_DIR/lib/master-red-recheck.sh" "$sg12_dir/lib/"
 sg12_src="$(cat "$SETTLE")"
 sg12_exact='select(.title == $t)'
 sg12_prefix='select(.title | startswith($t))'
@@ -2596,6 +2600,37 @@ else fail "S86 (plan S85) master is read once per sweep (rc=$RC reads=$(mr_reads
 
 mr_sweep s87 pending "master-red: lowercase" 60; mr_run
 mr_swept "S87 (plan S86) only the exact MASTER-RED prefix is a hold" 0 "PR 7 head $P_SHA: skip"
+
+# S89-S94: a green dispatched E2E Tests run ends an E2E red (bin/lib/master-red-recheck.sh).
+# mr_e2e_red: the newest E2E push run is red, with a creation time to compare against.
+mr_e2e_red() {
+    runs_fixture e2e-tests.yml completed failure 2 "$MR_SHA"
+    jq -c '.workflow_runs[0].created_at = "2026-12-10T00:00:00Z"' "$PFIX/mruns/e2e-tests.yml.json" \
+        > "$PFIX/mruns/e2e.new" && mv "$PFIX/mruns/e2e.new" "$PFIX/mruns/e2e-tests.yml.json"
+}
+# mr_recheck <status> <conclusion|null>: one dispatched run on a later commit.
+mr_recheck() {
+    jq -cn --arg s "$1" --arg c "$2" --arg sha "$S2_SHA" \
+        '{total_count:1, workflow_runs:[{event:"workflow_dispatch", head_branch:"master", status:$s,
+          conclusion:(if $c == "null" then null else $c end), created_at:"2026-12-10T01:00:00Z", head_sha:$sha}]}' \
+        > "$PFIX/mruns/recheck.json"
+}
+mr_case s89; mr_e2e_red; mr_recheck completed success; mr_settle
+mr_passes "S89 a green recheck releases the brake"
+mr_case s90; mr_e2e_red; mr_recheck completed failure; mr_settle
+mr_held "S90 a failed recheck keeps the hold"
+mr_case s91; mr_e2e_red; mr_recheck in_progress null; mr_settle
+mr_held "S91 a running recheck keeps the hold"
+mr_case s92; mr_e2e_red; mr_recheck completed success; : > "$PFIX/mruns/recheck.err"; mr_settle
+mr_held "S92 an unreadable recheck list keeps the hold"
+if grep -qF 'recheck runs unreadable' "$ERR"; then ok "S92 the unreadable list warns"
+else fail "S92 the unreadable list warns (err=$(cat "$ERR"))"; fi
+mr_case s93; mr_red; mr_e2e_red; mr_recheck completed success; mr_settle
+mr_held "S93 a green recheck does not clear a red Tests and Analysis"
+# pr-meta-checks.yml is read after E2E Tests, so a cleared E2E red must not end the loop.
+mr_case s94; mr_e2e_red; mr_recheck completed success
+runs_fixture pr-meta-checks.yml completed failure 2 "$MR_SHA"; mr_settle
+mr_held "S94 a green recheck does not clear a red PR meta checks"
 unset MASTER_RED_BRAKE
 
 h_done

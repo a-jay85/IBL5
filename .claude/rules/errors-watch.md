@@ -87,14 +87,14 @@ The bot keeps one emoji on each webhook post in #errors:
 - `FIXED` and `ALREADY_HANDLED` send one line to #notices. When the run caused posts, a "Posts this run caused:" block follows that line.
 - Every other verdict sends #dev the summary, the next step, the resume command and the posts.
 - Every message to the owner cuts each post at 1500 characters and links to the original.
-- `usage-gate: ` posts go straight to the owner. No session starts.
+- `usage-gate: ` and `IBL5 promotion held 4h: ` posts go straight to the owner. No session starts.
 - Posts a handler run caused go into that run's report, or to the owner after it ends. The watcher spots them by `handler-sends.tsv` and `owned/<key>`.
 - A post that arrives after a run's prompt is built was never read by Claude. The owner gets its link and text in #dev when the run ends, whatever the verdict.
 - The owner also hears about a failed job start, a run that never finished, the daily cap, a post waiting over 24 h, a blocked Claude CLI or login, and a failing tick.
 
 ## Red master
 
-Every tick first runs `bin/master-red-watch --state`. When a gating workflow is red, meaning its newest master run failed on attempt 2 or later, the tick starts a fix session. That session has its own slot beside the 1-session limit below. Decision: `ibl5/docs/decisions/0370-master-red-auto-fix.md`.
+Every tick first runs `bin/master-red-watch --state`. When a gating workflow is red, meaning its newest master run failed on attempt 2 or later and no recheck has passed since, the tick starts a fix session. That session has its own slot beside the 1-session limit below. Decision: `ibl5/docs/decisions/0370-master-red-auto-fix.md`.
 
 - A red period gets 2 sessions at most, 600 s apart. When master went green unseen and is red again, the old period closes first, unless its fix PR can still land and only its own workflows are red. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
 - Nothing starts while our fix PR is open or shipping, a ready PR already carries `hotfix`, the newest master commit is under 10 minutes old with no result, or Claude is blocked. The owner hears once per period about a `hotfix` hold or a blocked Claude.

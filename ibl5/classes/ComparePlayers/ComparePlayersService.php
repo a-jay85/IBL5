@@ -74,6 +74,7 @@ class ComparePlayersService implements ComparePlayersServiceInterface
         ));
 
         $entries = [];
+        $pids = [];
         foreach ($players as $player) {
             $label = $this->labelFor($player);
             if ($uses[stripslashes($label)] > 1) {
@@ -81,9 +82,8 @@ class ComparePlayersService implements ComparePlayersServiceInterface
             }
 
             $key = stripslashes($label);
-            if (!isset($entries[$key]) || $player['pid'] > $entries[$key]['pid']) {
-                $entries[$key] = ['label' => $label, 'pid' => $player['pid']];
-            }
+            $pids[$key][] = $player['pid'];
+            $entries[$key] = ['label' => $label, 'pid' => max($pids[$key])];
         }
 
         return $entries;

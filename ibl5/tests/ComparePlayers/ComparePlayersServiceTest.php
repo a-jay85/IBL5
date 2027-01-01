@@ -367,6 +367,17 @@ class ComparePlayersServiceTest extends TestCase
         self::assertSame(11, $this->pickedPid($rows, "O'Twin (retired, age 40, drafted 1985)"));
     }
 
+    public function testFullTieAcrossSlashedNamesPicksHighestPid(): void
+    {
+        $rows = [
+            self::listed(11, "O'Twin", 1, 40, 2, 1983),
+            self::listed(10, "O\\'Twin", 1, 40, 2, 1983),
+        ];
+
+        self::assertCount(1, $this->serviceListing($rows)->getPlayerLabels());
+        self::assertSame(11, $this->pickedPid($rows, "O'Twin (retired, age 40, drafted 1983)"));
+    }
+
     public function testNoLabelShowsThePid(): void
     {
         $labels = $this->serviceListing([

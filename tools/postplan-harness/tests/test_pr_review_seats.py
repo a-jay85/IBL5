@@ -934,6 +934,16 @@ def test_parser_detail_line_does_not_drop_the_finding_above_it(detail):
     assert (found.path, found.line) == ("a/b.php", 3)
 
 
+@pytest.mark.parametrize("label", [
+    "Recommendation:", "Recommended fix:", "Fix first:", "Fix here:", "Suggestion:",
+    "Suggested change:",
+])
+def test_parser_closing_label_with_a_place_is_no_new_finding(label):
+    text = f"`a/b.php:3` drops the cast.\n{META}\n\n**{label}** `a/Bar.php:22`.\n"
+    [found] = seats.parse_seat_output(text, "A")
+    assert (found.path, found.line) == ("a/b.php", 3)
+
+
 @pytest.mark.parametrize("name", [
     "Dockerfile", "Makefile", "Gemfile", "Rakefile", "Procfile", "CODEOWNERS",
 ])

@@ -290,8 +290,9 @@ _PLACED_TITLE_RE = re.compile(
 _BOLD_LINE_RE = re.compile(r"^(?:[-\u2022]\s+)?\*\*(?P<bold>[^*]+)\*\*[.:]?\s*$")
 # A bold label on a detail of the entry above. It titles no finding of its own.
 _DETAIL_RE = re.compile(
-    r"^(?:also|callers?|causes?|compare(?: with)?|conflicts with|example|evidence|failing input|files?|fix|impact|input"
-    r"|line|locations?|path|rule matched|same bug|see(?: also)?|suggested fix|user impact"
+    r"^(?:also|callers?|causes?|compare(?: with)?|conflicts with|example|evidence|failing input|files?"
+    r"|fix(?: first| here)?|impact|input|line|locations?|path|recommend(?:ation|ed(?: fix| change)?)"
+    r"|rule matched|same bug|see(?: also)?|suggestion|suggested (?:fix|change)|user impact"
     r"|what happens|what is wrong|where|why)\W*$", re.I)
 
 

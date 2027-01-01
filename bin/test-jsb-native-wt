@@ -604,7 +604,7 @@ h_eq "landed_dirty: silent" "" "$OUT"
 add_commit "$DEST" pjl-dirty-commit.txt one
 run_landed "$(basename "$WT")"
 h_eq "landed_dirty_open: exit 1" 1 "$RC"
-h_contains "landed_dirty_open: names the commit verdict" "$OUT" "jsb-native unmerged: branch"
+h_contains "landed_dirty_open: names the commit verdict" "$OUT" "jsb-native unmerged: commit"
 
 # Dirty and level with main, while the branch named after the worktree holds work.
 mknest pjl-dirty-branch
@@ -674,9 +674,14 @@ PJL_HOLD="$TMP/pjl-held.md.jsb-hold"
 printf 'b-pjl-held %s\n' "$PJL_SHA" > "$PJL_HOLD"
 run_landed pjl-held "" "" "$PJL_HOLD"
 h_eq "landed_hold_branch: exit 1" 1 "$RC"
+h_contains "landed_hold_branch: names the branch" "$OUT" "jsb-native unmerged: branch b-pjl-held"
+h_contains "landed_hold_branch: names the main checkout" "$OUT" "$PJL_MAIN/jsb-native"
+h_not_contains "landed_hold_branch: no throwaway checkout" "$OUT" "(detached HEAD)"
 printf 'HEAD %s\n' "$PJL_SHA" > "$PJL_HOLD"
 run_landed pjl-held "" "" "$PJL_HOLD"
 h_eq "landed_hold_commit: exit 1" 1 "$RC"
+h_contains "landed_hold_commit: names the commit" "$OUT" "jsb-native unmerged: commit $PJL_SHA"
+h_not_contains "landed_hold_commit: no throwaway checkout" "$OUT" "(detached HEAD)"
 land pjl-held
 run_landed pjl-held "" "" "$PJL_HOLD"
 h_eq "landed_hold_commit_squashed: exit 0" 0 "$RC"

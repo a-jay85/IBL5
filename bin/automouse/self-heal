@@ -233,13 +233,14 @@ merged_plan_jsb_landed() {
 
 # jsb_hold_line <check output>: print the line that names the unlanded work. The
 # check prints one line per branch, and a merged branch can come first. A branch in the
-# main checkout has a heading line, ending in a colon, with the reason on the next line.
+# main checkout, or a commit an earlier hold recorded, has a heading line, ending in a
+# colon, with the reason on the next line.
 jsb_hold_line() {
     local line head=""
     while IFS= read -r line; do
         case "$line" in
             ''|'jsb-native merged:'*) continue ;;
-            'jsb-native branch '*:) head="$line "; continue ;;
+            'jsb-native branch '*:|'jsb-native commit '*:) head="$line "; continue ;;
         esac
         printf '%s%s\n' "$head" "$line"
         return 0

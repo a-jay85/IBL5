@@ -412,15 +412,21 @@ _jsb_check_merged() {
 # commit that no worktree holds. --check-merged reads a checkout, so give it a
 # throwaway detached one with no files, and remove it afterwards. --check-merged holds a
 # checkout with uncommitted files, so the index lists every path as skip-worktree: the
-# files stay absent and git status reads clean.
+# files stay absent and git status reads clean. The output names <rev> and <main jsb-native
+# checkout>, because the throwaway path is gone by the time someone reads it.
 _jsb_check_ref() {
-    local tmp rc=0
+    local tmp out label rc=0
     tmp=$(mktemp -d) || { echo "jsb-native unverified: no temp dir to check $2"; return 1; }
     if git -C "$1" worktree add -q --no-checkout --detach "$tmp/jsb-native" "$2" >/dev/null 2>&1 \
        && git -C "$tmp/jsb-native" read-tree HEAD 2>/dev/null \
        && git -C "$tmp/jsb-native" ls-files -z 2>/dev/null \
            | git -C "$tmp/jsb-native" update-index --skip-worktree -z --stdin 2>/dev/null; then
-        _jsb_check_merged "$tmp" || rc=1
+        out=$(_jsb_check_merged "$tmp") || rc=1
+        label="commit $2"
+        [[ "$2" != refs/heads/* ]] || label="branch ${2#refs/heads/}"
+        out=${out//"$tmp/jsb-native"/"$1"}
+        out=${out/"branch (detached HEAD)"/"$label"}
+        printf '%s\n' "$out"
     else
         echo "jsb-native unverified: git cannot open $2 in $1"
         rc=1

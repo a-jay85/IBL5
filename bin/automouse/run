@@ -932,6 +932,20 @@ note_skip() {
 "
 }
 
+# A skip inside $(claim_next_plan) happens in a subshell, where note_skip's variables are
+# lost. note_skip_to_file leaves the line in a file instead, and cleanup_watcher hands each
+# one to note_skip through collect_skip_note_file. $$ is the run's pid in a subshell too.
+note_skip_to_file() {
+    printf '%s\n' "$1" >> "$NIGHTLY_DIR/.skipnotes-$$" 2>/dev/null || true
+}
+
+collect_skip_note_file() {
+    local line file="$NIGHTLY_DIR/.skipnotes-$$"
+    [ -f "$file" ] || return 0
+    while IFS= read -r line; do note_skip "$line"; done < "$file"
+    rm -f "$file" 2>/dev/null || true
+}
+
 send_skip_errors() {
     local log="${LOG:-/dev/null}"
     [ "${STOP_DM_ARMED:-0}" = 1 ] || return 0
@@ -1098,6 +1112,7 @@ cleanup_watcher() {
         COST_LOCK_HELD=0
         release_cost_lock
     fi
+    collect_skip_note_file || true
     write_stop_file "$stop_rc"
     print_stop_reason "$stop_rc"
     send_stop_dm "$stop_rc"
@@ -1107,6 +1122,8 @@ cleanup_watcher() {
 }
 RUN_START_MARK="$NIGHTLY_DIR/.runstart-$$"
 { mkdir -p "$NIGHTLY_DIR" && : > "$RUN_START_MARK"; } 2>/dev/null || true
+# A killed run with the same pid may have left its notes behind.
+rm -f "$NIGHTLY_DIR/.skipnotes-$$" 2>/dev/null || true
 STOP_DM_ARMED=0
 trap cleanup_watcher EXIT
 # Record the last failing command so print_stop_reason can name it after a set -e
@@ -2154,7 +2171,8 @@ reap_orphan_handoffs() {
 # report. Keeps the worktree, which holds the work, and the handoff, whose branch the
 # self-heal merged sweep needs. That sweep files the plan as done once both parts land.
 # A [branch] the handoff does not name goes into it, so the sweep finds the same PR.
-# Prints nothing on stdout.
+# Prints nothing on stdout. The #errors note goes through a file, because the
+# resumed-postplan caller runs in a subshell.
 hold_plan_jsb_unmerged() {
     local plan_name=$1 slug=$2 pr_state=$3 pr_url=$4 site=$5 why=$6 branch="${7:-}" hold report
     local handoff="$HANDOFF_DIR/${plan_name}.json" json
@@ -2183,7 +2201,7 @@ hold_plan_jsb_unmerged() {
         printf 'automouse-hold: task-report\n\n'
         printf -- '- PR: %s\n- Checked at: %s\n\n' "$pr_url" "$site"
         printf '```\n%s\n```\n\n' "${why:-The check itself failed to run.}"
-        printf 'Fix:\n  1. Push the jsb-native branch named above and open a PR into main.\n'
+        printf 'Fix:\n  1. Push the jsb-native work named above and open a PR into main. For a bare commit, first put a branch on it.\n'
         printf '  2. Squash-merge it. Once the IBL5 PR is merged too, the next automouse run moves this plan to done/.\n\n'
         printf 'If the check says unverified, the next run tries again by itself after the IBL5 PR merges.\n\n'
         printf 'The check compares content, so work that landed in another form (amended, or changed in review) still reads as unmerged.\n'
@@ -2191,6 +2209,7 @@ hold_plan_jsb_unmerged() {
             "$NIGHTLY_DIR/skipped/$plan_name" "$NIGHTLY_DIR/done/" "$hold"
     } > "$report"
     echo "Loop-side disposition ($site): PR $pr_state ($pr_url), but jsb-native work is not on origin/main. Holding $plan_name in skipped/." >> "$LOG"
+    note_skip_to_file "Plan $slug was moved to skipped/: its PR is $pr_state ($pr_url), but its jsb-native work is not shown to be on origin/main. Read $report"
 }
 
 # Loop-side terminal disposition: the branch has an OPEN or MERGED PR, so this plan

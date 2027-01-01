@@ -87,7 +87,7 @@ jh_case() {
     {
         printf 'set -euo pipefail\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\nSELF_DIR=%q\n' "$(dirname "$JH_RUN")"
         for fn in automouse_branch_for_plan automouse_worktree_for_plan plan_jsb_landed \
-                  hold_plan_jsb_unmerged dispose_plan_done dispose_resumed_postplan_lock \
+                  note_skip_to_file hold_plan_jsb_unmerged dispose_plan_done dispose_resumed_postplan_lock \
                   postplan_no_worktree_dispose_if_merged reap_orphan_handoffs; do
             jh_fn "$fn"
         done
@@ -114,12 +114,15 @@ jh_held() {
     jh_check "$1: hold record exists" "$(jh_has "$JH_T/night/skipped/p1.md.jsb-hold")" yes
     jh_check "$1: caller goes on" "$(jh_has "$JH_T/finished")" yes
     jh_check "$1: silent on stdout" "$(cat "$JH_T/stdout")" ""
+    jh_check "$1: one note for #errors, naming the plan, the PR and the report" \
+        "$(cat "$JH_T"/night/.skipnotes-* 2>/dev/null | grep -F 'Plan p1 was moved to skipped/' | grep -F 'https://example.invalid/pr/1' | grep -cF "$JH_REPORT" || true)" 1
 }
 jh_done() {
     jh_check "$1: in done/" "$(jh_has "$JH_T/night/done/p1.md")" yes
     jh_check "$1: absent from skipped/" "$(jh_has "$JH_T/night/skipped/p1.md")" no
     jh_check "$1: no hold record" "$(jh_has "$JH_T/night/skipped/p1.md.jsb-hold")" no
     jh_check "$1: handoff removed" "$(jh_has "$JH_T/handoff/p1.md.json")" no
+    jh_check "$1: no note for #errors" "$(cat "$JH_T"/night/.skipnotes-* 2>/dev/null || true)" ""
 }
 JH_CLAIM='dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 claim-time'
 
@@ -138,6 +141,9 @@ jh_case open 'dispose_plan_done p1.md p1 OPEN https://example.invalid/pr/1 post-
 jh_held "post-postplan"
 jh_case open 'dispose_resumed_postplan_lock p1.md "$T/lock"'
 jh_held "resumed-postplan"
+# The runner claims a plan inside $(...), where a shell variable would not survive.
+jh_case open 'claimed=$(dispose_resumed_postplan_lock p1.md "$T/lock")'
+jh_held "resumed-postplan in a subshell"
 jh_case crumb 'dispose_resumed_postplan_lock p1.md "$T/lock"'
 jh_held "resumed-postplan breadcrumb"
 jh_check "breadcrumb: the handoff names its branch" \
@@ -630,7 +636,7 @@ extract_fn() {
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
 
 for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_plan_done dispose_entry claim_pr_terminal \
-          plan_jsb_landed hold_plan_jsb_unmerged automouse_worktree_for_plan \
+          plan_jsb_landed note_skip_to_file hold_plan_jsb_unmerged automouse_worktree_for_plan \
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
           postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \

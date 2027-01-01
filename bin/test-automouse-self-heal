@@ -458,6 +458,15 @@ assert_gone "row21 not in done/" "$NDIR/done/plan-jsbmerged.md"
 assert_not_queued "row21 not requeued" plan-jsbmerged
 h_eq "row21 records the commit" "plan-jsbmerged $JSHA" "$(cat "$NDIR/skipped/plan-jsbmerged.md.jsb-hold")"
 
+# Row 21b: the branch is gone unlanded, so only the recorded commit is left. The line
+# gives the reason, and names the real checkout.
+jg -C "$JN" branch -q -m plan-jsbmerged parked
+out="$(run_heal --dry-run 2>&1)"
+jg -C "$JN" branch -q -m parked plan-jsbmerged
+out="$(grep 'held in skipped/: plan-jsbmerged.md' <<< "$out")"
+h_contains "row21b names the recorded commit" "$out" "recorded by an earlier hold:"
+h_contains "row21b gives the reason" "$out" "hold: jsb-native unmerged: commit $JSHA"
+
 # Row 22: the branch lands and is deleted. The recorded commit now passes.
 jg -C "$JN" push -q origin plan-jsbmerged:main
 jg -C "$JN" branch -q -D plan-jsbmerged

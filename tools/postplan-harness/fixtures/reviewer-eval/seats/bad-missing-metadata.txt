@@ -1,0 +1,5 @@
+1. `ibl5/classes/Foo.php:10`: the guard is inverted, so a valid input is rejected.
+
+2. `ibl5/classes/Bar.php:20`: the total skips the last row.
+
+   severity: important · pre-existing: no · bug class: off-by-one · other instances: none

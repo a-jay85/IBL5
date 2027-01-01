@@ -865,6 +865,12 @@ jobs:
       - name: Test the doc-count claim gate
         if: ${{ !cancelled() }}
         run: bin/check-doc-counts --self-test
+      # line-number refs: a doc or bin/ comment that cites a line of a script goes
+      # stale on the next edit (backlog#2402). The on-touch scan needs the PR base,
+      # so it runs in pr-meta-checks.yml; the fixtures run here on every push.
+      - name: Test the doc line-number-ref gate
+        if: ${{ !cancelled() }}
+        run: bin/check-doc-line-number-refs --self-test
       # gh-list-limit: a gh pr/issue list call capped by --limit, or by gh's default
       # of 30, drops rows with no notice (backlog#2042). Whole-tree, no path filter.
       # The harness runs first in the same step, so it never goes unwired.

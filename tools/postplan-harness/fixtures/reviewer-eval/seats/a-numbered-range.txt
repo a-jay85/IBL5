@@ -1,0 +1,68 @@
+**Agent A findings for PR 314, head `7d3c1df5b60dbc63beb5662f6202b67306a3d2bf`**
+
+I checked these by reading code at the head commit, including the minified htmx 2.0.8. I ran nothing in a browser or PHP.
+
+**Bugs**
+
+1. `ibl5/classes/UI/Components/TableViewDropdown.php:66-70`: the new inline `onchange` breaks the trade roster preview dropdown.
+   - `TradeRosterPreviewApiHandler.php:132` builds this dropdown with `baseUrl = ''`.
+   - The trade page never loads `ajax-tabs.js`, so `IBL_AJAX_TABS_READY` is unset after a full load.
+   - To reproduce: open the trade offer page, tick a player, then pick "Season Totals" in the preview. The browser goes to the relative URL `&display=total_s` and the trade selections are lost.
+   - Before this PR, the select did not navigate.
+   - The flag is also never cleared. If you reach the trade page by boost after a Team page, the same select does nothing.
+
+   severity: important · pre-existing: no · bug class: unscoped-fallback-handler · other instances: none
+
+2. `ibl5/classes/PageLayout/PageLayout.php:27-30` and `:198-201`: a boosted request for the homepage loses its center and down blocks.
+   - The boosted header returns before `if (defined('HOME_FILE')) blocks("Center")`.
+   - The boosted footer returns before `blocks("Down")`.
+   - To reproduce: click any boosted link to `index.php`, such as "Go to home" in `modules/News/index.php`, or Logout (see finding 3). The homepage renders without its blocks.
+
+   severity: important · pre-existing: no · bug class: boosted-partial-drops-content · other instances: none
+
+3. `ibl5/classes/Navigation/Views/DesktopNavView.php:54` (Mobile: `MobileNavView.php:148`): Logout is now boosted.
+   - `modules.php?name=YourAccount&op=logout` (`NavigationMenuBuilder.php:125`) redirects to `index.php`.
+   - The XHR follows the redirect and keeps `HX-Boosted`, so only `#site-content` is replaced.
+   - The nav still shows the logged-in username, My Team and Logout. `body[data-user-team-id]` also stays set.
+
+   severity: important · pre-existing: no · bug class: stale-chrome-after-auth-change · other instances: ibl5/classes/Navigation/Views/MobileNavView.php:148
+
+4. `ibl5/classes/Player/Views/CardFlipStyles.php:120` and `:206` (unchanged lines, broken by this PR): player cards stop working after boosted navigation.
+   - Both inline scripts only register a `DOMContentLoaded` listener, which never fires for swapped content.
+   - To reproduce: click a player link inside `#site-content`. The flip icons do nothing and the touch-scroll polyfill is not attached.
+   - The PR converted the external scripts to the `readyState` check but missed these.
+
+   severity: important · pre-existing: no · bug class: domcontentloaded-after-swap · other instances: ibl5/classes/Player/Views/CardFlipStyles.php:206
+
+5. `ibl5/jslib/ajax-tabs.js:132` (also `:92`, `:108`, `:112`): this breaks htmx back/forward on Team and DepthChartEntry pages.
+   - htmx restores a page only when `popstate` state has `htmx: true`.
+   - htmx pushes the URL before the swap, so `replaceState({display, split})` then overwrites the flag on the new entry.
+   - To reproduce: from page A, click through by boost to a Team page, press Back, then press Forward. The URL shows the Team page but the content stays on A.
+   - Each re-execution also adds another `window` `popstate` listener bound to a detached container and an old `config`. A failed fetch in one of them runs `window.location.href` to the wrong team's page.
+
+   severity: important · pre-existing: no · bug class: history-state-clobber · other instances: ibl5/jslib/ajax-tabs.js:112
+
+6. `ibl5/jslib/htmx-init.js:11`: nothing re-initializes a page restored with Back or Forward.
+   - htmx caches the `body` HTML and restores it without listeners.
+   - The restore path fires `htmx:historyRestore`, not `htmx:afterSwap`, which is the only event handled here.
+   - To reproduce: open a sortable table page, click a boosted link, then press Back. Clicking a column header does not sort, because the initial sorttable binding came from `DOMContentLoaded`.
+
+   severity: important · pre-existing: no · bug class: history-restore-not-reinitialized · other instances: none
+
+7. `ibl5/tests/e2e/smoke/htmx.spec.ts:298-302`: the tests can pass without testing anything.
+   - The first test returns early when the homepage has no module link, and the second and fourth tests wrap their assertions in `if (count > 0)`.
+   - The "pages loaded via HTMX" test uses `page.goto`, which never sends an htmx request.
+
+   severity: nit · pre-existing: no · bug class: vacuous-test · other instances: ibl5/tests/e2e/smoke/htmx.spec.ts:320, ibl5/tests/e2e/smoke/htmx.spec.ts:348, ibl5/tests/e2e/smoke/htmx.spec.ts:364
+
+**Section summaries**
+- **Architecture:** no separate issue. No SQL changed. `footer()` going from `never` to `void` is handled at the `TeamController` catch path, and a scripted scan of the other `footer()` callers flagged no fall-through.
+- **DB performance:** nothing to report, since no queries were added or changed. Boosted requests run fewer of them.
+- **Git history:** I checked `git log` for `PageLayout`, `DepthChartEntryController`, `HtmxHelper`, `TableViewDropdown` and `TeamsDropdownView`. I saw no conflict with earlier commits.
+- **Code comments:** the comment at `TableViewDropdown.php:62-64` says the handler is a fallback until `ajax-tabs.js` loads. Finding 1 shows pages where it never loads.
+
+**Not confirmed**
+- No runtime or browser reproduction of any finding. Findings 5 and 6 rest on reading the minified htmx source.
+- I did not check what `blocks("Center")` currently outputs on a live homepage.
+- I did not check the `MutationObserver` timing against htmx's processing in a browser.
+- I did not check whether `phpunit` passes with the new suite.

@@ -1,0 +1,48 @@
+## Agent A results for PR #750 at `9025fa0a3`
+
+The refactor breaks behavior: every saved depth chart win-loss record now reads 0-0. I found one production bug and one test gap that let it through.
+
+### 1. Win-loss record is always 0-0
+`ibl5/classes/SavedDepthChart/SavedDepthChartRepository.php:312`
+
+- **What is wrong.** MariaDB returns `SUM(...)` as DECIMAL. `MYSQLI_OPT_INT_AND_FLOAT_NATIVE` leaves DECIMAL as a PHP string, so `is_int($wins)` and `is_int($losses)` are false and both become 0. The old Service code used `(int) ($row['wins'] ?? 0)`, which converted the string.
+- **Failing input.** I ran the PR's query on the local DB with the same mysqli option as `ibl5/db/db.php:102`, for team 1 from 2008-11-06 to 2009-02-26.
+  - The row was `wins => string "21"`, `losses => string "30"`.
+  - The PR's post-processing gave `0-0`. The old code gave `21-30`.
+- **User impact.** `buildCurrentLiveLabel` and `buildDropdownLabel` both use this method, so the Depth Chart Entry dropdown and the saved depth chart API show `(0-0)`.
+- **Fix.** Wrap both sums in `CAST(SUM(...) AS SIGNED)`. `is_numeric($wins) ? (int) $wins : 0` should also work, but I did not run that variant.
+- **Rule matched.** This is the native-type mismatch class (`MYSQLI_OPT_INT_AND_FLOAT_NATIVE` type mapping). It also fails Section 1 item 4, preserving behavior in a refactor.
+- **Conflicts with.** The `(int)` casts that date from `e18bf71a9`, which added saved depth charts.
+
+↳ Deeper: read-only PHP probe in the `ibl5-php` container. Changed: no (bug confirmed).
+
+Wrong if: the native-type option also turns `SUM()` results into ints. Tested: the same probe → both came back as strings. With `CAST(... AS SIGNED)` they came back as `int(21)` and `int(30)`.
+
+severity: important · pre-existing: no · bug class: native-type-mismatch · other instances: ibl5/classes/SavedDepthChart/SavedDepthChartRepository.php:313
+
+### 2. The new tests mock a row shape the database never returns
+`ibl5/tests/SavedDepthChart/SavedDepthChartServiceTest.php:262`
+
+- **What is wrong.** The mock supplies `['wins' => 10, 'losses' => 5]` as ints, but the real row holds strings. The test therefore passes while production returns 0-0, and it does not lock in the old behavior.
+- **Failing input.** A mock row of `['wins' => '10', 'losses' => '5']` gives 10-5 on the old code and 0-0 on the PR head, going by the code.
+- **Fix.** Mock string values, or add a case to `ibl5/tests/DatabaseIntegration/SavedDepthChartRepositoryTest.php` that runs the real query.
+
+↳ Deeper: `ibl5/tests/WideUnit/Mocks/MockDatabase.php:197` returns the mock rows unchanged, and a grep of the DatabaseIntegration and API handler tests found no win-loss assertion. Changed: no.
+
+Wrong if: the mock converts values to strings, or another test covers the record. Tested: the read and grep above → neither.
+
+severity: nit · pre-existing: no · bug class: mock-type-mismatch · other instances: ibl5/tests/SavedDepthChart/SavedDepthChartServiceTest.php:272
+
+### Section summaries
+1. **Architecture.** Moving the query into the repository respects the Repository/Service split, and the interface is updated. The scope is clean (four related files). The column names match the live local `ibl_schedule` schema; I did not compare them with `000_baseline_schema.sql`. The hardcoded `ibl_schedule` matches the old code, and neither construction site passes a league context.
+2. **Bug detection.** Finding 1 is the only bug. The `iiiissii` type string matches its eight parameters. `fetchOne` now throws where the old code returned zeros on a failed prepare. I found no `mysqli_report` override outside `vendor` and docs, so PHP's default strict mode would already have thrown. I did not flag it.
+3. **DB performance.** The query text is unchanged. `buildDropdownLabel` runs it once per saved chart inside a loop (pre-existing), and one local team has 31 charts. `ANALYZE` on a similar single query showed an index merge on `idx_visitor` and `idx_home` reading 82 rows of a 1148-row table. I judged that too small to flag, but I did not time the page.
+4. **Git history.** I checked the last 10 commits for all four PHP files. The query keeps the backticks from `4f5588e08` and the snake_case columns from `c5057648a`. The only regression is the lost cast in finding 1.
+5. **Code comments.** The docblocks in the diff's context match the new code, and the declared `array{wins: int, losses: int}` type still holds. No comment there gives guidance that the PR breaks.
+
+### Not confirmed
+- I did not run PHPUnit, so the claim that the new tests pass rests on reading the mock.
+- I did not load the Depth Chart Entry page in a browser.
+- The type check ran on the local main-stack DB, not on production.
+
+I posted nothing to GitHub and checked out no branches.

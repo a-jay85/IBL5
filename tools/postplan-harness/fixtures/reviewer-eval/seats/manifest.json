@@ -1,0 +1,38 @@
+{"outputs": [
+  {"file": "a-evidence-only.txt", "seat": "a", "expect": []},
+  {"file": "a-heading-title.txt", "seat": "a", "expect": [
+    ["ibl5/classes/SavedDepthChart/SavedDepthChartRepository.php", 312, "important", false, "native-type-mismatch"],
+    ["ibl5/tests/SavedDepthChart/SavedDepthChartServiceTest.php", 262, "nit", false, "mock-type-mismatch"]
+  ]},
+  {"file": "a-lineless.txt", "seat": "a", "expect": [
+    ["", 0, "important", false, "duplicate-listener"]
+  ]},
+  {"file": "a-numbered-range.txt", "seat": "a", "expect": [
+    ["ibl5/classes/UI/Components/TableViewDropdown.php", 66, "important", false, "unscoped-fallback-handler"],
+    ["ibl5/classes/PageLayout/PageLayout.php", 27, "important", false, "boosted-partial-drops-content"],
+    ["ibl5/classes/Navigation/Views/DesktopNavView.php", 54, "important", false, "stale-chrome-after-auth-change"],
+    ["ibl5/classes/Player/Views/CardFlipStyles.php", 120, "important", false, "domcontentloaded-after-swap"],
+    ["ibl5/jslib/ajax-tabs.js", 132, "important", false, "history-state-clobber"],
+    ["ibl5/jslib/htmx-init.js", 11, "important", false, "history-restore-not-reinitialized"],
+    ["ibl5/tests/e2e/smoke/htmx.spec.ts", 298, "nit", false, "vacuous-test"]
+  ]},
+  {"file": "a-smoke.txt", "seat": "a", "expect": [
+    ["ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php", 90, "important", false, "ui-label-contradicts-data-source"],
+    ["ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php", 62, "nit", false, "ui-label-contradicts-data-source"]
+  ]},
+  {"file": "a-title-line-words.txt", "seat": "a", "expect": [
+    ["bin/lib/critical-files.sh", 154, "nit", false, "over-broad-regex"]
+  ]},
+  {"file": "bad-missing-metadata.txt", "seat": "a", "error": "entry without a metadata line"},
+  {"file": "bad-template-echo.txt", "seat": "a", "error": "malformed metadata line"},
+  {"file": "e-contract.txt", "seat": "e", "expect": [
+    ["bin/lib/critical-files.sh", 154, "nit", false, "regex-overmatch"]
+  ]},
+  {"file": "e-fenced.txt", "seat": "e", "expect": [
+    ["ibl5/classes/Trading/CashSettlement.php", 42, "important", false, "off-by-one"]
+  ]},
+  {"file": "e-smoke.txt", "seat": "e", "expect": [
+    ["bin/lib/critical-files.sh", 165, "nit", false, "strip-before-match-false-positive"]
+  ]},
+  {"file": "near-miss-prose.txt", "seat": "a", "expect": []}
+]}

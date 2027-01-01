@@ -556,12 +556,13 @@ export CLAUDE_HEADLESS=1
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
 # plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
-# including a plan the impl agent moved to skipped/ itself. Four skips are marked
+# including a plan the impl agent moved to skipped/ itself. Five skips are marked
 # reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
 # the DIVERGED-CONFLICT|DIVERGED-DIRTY|BEHIND-DIRTY worktree skip keeps a worktree that holds
 # work a human must resolve.
 # The detached-HEAD skip is the third: it keeps commits no branch may name. The fourth
 # is dispose_presync_refused_plan: post-plan refused a worktree a human must resolve.
+# The fifth is hold_plan_jsb_unmerged: the worktree holds jsb-native work still to land.
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
@@ -931,6 +932,20 @@ note_skip() {
 "
 }
 
+# A skip inside $(claim_next_plan) happens in a subshell, where note_skip's variables are
+# lost. note_skip_to_file leaves the line in a file instead, and cleanup_watcher hands each
+# one to note_skip through collect_skip_note_file. $$ is the run's pid in a subshell too.
+note_skip_to_file() {
+    printf '%s\n' "$1" >> "$NIGHTLY_DIR/.skipnotes-$$" 2>/dev/null || true
+}
+
+collect_skip_note_file() {
+    local line file="$NIGHTLY_DIR/.skipnotes-$$"
+    [ -f "$file" ] || return 0
+    while IFS= read -r line; do note_skip "$line"; done < "$file"
+    rm -f "$file" 2>/dev/null || true
+}
+
 send_skip_errors() {
     local log="${LOG:-/dev/null}"
     [ "${STOP_DM_ARMED:-0}" = 1 ] || return 0
@@ -1097,6 +1112,7 @@ cleanup_watcher() {
         COST_LOCK_HELD=0
         release_cost_lock
     fi
+    collect_skip_note_file || true
     write_stop_file "$stop_rc"
     print_stop_reason "$stop_rc"
     send_stop_dm "$stop_rc"
@@ -1106,6 +1122,8 @@ cleanup_watcher() {
 }
 RUN_START_MARK="$NIGHTLY_DIR/.runstart-$$"
 { mkdir -p "$NIGHTLY_DIR" && : > "$RUN_START_MARK"; } 2>/dev/null || true
+# A killed run with the same pid may have left its notes behind.
+rm -f "$NIGHTLY_DIR/.skipnotes-$$" 2>/dev/null || true
 STOP_DM_ARMED=0
 trap cleanup_watcher EXIT
 # Record the last failing command so print_stop_reason can name it after a set -e
@@ -2121,15 +2139,103 @@ dispose_entry() {
     return "$rc"
 }
 
+# plan_jsb_landed <plan_name> <slug> [branch]: 0 when none of the plan's jsb-native commits
+# is missing from jsb-native origin/main. 1 when some are or git could not tell, with the
+# reason on stdout (empty when the library itself failed). Rules and lookup order:
+# plan_jsb_native_landed in bin/lib/wt-guards.sh.
+plan_jsb_landed() {
+    local plan_name=$1 slug=$2 branch="${3:-}" wt
+    [ -n "$branch" ] || branch=$(automouse_branch_for_plan "$plan_name" "$slug")
+    # The resolver logs a post-plan message that would mislead here.
+    wt=$(LOG=/dev/null; automouse_worktree_for_plan "$plan_name" "$slug") || wt=""
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" \
+        && plan_jsb_native_landed "$REPO" "$WORKTREES_ROOT" "$slug" "$branch" "$wt" \
+               "$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold" ) 2>/dev/null
+}
+
+# reap_orphan_handoffs: remove the handoff of each plan that is no longer in queue/. A plan
+# held for jsb-native work keeps its own, whose branch the self-heal merged sweep needs.
+reap_orphan_handoffs() {
+    local hf name
+    for hf in "$HANDOFF_DIR"/*.json; do
+        [ -e "$hf" ] || continue
+        name=$(basename "${hf%.json}")
+        [ ! -e "$NIGHTLY_DIR/skipped/$name.jsb-hold" ] || continue
+        if ! queue_entry_for_slug "$QUEUE_DIR" "$name" >/dev/null; then rm -f "$hf"; fi
+    done
+}
+
+# hold_plan_jsb_unmerged <plan_name> <slug> <pr_state> <pr_url> <site> <why> [branch]: the PR
+# counts as shipped but jsb-native work did not land. Moves the plan to skipped/ with an owner-hold
+# report. Keeps the worktree, which holds the work, and the handoff, whose branch the
+# self-heal merged sweep needs. That sweep files the plan as done once both parts land.
+# A [branch] the handoff does not name goes into it, so the sweep finds the same PR.
+# Prints nothing on stdout. The #errors note goes through a file, because the
+# resumed-postplan caller runs in a subshell.
+hold_plan_jsb_unmerged() {
+    local plan_name=$1 slug=$2 pr_state=$3 pr_url=$4 site=$5 why=$6 branch="${7:-}" hold report
+    local handoff="$HANDOFF_DIR/${plan_name}.json" json
+    hold="$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold"
+    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${slug}.md"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$NIGHTLY_DIR/reports"
+    # Before the move, so a sweep that sees the plan in skipped/ also sees the record.
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" && jsb_native_hold_write "$hold" "$why" ) 2>/dev/null \
+        || printf 'HEAD unknown\n' > "$hold"
+    if [ -n "$branch" ] && [ "$branch" != "$(automouse_branch_for_plan "$plan_name" "$slug")" ]; then
+        mkdir -p "$HANDOFF_DIR"
+        if json=$(jq --arg b "$branch" '.branch = $b' "$handoff" 2>/dev/null) && [ -n "$json" ]; then
+            printf '%s\n' "$json" > "$handoff"
+        else
+            jq -n --arg b "$branch" '{branch: $b}' > "$handoff" 2>/dev/null || true
+        fi
+    fi
+    dispose_entry "$plan_name" skipped 2>/dev/null || true
+    # reap-exempt: the worktree holds the jsb-native work that still has to land, so it stays.
+    touch -h -- "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
+    {
+        printf 'Plan "%s" is not done. Its IBL5 PR is %s, but automouse could not show that its jsb-native work is on jsb-native origin/main.\n\n' \
+            "$slug" "$pr_state"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        printf -- '- PR: %s\n- Checked at: %s\n\n' "$pr_url" "$site"
+        printf '```\n%s\n```\n\n' "${why:-The check itself failed to run.}"
+        printf 'Fix:\n  1. Push the jsb-native work named above and open a PR into main. For a bare commit, first put a branch on it.\n'
+        printf '  2. Squash-merge it. Once the IBL5 PR is merged too, the next automouse run moves this plan to done/.\n\n'
+        printf 'If the check says unverified, the next run tries again by itself after the IBL5 PR merges.\n\n'
+        printf 'The check compares content, so work that landed in another form (amended, or changed in review) still reads as unmerged.\n'
+        printf 'If yours landed that way, or you want to drop it, close the plan by hand:\n  mv %q %q && rm -f %q\n' \
+            "$NIGHTLY_DIR/skipped/$plan_name" "$NIGHTLY_DIR/done/" "$hold"
+    } > "$report"
+    echo "Loop-side disposition ($site): PR $pr_state ($pr_url), but jsb-native work is not on origin/main. Holding $plan_name in skipped/." >> "$LOG"
+    note_skip_to_file "Plan $slug was moved to skipped/: its PR is $pr_state ($pr_url), but its jsb-native work is not shown to be on origin/main. Read $report"
+}
+
 # Loop-side terminal disposition: the branch has an OPEN or MERGED PR, so this plan
 # is finished regardless of what the agent did or did not do. Moves the plan to done/,
 # removes the handoff, clears the attempt sidecars, and writes a minimal completion
 # report if the agent did not write one. Caller owns lock release and control flow.
+# A plan with jsb-native commits missing from jsb-native origin/main goes to skipped/ instead.
+# Optional arg 6 is the branch, for a caller that knows it from somewhere other than the handoff.
 dispose_plan_done() {
     local plan_name=$1 slug=$2 pr_state=$3 pr_url=$4 site=$5
     local reports_dir="$NIGHTLY_DIR/reports"
-    local report
+    local report unlanded
     report="$reports_dir/$(date +%Y-%m-%d)-done-${slug}.md"
+    rm -f "$QUEUE_DIR/${plan_name}.attempts" \
+          "$QUEUE_DIR/${plan_name}.failure" \
+          "$QUEUE_DIR/${plan_name}.cap-refunds" \
+          "$QUEUE_DIR/${plan_name}.env-reports" \
+          "$QUEUE_DIR/${plan_name}.prefire-refunds" \
+          "$QUEUE_DIR/${plan_name}.wt-fail" \
+          "$QUEUE_DIR/${plan_name}.plan-defect"
+    # Every "the PR shipped, so the plan is done" path runs through here, so the
+    # jsb-native check sits here (backlog#2785). It reads the handoff, which is removed below.
+    if ! unlanded=$(plan_jsb_landed "$plan_name" "$slug" "${6:-}"); then
+        hold_plan_jsb_unmerged "$plan_name" "$slug" "$pr_state" "$pr_url" "$site" "$unlanded" "${6:-}"
+        return 0
+    fi
     mkdir -p "$NIGHTLY_DIR/done" "$reports_dir"
     dispose_entry "$plan_name" "done" 2>/dev/null || true
     # The morning digest selects done/ entries by their OWN mtime — the disposition date
@@ -2137,14 +2243,7 @@ dispose_plan_done() {
     # time), so stamp the moved entry now. -h touches the LINK, never its target, and works on
     # a broken symlink; a failed/absent mv leaves nothing to touch, hence `|| true`.
     touch -h -- "$NIGHTLY_DIR/done/$plan_name" 2>/dev/null || true
-    rm -f "$QUEUE_DIR/${plan_name}.attempts" \
-          "$QUEUE_DIR/${plan_name}.failure" \
-          "$QUEUE_DIR/${plan_name}.cap-refunds" \
-          "$QUEUE_DIR/${plan_name}.env-reports" \
-          "$QUEUE_DIR/${plan_name}.prefire-refunds" \
-          "$QUEUE_DIR/${plan_name}.wt-fail" \
-          "$QUEUE_DIR/${plan_name}.plan-defect" \
-          "$HANDOFF_DIR/${plan_name}.json"
+    rm -f "$HANDOFF_DIR/${plan_name}.json" "$NIGHTLY_DIR/skipped/${plan_name}.jsb-hold"
     if [ ! -f "$report" ]; then
         {
             printf 'Automouse disposed "%s" to done/ — branch PR is %s.\n\n' "$slug" "$pr_state"
@@ -2206,7 +2305,7 @@ dispose_resumed_postplan_lock() {
     if wtlock_branch_live "$branch" >/dev/null; then return 1; fi
     if [ "$slug" != "$branch" ] && wtlock_branch_live "$slug" >/dev/null; then return 1; fi
     pr=$(automouse_pr_state "$branch") || return 1
-    dispose_plan_done "$plan_name" "$slug" "${pr%% *}" "${pr#* }" resumed-postplan
+    dispose_plan_done "$plan_name" "$slug" "${pr%% *}" "${pr#* }" resumed-postplan "$branch"
 }
 
 # Postplan no-worktree disposition. Called when the postplan phase has no worktree
@@ -3215,6 +3314,8 @@ DELEGATE_EFFORT_TRIAL=$trial_arm"
 # disposition symlink (done/, skipped/) is judged on its OWN mtime — the date it
 # was moved there — not the plan file it points at. `+N` = strictly older than
 # N*24h. Lazily creates the archive dir only when something actually moves.
+# A skipped/ plan held for jsb-native work stays with its .jsb-hold record, whatever its age:
+# self-heal sweeps only skipped/, so an archived one would never close.
 # Caller scopes this under `|| true` so a failure here can never abort the night.
 archive_stale() {
     local subdir=$1
@@ -3224,6 +3325,10 @@ archive_stale() {
     local moved=0 entry
     while IFS= read -r entry; do
         [ -n "$entry" ] || continue
+        if [ "$subdir" = skipped ]; then
+            case "$entry" in *.jsb-hold) continue ;; esac
+            [ ! -e "$entry.jsb-hold" ] || continue
+        fi
         mkdir -p "$dest"
         mv "$entry" "$dest/" 2>/dev/null && moved=$(( moved + 1 ))
     done < <(find "$src" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
@@ -4651,13 +4756,7 @@ for pf in "$QUEUE_DIR"/*.env-reports "$QUEUE_DIR"/*.prefire-refunds "$QUEUE_DIR"
     fi
 done
 
-# Clean up orphaned handoff files (plan no longer in queue)
-for hf in "$HANDOFF_DIR"/*.json; do
-    [ -e "$hf" ] || continue
-    if ! queue_entry_for_slug "$QUEUE_DIR" "$(basename "${hf%.json}")" >/dev/null; then
-        rm -f "$hf"
-    fi
-done
+reap_orphan_handoffs
 
 # Clean up orphaned claim locks (plan no longer in queue — completed or skipped).
 # Locks on plans still in queue/ are left alone: a sibling runner may hold one

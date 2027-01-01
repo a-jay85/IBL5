@@ -67,6 +67,7 @@ export default defineConfig({
         /engine-shadow-spawn-on-update\.spec\.ts$/,
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
+        /olympics-standings-press\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
         /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,
@@ -74,19 +75,23 @@ export default defineConfig({
         /depth-chart-entry-submission\.spec\.ts$/,
         /faprep-xss-escape\.spec\.ts$/,
         /projected-draft-order-submission\.spec\.ts$/,
+        /waivers-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /trade-offer-ownership\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
+        /updater-college-namesakes\.spec\.ts$/,
         /champion-award-press\.spec\.ts$/,
+        /pick-rollover-press\.spec\.ts$/, // runs in mutators only
       ],
     },
     {
@@ -145,6 +150,8 @@ export default defineConfig({
       // [1..12] lottery save also puts any posted team projected at pick 13+ in
       // round 1 twice, which doubled the Metros notes toggle that
       // projected-draft-order.spec's notes test counts.
+      // waivers-submission signs and waives pid 11, the seeded free agent that
+      // free-agency.spec and free-agency-submission.spec read, and drops pid 200000031.
       // google-sheet-card and google-sheets-oauth both rewrite the E2E regular
       // user's ibl_google_sheet_connections row and assert which card state renders.
       // csp-inline-handlers writes a 2026 draft pick note (projected-draft-order.spec
@@ -152,7 +159,7 @@ export default defineConfig({
       // trading-review-offers deletes and re-seeds trade offers 1-6.
       // trading-submission accepts and rejects them, and trade-idor re-seeds
       // them. In chromium they raced trading.spec's offer-card reads.
-      // draft-class-upload presses Import once, which replaces every
+      // draft-class-upload presses Import, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
       // It also plants saves in both season folders, which would change what any other updater press imports.
@@ -160,6 +167,7 @@ export default defineConfig({
       // updater-retired-players does too, and plants a loose save that any other updater press would import.
       // jsb-offseason-export changes the season year row and swaps the loose IBL5 save files.
       // updater-stat-leaders runs the updater, and plants a champion, a player and award rows.
+      // updater-college-namesakes runs the updater, changes the season phase row and plants a 2091 draft.
       // rookie-option-submission exercises the option on pid 200000032, which
       // player-subpages.spec and free-agency.spec read as still eligible.
       name: 'mutators',
@@ -174,6 +182,7 @@ export default defineConfig({
         /engine-shadow-spawn-on-update\.spec\.ts$/,
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
+        /olympics-standings-press\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
         /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,
@@ -181,19 +190,23 @@ export default defineConfig({
         /depth-chart-entry-submission\.spec\.ts$/,
         /faprep-xss-escape\.spec\.ts$/,
         /projected-draft-order-submission\.spec\.ts$/,
+        /waivers-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /trade-offer-ownership\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
+        /updater-college-namesakes\.spec\.ts$/,
         /champion-award-press\.spec\.ts$/,
+        /pick-rollover-press\.spec\.ts$/, // changes the season year and phase rows
       ],
     },
   ],

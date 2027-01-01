@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+# gate-backtest-argv: --since={base}
+"""check-doc-line-number-refs: flag a doc that cites a line number of a bin/ script.
+
+A citation such as SCRIPT:NUM goes stale on the next edit above that line, and
+nothing checks it. This gate reads only the lines a PR adds.
+
+Modes:
+  --since=REF     added lines vs REF, working tree view
+  --files P ...   every line of each named file
+  --self-test     inline fixtures; exit 1 on any miss
+
+Exit 0 = clean, 1 = citations found, 2 = usage error.
+
+Read: markdown under .claude/ and ibl5/docs/ (ADRs included), and the full-line
+`#` comments of bin/ files outside fixtures/. Inside a markdown code fence only
+`#` comment lines are read, because the rest is commands or captured output.
+
+Shapes: SCRIPT:NUM, "SCRIPT lines NUM", "line NUM of SCRIPT", with ranges and lists.
+
+Carry-over: a citation that also sits on a line the diff removes, in any scanned
+file, is not new. Changing the number makes it new.
+
+Escape: a line with `line-ref-ok: <reason of 15+ chars>` is skipped.
+
+The --since run is in pr-meta-checks.yml, the --self-test run in tests.yml.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from types import ModuleType
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+
+sys.dont_write_bytecode = True  # loading the sibling must not leave bin/__pycache__
+
+
+def _load_doc_counts() -> ModuleType:
+    """Load bin/check-doc-counts, which owns "which lines did this branch add"."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "check-doc-counts")
+    loader = importlib.machinery.SourceFileLoader("check_doc_counts", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod  # its dataclass looks the module up by name
+    try:
+        loader.exec_module(mod)
+    except OSError as exc:
+        print(f"check-doc-line-number-refs: cannot load check-doc-counts: {exc}", file=sys.stderr)
+        sys.exit(2)
+    return mod
+
+
+COUNTS = _load_doc_counts()
+
+SCRIPT = (
+    r"(?<![\w./-])(?:\./)?"
+    r"(?P<script>(?:ibl5/)?bin/(?:[\w.-]+/)*[\w.-]*\w)"
+)
+NUMS = r"(?P<nums>\d+(?:\s*(?:,\s*and\b|[-–/,&]|and\b)\s*\d+)*)"
+NUM_END = r"(?!\w|\.\d)"
+COLON_RE = re.compile(SCRIPT + r"`?:(?P<nums>\d+(?:[-–,/]\d+)*)" + NUM_END)
+PROSE_RE = re.compile(
+    SCRIPT + r"[`*\"')]*(?:\s*[:,(]\s*|\s+)(?:(?:at|on|near|around)\s+)?[~(]?lines?\s+~?" + NUMS + NUM_END,
+    re.I,
+)
+REVERSE_RE = re.compile(r"\blines?\s+~?" + NUMS + r"\s+(?:of|in)\s+[`*\"'(]*" + SCRIPT, re.I)
+
+COMMENT_RE = re.compile(r"\s*#+(?:\s|$)")
+# A list item or a quote can open a fence. Missing that opener would flip the
+# state at the closing fence and hide the rest of the doc.
+FENCE_RE = re.compile(
+    r"\s*(?:>\s*|(?:[-*+]|\d+[.)])\s+)*(?P<mark>`{3,}(?=[^`]*$)|~{3,})(?P<info>.*)$"
+)
+ESCAPE_RE = re.compile(r"line-ref-ok:\s*(?P<reason>.*?)\s*(?:-->|$)")
+MIN_REASON = 15
+FIX = (
+    "  Fix: a line number goes stale on the next edit. Name the function, a marker\n"
+    "  comment, or a string the reader can grep for in the script.\n"
+    "  For captured output or a quote pinned to a commit, end the line with\n"
+    "  <!-- line-ref-ok: <reason, 15+ chars> --> (or # line-ref-ok: ... in a script)."
+)
+
+
+class Ref(NamedTuple):
+    key: str
+    text: str
+
+
+class Hit(NamedTuple):
+    path: str
+    line: int
+    text: str
+
+
+def refs_in(line: str) -> List[Ref]:
+    found: List[Tuple[int, Ref]] = []
+    for rx in (COLON_RE, PROSE_RE, REVERSE_RE):
+        for m in rx.finditer(line):
+            nums = re.sub(r"\s+", "", m.group("nums"))
+            found.append((m.start(), Ref(m.group("script") + "|" + nums, m.group(0))))
+    return [ref for _, ref in sorted(found)]
+
+
+def has_escape(line: str) -> bool:
+    m = ESCAPE_RE.search(line)
+    return m is not None and len(m.group("reason")) >= MIN_REASON
+
+
+def mode_for(rel: str) -> Optional[str]:
+    if rel.endswith(".md"):
+        return "md" if rel.startswith((".claude/", "ibl5/docs/")) else None
+    if rel.startswith("bin/") and "/fixtures/" not in rel:
+        return "comment"
+    return None
+
+
+def readable_lines(text: str, mode: str) -> List[Tuple[int, str]]:
+    out: List[Tuple[int, str]] = []
+    fence = ""
+    for number, line in enumerate(text.split("\n"), 1):
+        in_code = mode == "comment" or fence != ""
+        m = FENCE_RE.match(line) if mode == "md" else None
+        if m:
+            mark = m.group("mark")
+            if not fence:
+                fence = mark
+                in_code = True
+            elif mark[0] == fence[0] and len(mark) >= len(fence) and not m.group("info").strip():
+                fence = ""
+        if in_code and not COMMENT_RE.match(line):
+            continue
+        out.append((number, line))
+    return out
+
+
+def scan_text(
+    rel: str, text: str,
+    only: Optional[Set[int]] = None,
+    carried: Optional[Counter[str]] = None,
+) -> Tuple[List[Hit], int]:
+    """The one scan entry point shared by --files, --since and the self-test."""
+    mode = mode_for(rel)
+    if mode is None:
+        return [], 0
+    hits: List[Hit] = []
+    read = 0
+    for number, line in readable_lines(text, mode):
+        if only is not None and number not in only:
+            continue
+        read += 1
+        if has_escape(line):
+            continue
+        for ref in refs_in(line):
+            if carried is not None and carried[ref.key] > 0:
+                carried[ref.key] -= 1
+                continue
+            hits.append(Hit(rel, number, ref.text))
+    return hits, read
+
+
+def carried_refs(removed: Dict[str, List[str]]) -> Counter[str]:
+    """Citations on removed lines, pooled over the diff so a moved paragraph passes."""
+    pool: Counter[str] = Counter()
+    for path, lines in removed.items():
+        mode = mode_for(path)
+        if mode is None:
+            continue
+        for line in lines:
+            if mode == "comment" and not COMMENT_RE.match(line):
+                continue
+            pool.update(ref.key for ref in refs_in(line))
+    return pool
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def _git_out(root: str, *args: str) -> str:
+    proc = COUNTS._git(root, *args)
+    if proc.returncode != 0:
+        print(f"check-doc-line-number-refs: git {args[0]} failed: {proc.stderr.strip()}", file=sys.stderr)
+        sys.exit(2)
+    return proc.stdout
+
+
+def deleted_lines(ref: str, root: str) -> Dict[str, List[str]]:
+    """Lines of the files the branch deletes, which changes_since does not report."""
+    base = COUNTS._merge_base(ref, root) or ref
+    names = _git_out(
+        root, "diff", "--name-only", "-z", "--no-ext-diff", "-M", "--diff-filter=D",
+        base, "--", "*.md", "bin/*",
+    )
+    return {
+        path: _git_out(root, "show", f"{base}:{path}").split("\n")
+        for path in names.split("\0") if path
+    }
+
+
+def scan_since(ref: str, root: str) -> Tuple[List[Hit], int]:
+    added, removed = COUNTS.changes_since(ref, root)
+    carried = carried_refs({**removed, **deleted_lines(ref, root)})
+    hits: List[Hit] = []
+    read = 0
+    for rel in sorted(added):
+        full = os.path.join(root, rel)
+        if not added[rel] or mode_for(rel) is None or not os.path.isfile(full):
+            continue
+        h, n = scan_text(rel, _read(full), added[rel], carried)
+        hits.extend(h)
+        read += n
+    return hits, read
+
+
+def scan_files(paths: List[str], root: str) -> Tuple[List[Hit], int]:
+    hits: List[Hit] = []
+    read = 0
+    for path in paths:
+        if os.path.isdir(path):
+            continue
+        full = os.path.join(os.path.realpath(os.path.dirname(path) or "."), os.path.basename(path))
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        h, n = scan_text(rel, _read(full))
+        hits.extend(h)
+        read += n
+    return hits, read
+
+
+def report(hits: List[Hit], read: int) -> int:
+    for h in hits:
+        print(f"{h.path}:{h.line}: [line-number-ref] {h.text}")
+    if hits:
+        print(FIX)
+    print(f"check-doc-line-number-refs: {read} lines read, {len(hits)} line-number refs")
+    return 1 if hits else 0
+
+
+DOC = "ibl5/docs/X.md"
+ADR = "ibl5/docs/decisions/0111-x.md"
+TOOL = "bin/test-tool"
+
+CASES: List[Tuple[str, str, str, List[str]]] = [
+    # The three occurrences of the backlog issue.
+    ("occ1_skill_doc_fails", ".claude/skills/post-plan/_phase-2-conflict-resolution.md",
+     "Leave its marker comment in `.claude/skills/post-plan/SKILL.md` unchanged, because `bin/test-postplan-arm-conditions:3198` greps it.",
+     ["bin/test-postplan-arm-conditions:3198"]),
+    ("occ2_script_comment_fails", "bin/automouse/skip-classify",
+     "# Each pattern is a real line shape (bin/check-master-ci-green:221-233, bin/automouse/run:3575).",
+     ["bin/check-master-ci-green:221-233", "bin/automouse/run:3575"]),
+    ("occ3_adr_prose_lines_fails", ADR,
+     "- `bin/bug-pipeline-tick`: lines 48-195 are the seam list; lines 49/55/56/59/194 are the production defaults",
+     ["bin/bug-pipeline-tick`: lines 48-195"]),
+    # Shapes.
+    ("nested_dir_fails", DOC, "See bin/automouse/run:3575.", ["bin/automouse/run:3575"]),
+    ("ibl5_bin_fails", DOC, "`ibl5/bin/flake-ledger-report:79`", ["ibl5/bin/flake-ledger-report:79"]),
+    ("comma_list_fails", DOC, "(`bin/x:11,114`)", ["bin/x:11,114"]),
+    ("prose_list_fails", DOC, "- `bin/x` lines 200, 279, 344 and 367 (loops).",
+     ["bin/x` lines 200, 279, 344 and 367"]),
+    ("prose_paren_fails", DOC, "`bin/x` (lines 71 to 74) extracts it", ["bin/x` (lines 71"]),
+    ("reverse_fails", DOC, "It stops at line 956 of `bin/x`.", ["line 956 of `bin/x"]),
+    ("sentence_end_fails", DOC, "Look at bin/x:12. Then stop.", ["bin/x:12"]),
+    # Near misses.
+    ("size_claim_passes", DOC, "`bin/x`: 120 lines", []),
+    ("last_lines_passes", DOC, "Read the last 3 lines of `bin/x`.", []),
+    ("checks_3_and_4_passes", DOC, "`bin/x` runs checks 3 and 4", []),
+    ("lines_up_passes", DOC, "`bin/x` lines up with gate 4", []),
+    ("next_sentence_passes", DOC, "Run bin/x. Lines 3 and 4 of the output matter.", []),
+    ("lane_label_passes", DOC, "(`bin/x` L1)", []),
+    ("url_passes", DOC, "https://example.com/bin/x:12", []),
+    ("sbin_passes", DOC, "/usr/sbin/x:12", []),
+    ("version_passes", DOC, "bin/x:1.2", []),
+    ("unit_passes", DOC, "bin/x:12px", []),
+    ("placeholder_passes", DOC, "`bin/x:N`", []),
+    ("php_file_passes", DOC, "`Foo.php:12`", []),
+    # Which lines are read.
+    ("fenced_output_passes", DOC, "```\nbin/x:12: bad\n```", []),
+    ("fenced_comment_fails", DOC, "```bash\n# see bin/x:12\nrun\n```", ["bin/x:12"]),
+    ("after_fence_fails", DOC, "```\nout\n```\nSee `bin/y:3`.", ["bin/y:3"]),
+    ("list_item_fence_fails", DOC, "- ```bash\n  bin/x:12: out\n  ```\nSee `bin/y:3`.", ["bin/y:3"]),
+    ("longer_fence_passes", DOC, "````\n```\nbin/x:12\n```\nbin/x:13\n````", []),
+    ("script_string_passes", TOOL, "expect 'bin/x:12: bad'", []),
+    ("hash_number_string_passes", TOOL, "#78  held: `bin/x:3`", []),
+    ("fixture_dir_passes", "bin/fixtures/a.txt", "# bin/x:12", []),
+    ("other_markdown_passes", "tools/a.md", "`bin/x:12`", []),
+    # Escape marker.
+    ("escape_md_passes", DOC, "`bin/x:12` <!-- line-ref-ok: quoted from the 2026-11 run log -->", []),
+    ("escape_comment_passes", TOOL, "# bin/x:12 line-ref-ok: quoted from the 2026-11 run log", []),
+    ("escape_short_reason_fails", DOC, "`bin/x:12` <!-- line-ref-ok: old -->", ["bin/x:12"]),
+    ("escape_empty_reason_fails", DOC, "`bin/x:12` <!-- line-ref-ok: -->", ["bin/x:12"]),
+]
+
+A, B = "ibl5/docs/a.md", "ibl5/docs/b.md"
+Files = Dict[str, Optional[str]]  # None deletes the file
+SINCE_CASES: List[Tuple[str, Files, Files, List[str]]] = [
+    ("since_new_ref_fails", {A: "intro\n"}, {A: "intro\nSee `bin/x:12`.\n"}, ["bin/x:12"]),
+    ("since_untouched_old_ref_passes", {A: "See `bin/x:12`.\n"}, {A: "See `bin/x:12`.\nmore\n"}, []),
+    ("since_edited_line_passes", {A: "See `bin/x:12` for the the lock.\n"},
+     {A: "See `bin/x:12` for the lock.\n"}, []),
+    ("since_moved_to_other_doc_passes", {A: "one\nSee `bin/x:12`.\n", B: "two\n"},
+     {A: "one\n", B: "two\nSee `bin/x:12`.\n"}, []),
+    ("since_moved_and_copied_fails", {A: "one\nSee `bin/x:12`.\n", B: "two\n"},
+     {A: "one\n", B: "two\nSee `bin/x:12`.\nAgain `bin/x:12`.\n"}, ["bin/x:12"]),
+    ("since_renumbered_fails", {A: "See `bin/x:12`.\n"}, {A: "See `bin/x:15`.\n"}, ["bin/x:15"]),
+    ("since_renamed_doc_passes", {A: "a\nb\nc\nSee `bin/x:12`.\n"},
+     {A: None, B: "a\nb\nc\nSee `bin/x:12`.\n"}, []),
+    ("since_moved_out_of_deleted_doc_passes", {A: "one\nSee `bin/x:12`.\n", B: "two\nthree\n"},
+     {A: None, B: "two\nthree\nSee `bin/x:12`.\n"}, []),
+    ("since_script_comment_fails", {TOOL: "run\n"}, {TOOL: "run\n# like bin/x:12\n"}, ["bin/x:12"]),
+    ("since_removed_string_gives_no_carry", {TOOL: "run\necho 'bin/x:12'\n", A: "one\n"},
+     {TOOL: "run\n", A: "one\nSee `bin/x:12`.\n"}, ["bin/x:12"]),
+    ("since_empty_range_passes", {A: "See `bin/x:12`.\n"}, {}, []),
+]
+
+
+def mode_self_test() -> int:
+    passed = failed = 0
+
+    def record(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            print(f"PASS {name}")
+        else:
+            failed += 1
+            print(f"FAIL {name}: {detail}")
+
+    with tempfile.TemporaryDirectory() as base:
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+        }
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join({base, os.path.realpath(base)})
+
+        def git(root: str, *args: str) -> None:
+            proc = COUNTS._git(root, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+            if proc.returncode != 0:
+                raise RuntimeError(f"git {args[0]} failed: {proc.stderr.strip()}")
+
+        def write(root: str, files: Files) -> None:
+            for rel, text in files.items():
+                full = os.path.join(root, rel)
+                if text is None:
+                    os.remove(full)
+                    continue
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+
+        def commit(root: str, files: Files, message: str) -> None:
+            write(root, files)
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", message)
+
+        def new_repo(name: str) -> str:
+            root = os.path.realpath(os.path.join(base, name))
+            os.makedirs(root)
+            git(root, "init", "-q")
+            return root
+
+        def run_cli(script: str, cwd: str, *args: str) -> Tuple[int, str]:
+            proc = subprocess.run(
+                [sys.executable, script, *args],
+                cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace",
+            )
+            return proc.returncode, proc.stdout
+
+        # Assigning a renamed attribute would succeed and silently drop the clean env.
+        record("sibling_has_git_env", hasattr(COUNTS, "_GIT_ENV"), "check-doc-counts lost _GIT_ENV")
+        COUNTS._GIT_ENV = env
+        try:
+            for name, path, text, expected in CASES:
+                got = [h.text for h in scan_text(path, text)[0]]
+                record(name, got == expected, f"expected {expected} got {got}")
+
+            for name, before, after, expected in SINCE_CASES:
+                root = new_repo(name)
+                commit(root, before, "base")
+                write(root, after)
+                git(root, "add", "-A")
+                hits, read = scan_since("HEAD", root)
+                got = [h.text for h in hits]
+                ok = got == expected
+                if name == "since_empty_range_passes":
+                    ok = ok and read == 0
+                record(name, ok, f"expected {expected} got {got}, {read} lines read")
+
+            root = new_repo("since_stacked_parent_passes")
+            commit(root, {A: "one\n"}, "base")
+            commit(root, {A: "one\nSee `bin/x:12`.\n"}, "parent")
+            commit(root, {A: "one\nSee `bin/x:12`.\nclean\n"}, "child")
+            child = [h.text for h in scan_since("HEAD~1", root)[0]]
+            stack = [h.text for h in scan_since("HEAD~2", root)[0]]
+            record("since_stacked_parent_passes", child == [] and stack == ["bin/x:12"],
+                   f"HEAD~1 got {child}, HEAD~2 got {stack}")
+
+            script = os.path.realpath(__file__)
+            repo = os.path.join(base, "since_new_ref_fails")
+            cli: List[Tuple[str, List[str], int, str]] = [
+                ("cli_hit_exits_1", ["--since=HEAD"], 1, "line-ref-ok"),
+                ("cli_clean_file_exits_0", ["--files", ".git/HEAD"], 0, ""),
+                ("cli_unknown_flag_exits_2", ["--bogus"], 2, ""),
+                ("cli_no_mode_exits_2", [], 2, ""),
+                ("cli_empty_since_exits_2", ["--since="], 2, ""),
+                ("cli_bad_ref_exits_2", ["--since=no-such-ref"], 2, ""),
+                ("cli_missing_file_exits_2", ["--files", "nope.md"], 2, ""),
+            ]
+            for name, argv, want, needle in cli:
+                code, out = run_cli(script, repo, *argv)
+                record(name, code == want and needle in out, f"expected exit {want} got {code}")
+
+            alone = os.path.join(base, "alone")
+            os.makedirs(alone)
+            copy = shutil.copy(script, alone)
+            code, _ = run_cli(copy, alone, "--self-test")
+            record("cli_missing_sibling_exits_2", code == 2, f"expected exit 2 got {code}")
+        finally:
+            COUNTS._GIT_ENV = None
+
+    print(f"self-test: {passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+def main(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="check-doc-line-number-refs", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False,
+    )
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--since", metavar="REF")
+    group.add_argument("--files", nargs="+", metavar="PATH")
+    group.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return mode_self_test()
+    if args.since is not None and not args.since.strip():
+        parser.error("--since needs a non-empty ref")
+    root = COUNTS._toplevel()
+    if root is None:
+        parser.error("not inside a git repository")
+    if args.files:
+        for path in args.files:
+            if not os.path.exists(path):
+                parser.error(f"no such file: {path}")
+        return report(*scan_files(args.files, root))
+    if COUNTS._resolve(args.since, root) is None:
+        parser.error(f"cannot resolve ref: {args.since}")
+    return report(*scan_since(args.since, root))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    sys.exit(main(sys.argv[1:]))

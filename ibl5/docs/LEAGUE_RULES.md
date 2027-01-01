@@ -1,6 +1,6 @@
 ---
 description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
-last_verified: 2026-12-19
+last_verified: 2026-12-22
 ---
 
 # League Rules
@@ -66,7 +66,7 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - Signing off waivers or free agency needs an open roster spot. Injured players count toward the 15. A team with 12 or more healthy players cannot sign past the hard cap. A team with fewer than 12 may go over, but only for a veteran-minimum player.
 - The veteran minimum in that exception is the minimum for the player's own experience, the same as in free agency.
 - A player with no contract signs for one year at the veteran minimum. His Bird years reset to 0.
-- In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
+- In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no team and no salary next season. A player still on a team is left off the list even when the contract is ending, and that includes your own players. Those players sign through free agency. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
 - A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
 - A player released with no salary left loses his Bird years in the offseason export to JSB. A player released with salary left keeps them. (`PlrParser\PlrOffseasonContractPolicy`)

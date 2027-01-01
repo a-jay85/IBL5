@@ -1,6 +1,6 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-12-26
+last_verified: 2027-01-01
 ---
 
 # Draft Module Architecture
@@ -107,7 +107,7 @@ getDatabaseErrorMessage(): string
 - Formats announcements in Markdown for Discord
 - Separates base message from next-team/completion logic
 - Names the next team without a mention when its GM has no Discord ID
-- Escapes nothing: `getSuccessMessage()` puts its argument, team and player names included, into HTML as-is
+- `getSuccessMessage()` escapes its argument, team and player names included. `createDraftAnnouncement()` stays raw for Discord
 
 ---
 
@@ -217,7 +217,7 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 
 ### XSS Prevention
 - `DraftView` escapes error messages, team names, player names and positions with `Security\HtmlSanitizer`
-- `DraftProcessor` does not escape. `getSuccessMessage()` returns the announcement, team and player names included, as raw HTML
+- `DraftProcessor::getSuccessMessage()` escapes the announcement with `Security\HtmlSanitizer`. The Discord messages stay raw
 
 ### Authorization
 - `submitSelection()` is the only entry point `ibl5/modules/Draft/index.php` calls for `op=select`, and it carries the five guards listed in the write workflow

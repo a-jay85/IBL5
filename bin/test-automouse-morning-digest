@@ -614,6 +614,14 @@ calls=$(cat "$TMP/dm-calls.log" 2>/dev/null || true)
 assert_not_contains "row38: dotfile does not ping" "--ping" "$calls"
 assert_not_contains "row38: dotfile does not error" "--error" "$calls"
 h_pass "row38 — dotfiles in skipped/ and done/ are ignored"
+# --- row38b: a held plan's record files are not plans ---
+setup
+pin "$NDIR/skipped/demo.md" "$NDIR/skipped/demo.md.jsb-hold" "$NDIR/skipped/demo.md.prefire-refunds"
+body=$(run_digest --dry-run)
+assert_contains     "row38b: one plan skipped" "⏭ Skipped 1" "$body"
+assert_not_contains "row38b: no hold line"     "jsb-hold"    "$body"
+assert_not_contains "row38b: no refunds line"  "prefire-refunds" "$body"
+h_pass "row38b — hold and refund records in skipped/ are ignored"
 # --- row39: a plan sent to the cloud counts once ---
 setup
 pin "$NDIR/skipped/demo.md" "$NDIR/skipped/demo.md.cloud" "$NDIR/skipped/demo.md.cloud-shipped"

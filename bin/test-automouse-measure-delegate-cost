@@ -545,6 +545,19 @@ else
     else
         h_fail "trial-archive-rotation-moves-attempts" "left=$ROT_LEFT moved=$ROT_MOVED total=$ROT_TOTAL"
     fi
+    # A plan held for jsb-native work stays in skipped/ with its record. Others move.
+    (
+        eval "$AS_SRC"
+        NIGHTLY_DIR="$TMPROOT/ROTH"; ARCHIVE_AGE_DAYS=1; LOG="$TMPROOT/roth.log"
+        mkdir -p "$NIGHTLY_DIR/skipped"
+        for f in held.md held.md.jsb-hold plain.md; do : > "$NIGHTLY_DIR/skipped/$f"; done
+        touch -t 202601010000 "$NIGHTLY_DIR"/skipped/*
+        archive_stale skipped
+    )
+    assert_eq "$(ls "$TMPROOT/ROTH/skipped" | tr '\n' ' ')" "held.md held.md.jsb-hold " \
+        "archive-keeps-held-plan: the plan and its record stay in skipped/"
+    assert_eq "$(ls "$TMPROOT/ROTH/skipped.archive" | tr '\n' ' ')" "plain.md " \
+        "archive-keeps-held-plan: an unheld plan moves"
     "$SCRIPT" --trial --json --nightly-dir "$TMPROOT/ROT" --out "$TMPROOT/ROT/trial.md" \
         > "$TMPROOT/ROT/trial.json" 2>/dev/null
     assert_eq "$(jget "$TMPROOT/ROT/trial.json" arms.low-first.packets)" "100" \

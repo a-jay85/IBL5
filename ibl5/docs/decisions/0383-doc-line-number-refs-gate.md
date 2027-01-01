@@ -32,7 +32,7 @@ CI placement has two parts. `--self-test` runs in the `static-guards` job of `.g
 - Positive: a replay with `--since` over `60` days of master, run on 2026-12-26 with a prototype, reported `25` citations (`11` in docs, `14` in script comments). Authors still write them.
 - Negative: old citations stay until someone adds them again or changes the number.
 - Negative: the gate does not read trailing comments on a code line, docstrings, citations of files outside `bin/`, or workflow comments.
-- Negative: the gate depends on four private names in `bin/check-doc-counts`. A rename there turns this gate's self-test red.
+- Negative: the gate depends on private names in `bin/check-doc-counts`. A rename there turns this gate's self-test red.
 
 ## References
 

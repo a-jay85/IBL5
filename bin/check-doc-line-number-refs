@@ -186,9 +186,30 @@ def _read(path: str) -> str:
         return fh.read()
 
 
+def _git_out(root: str, *args: str) -> str:
+    proc = COUNTS._git(root, *args)
+    if proc.returncode != 0:
+        print(f"check-doc-line-number-refs: git {args[0]} failed: {proc.stderr.strip()}", file=sys.stderr)
+        sys.exit(2)
+    return proc.stdout
+
+
+def deleted_lines(ref: str, root: str) -> Dict[str, List[str]]:
+    """Lines of the files the branch deletes, which changes_since does not report."""
+    base = COUNTS._merge_base(ref, root) or ref
+    names = _git_out(
+        root, "diff", "--name-only", "-z", "--no-ext-diff", "-M", "--diff-filter=D",
+        base, "--", "*.md", "bin/*",
+    )
+    return {
+        path: _git_out(root, "show", f"{base}:{path}").split("\n")
+        for path in names.split("\0") if path
+    }
+
+
 def scan_since(ref: str, root: str) -> Tuple[List[Hit], int]:
     added, removed = COUNTS.changes_since(ref, root)
-    carried = carried_refs(removed)
+    carried = carried_refs({**removed, **deleted_lines(ref, root)})
     hits: List[Hit] = []
     read = 0
     for rel in sorted(added):
@@ -292,6 +313,8 @@ SINCE_CASES: List[Tuple[str, Files, Files, List[str]]] = [
     ("since_renumbered_fails", {A: "See `bin/x:12`.\n"}, {A: "See `bin/x:15`.\n"}, ["bin/x:15"]),
     ("since_renamed_doc_passes", {A: "a\nb\nc\nSee `bin/x:12`.\n"},
      {A: None, B: "a\nb\nc\nSee `bin/x:12`.\n"}, []),
+    ("since_moved_out_of_deleted_doc_passes", {A: "one\nSee `bin/x:12`.\n", B: "two\nthree\n"},
+     {A: None, B: "two\nthree\nSee `bin/x:12`.\n"}, []),
     ("since_script_comment_fails", {TOOL: "run\n"}, {TOOL: "run\n# like bin/x:12\n"}, ["bin/x:12"]),
     ("since_removed_string_gives_no_carry", {TOOL: "run\necho 'bin/x:12'\n", A: "one\n"},
      {TOOL: "run\n", A: "one\nSee `bin/x:12`.\n"}, ["bin/x:12"]),
@@ -353,6 +376,8 @@ def mode_self_test() -> int:
             )
             return proc.returncode, proc.stdout
 
+        # Assigning a renamed attribute would succeed and silently drop the clean env.
+        record("sibling_has_git_env", hasattr(COUNTS, "_GIT_ENV"), "check-doc-counts lost _GIT_ENV")
         COUNTS._GIT_ENV = env
         try:
             for name, path, text, expected in CASES:

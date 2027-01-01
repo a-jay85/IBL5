@@ -22,8 +22,10 @@ interface PlrNewRowRepositoryInterface
 {
     /**
      * Players shaped like a fresh draft pick (no experience, not retired), each joined to
-     * the ibl_draft_class row with the same name. dc_name and the draft-class columns are
-     * null when no such row exists.
+     * the ibl_draft_class row with the same name, one entry per pid. When several class rows
+     * share the name, the one whose position, age and ratings equal the player's is used.
+     * dc_name and the draft-class columns are null when no row exists, or when several share
+     * the name and none or more than one matches.
      *
      * @return list<RookieCandidate>
      */
@@ -56,9 +58,12 @@ interface PlrNewRowRepositoryInterface
     public function getMaxPid(): int;
 
     /**
-     * Draft-class players with drafted 0 or NULL whose name, cut to 32 characters, matches no
-     * ibl_plr.name. Ordered by ibl_draft_class.id. The player at 0-based position n gets pid
-     * $firstPid + n, teamid 0, draftround 0 and draftpickno 0.
+     * Draft-class players with drafted 0 or NULL whom no ibl_plr row with the same name (cut
+     * to 32 characters) accounts for. A same-name row is somebody else when it holds a draft
+     * round and either comes from an earlier draft year or is explained by a drafted class row
+     * with that name. Every other same-name row blocks.
+     * Ordered by ibl_draft_class.id. The player at 0-based position n gets pid $firstPid + n,
+     * teamid 0, draftround 0 and draftpickno 0.
      *
      * @return list<RookieCandidate>
      */

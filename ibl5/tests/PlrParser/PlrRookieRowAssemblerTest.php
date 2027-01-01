@@ -146,7 +146,7 @@ final class PlrRookieRowAssemblerTest extends TestCase
 
         self::assertSame([], $assembled['inputs']);
         self::assertSame(
-            ['WARNING: pid 3001 (Rookie One) has no ibl_draft_class row; no .plr row written'],
+            ['WARNING: pid 3001 (Rookie One) has no single matching ibl_draft_class row; no .plr row written'],
             $assembled['warnings'],
         );
     }

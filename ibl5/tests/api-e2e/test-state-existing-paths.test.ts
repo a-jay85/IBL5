@@ -93,4 +93,23 @@ describe('test-state.php existing endpoints', () => {
     const body = (await res.json()) as { rows: unknown[] };
     expect(body.rows).toEqual([]);
   });
+
+  test('saved-rows rejects a missing schedule date or username', async () => {
+    const noEnd = await fetch(`${stateUrl}?action=saved-rows&of=schedule-between&from=2026-01-01`);
+    expect(noEnd.status).toBe(400);
+    const noName = await fetch(`${stateUrl}?action=saved-rows&of=auth-user`);
+    expect(noName.status).toBe(400);
+  });
+
+  test('falsify-standings refuses without a database snapshot and changes nothing', async () => {
+    const readStandings = async () =>
+      (await (await fetch(`${stateUrl}?action=saved-rows&of=standings`)).json()) as {
+        rows: Array<Record<string, number | string>>;
+      };
+    const before = await readStandings();
+    expect(before.rows.length).toBeGreaterThan(0);
+    const res = await fetch(`${stateUrl}?action=falsify-standings`, { method: 'POST' });
+    expect(res.status).toBe(409);
+    expect(await readStandings()).toEqual(before);
+  });
 });

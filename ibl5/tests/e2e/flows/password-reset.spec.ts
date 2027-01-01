@@ -168,6 +168,9 @@ test.describe('Password reset round-trip', () => {
     );
     await expect(page.locator('body')).toContainText(/password has been reset/i);
     await assertNoPhpErrors(page, 'after do_reset_password');
+
+    // The page text does not read the account back. Only a saved new password signs in.
+    await loginViaForm(page, seeded.username, NEW_PASSWORD);
   });
 
   test('new password logs in successfully', async ({ page }) => {

@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/auth';
 import type { APIRequestContext } from '@playwright/test';
 import { triggerUpdater } from '../helpers/updater';
 import { assertNoPhpErrors } from '../helpers/php-errors';
-import { getSavedRows } from '../helpers/test-state';
+import { falsifyStandings, getSavedRows } from '../helpers/test-state';
 import type { SavedRow } from '../helpers/test-state';
 import {
   canWriteBackups,
@@ -20,9 +20,10 @@ const YEAR = 2026;
  * The updater loading a new game, and the engine shadow run it spawns.
  *
  * `sim-save-plant` puts a save with one newly played game (Stars 103 at Metros
- * 117) and one unplayed game into backups. The specs press "Update All The
- * Things", read the saved schedule and box score, check the results pages and the
- * standings order, then follow the shadow run.
+ * 117) and one unplayed game into backups. The specs set every saved record to
+ * 0-99, press "Update All The Things", read the saved schedule and box score, check
+ * the results pages, work out each team's record from the saved games and compare it
+ * with the saved standings and the page, then follow the shadow run.
  *
  * The shadow run goes OUT-OF-BAND (ADR-0037): the updater fires a detached
  * process (ShadowProcessLauncher → runEngineShadow.php) that writes the droppable
@@ -146,6 +147,8 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
     let planted = false;
     // Log size before the load test's press. Null when that test did not run (--grep).
     let loadPressFrom: number | null = null;
+    // Standings rows just before the load test's press. Empty when that test did not run.
+    let standingsBefore: SavedRow[] = [];
 
     test.beforeAll(async ({ request, baseURL }) => {
       // Hooks do not inherit the file timeout, and the table copy is slow.
@@ -174,6 +177,12 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
       request,
     }) => {
       const date = save.playedDate;
+      // The seed records could match a real season, so make every one of them wrong.
+      await falsifyStandings(request);
+      standingsBefore = await getSavedRows(request, 'standings');
+      expect(standingsBefore.length).toBeGreaterThan(0);
+      expect(new Set(standingsBefore.map((row) => row.league_record))).toEqual(new Set(['0-99']));
+      expect(await getSavedRows(request, 'schedule-date', { date })).toHaveLength(0);
       expect(await getSavedRows(request, 'box-score-teams-date', { date })).toHaveLength(0);
       expect(await getSavedRows(request, 'box-score-players-date', { date })).toHaveLength(0);
 
@@ -231,6 +240,65 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
       request,
     }) => {
       const rows = await getSavedRows(request, 'standings');
+      expect(rows.map((row) => row.teamid)).toEqual(standingsBefore.map((row) => row.teamid));
+
+      // Work out every record from the played games. The updater counts games from
+      // 1 November to 30 May. The press set every record to 0-99 first, so a row it
+      // did not save cannot match.
+      const games = await getSavedRows(request, 'schedule-between', {
+        from: `${YEAR - 1}-11-01`,
+        to: `${YEAR}-05-30`,
+      });
+      const records = new Map(rows.map((row) => [Number(row.teamid), { wins: 0, losses: 0 }]));
+      for (const game of games) {
+        const visitorScore = Number(game.visitor_score);
+        const homeScore = Number(game.home_score);
+        const visitor = records.get(Number(game.visitor_teamid));
+        const home = records.get(Number(game.home_teamid));
+        if (visitorScore === 0 || homeScore === 0 || !visitor || !home) continue;
+        const [winner, loser] = visitorScore > homeScore ? [visitor, home] : [home, visitor];
+        winner.wins += 1;
+        loser.losses += 1;
+      }
+      const recordOf = (row: SavedRow) => records.get(Number(row.teamid)) ?? { wins: 0, losses: 0 };
+      const pctOf = (row: SavedRow): number => {
+        const { wins, losses } = recordOf(row);
+        return wins / (wins + losses);
+      };
+      // Games behind the team with the best record of the same conference or division.
+      const gamesBehind = (row: SavedRow, grouping: 'conference' | 'division'): number => {
+        const leader = rows
+          .filter((other) => other[grouping] === row[grouping])
+          .reduce((best, other) => (pctOf(other) > pctOf(best) ? other : best));
+        const [top, own] = [recordOf(leader), recordOf(row)];
+        return (top.wins - top.losses - (own.wins - own.losses)) / 2;
+      };
+      expect(
+        rows.map((row) => ({
+          teamid: row.teamid,
+          wins: Number(row.wins),
+          losses: Number(row.losses),
+          record: row.league_record,
+          pct: Number(row.pct).toFixed(3),
+          conf_gb: Number(row.conf_gb),
+          div_gb: Number(row.div_gb),
+        })),
+        'saved standings equal the records from the played games',
+      ).toEqual(
+        rows.map((row) => {
+          const { wins, losses } = recordOf(row);
+          return {
+            teamid: row.teamid,
+            wins,
+            losses,
+            record: `${wins}-${losses}`,
+            pct: pctOf(row).toFixed(3),
+            conf_gb: gamesBehind(row, 'conference'),
+            div_gb: gamesBehind(row, 'division'),
+          };
+        }),
+      );
+      // Teams with different records are what make the order check below mean something.
       expect(new Set(rows.map((row) => String(row.pct))).size).toBeGreaterThan(1);
 
       await page.goto('modules.php?name=Standings');

@@ -42,6 +42,12 @@ test.describe.configure({ mode: 'serial' });
 test.describe('LeagueControlPanel — Finals MVP flow', () => {
   test.describe.configure({ mode: 'serial' });
 
+  // A failed run can leave the phase on Playoffs. The panel reads the phase from the
+  // database, so the cookie override cannot set it.
+  test.beforeEach(async ({ request }) => {
+    await setState(request, { 'Current Season Phase': 'Free Agency' });
+  });
+
   test.afterEach(async ({ request }) => {
     // Remove the Finals MVP award this flow inserts so it cannot contaminate
     // updater-awards (which requires the 2026 'IBL Finals MVP' row to be absent).
@@ -57,12 +63,19 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
     await expect(page.locator('form')).toBeVisible();
   });
 
-  test('submits Finals MVP and hides input on reload', async ({ page }) => {
+  test('submits Finals MVP and hides input on reload', async ({ page, request }) => {
+    const finalsMvpRows = async (): Promise<string[]> =>
+      (await getAwards(request, SEASON_YEAR)).awards
+        .filter((row) => row.award === 'IBL Finals MVP')
+        .map((row) => row.name);
     // Step 1: Set phase to Playoffs so awards controls appear
     await page.goto('modules.php?name=LeagueControlPanel');
     await assertNoPhpErrors(page, 'before phase change');
 
     const phaseSelect = page.locator('select[name="SeasonPhase"]');
+    await expect(phaseSelect).toHaveValue('Free Agency');
+    await expect(page.locator('input[name="finals_mvp_name"]')).toHaveCount(0);
+    expect(await finalsMvpRows(), 'no Finals MVP is saved before the press').toEqual([]);
     await phaseSelect.selectOption('Playoffs');
     const phaseButton = page.locator('button[value="set_season_phase"]');
     await Promise.all([
@@ -70,6 +83,8 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
       phaseButton.click(),
     ]);
     await assertNoPhpErrors(page, 'after setting phase to Playoffs');
+    await page.goto('modules.php?name=LeagueControlPanel');
+    await expect(phaseSelect, 'the phase was saved').toHaveValue('Playoffs');
 
     // Step 2: Assert Finals MVP input is visible
     const mvpInput = page.locator('input[name="finals_mvp_name"]');
@@ -100,6 +115,7 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
     await page.reload();
     await assertNoPhpErrors(page, 'after reload');
     await expect(page.locator('input[name="finals_mvp_name"]')).toHaveCount(0);
+    expect(await finalsMvpRows()).toEqual(['__e2e_test']);
 
     // Step 6: Restore phase to Free Agency (CI seed default)
     const restoreSelect = page.locator('select[name="SeasonPhase"]');
@@ -152,6 +168,16 @@ test.describe('LeagueControlPanel — Update Tradition', () => {
     previous = await plantTradition(request, 82);
     const traditionButton = await openTraditionButton(page);
     const before = await getSavedRows(request, 'tradition');
+    // (45 + 50) / 2 = 47.5 wins and (37 + 32) / 2 = 34.5 losses, rounded half up.
+    const expected: Record<number, { contract_avg_w: number; contract_avg_l: number }> = {
+      1: { contract_avg_w: 48, contract_avg_l: 35 },
+      2: { contract_avg_w: 35, contract_avg_l: 48 },
+    };
+    for (const [teamid, averages] of Object.entries(expected)) {
+      const row = before.find((saved) => Number(saved.teamid) === Number(teamid));
+      expect(row?.contract_avg_w, `team ${teamid} wins before`).not.toBe(averages.contract_avg_w);
+      expect(row?.contract_avg_l, `team ${teamid} losses before`).not.toBe(averages.contract_avg_l);
+    }
 
     await traditionButton.click();
 
@@ -162,11 +188,6 @@ test.describe('LeagueControlPanel — Update Tradition', () => {
     await assertNoPhpErrors(page, 'after update_tradition click');
 
     const after = await getSavedRows(request, 'tradition');
-    // (45 + 50) / 2 = 47.5 wins and (37 + 32) / 2 = 34.5 losses, rounded half up.
-    const expected: Record<number, { contract_avg_w: number; contract_avg_l: number }> = {
-      1: { contract_avg_w: 48, contract_avg_l: 35 },
-      2: { contract_avg_w: 35, contract_avg_l: 48 },
-    };
     expect(after).toEqual(
       before.map((row) => ({ ...row, ...(expected[Number(row.teamid)] ?? {}) })),
     );

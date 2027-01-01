@@ -54,7 +54,11 @@ test.describe('Free Agency -- submit and manage offers', () => {
   test('submit valid 1-year custom offer', async ({ page }) => {
     await page.goto('modules.php?name=FreeAgency&pa=negotiate&pid=11');
     const form = offerForm(page);
-    await form.locator('input[name="offeryear1"]').fill('200');
+    const year1 = form.locator('input[name="offeryear1"]');
+    await expect(year1).toBeVisible();
+    await expect(year1, 'no offer is saved before the press').not.toHaveValue('200');
+    await expect(page.getByRole('button', { name: /Delete This Offer/i })).toHaveCount(0);
+    await year1.fill('200');
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
@@ -68,6 +72,7 @@ test.describe('Free Agency -- submit and manage offers', () => {
         await page.goto('modules.php?name=FreeAgency&pa=negotiate&pid=11');
         const deleteBtn = page.getByRole('button', { name: /Delete This Offer/i });
         await expect(deleteBtn).toBeVisible();
+        await expect(offerForm(page).locator('input[name="offeryear1"]')).toHaveValue('200');
       },
     });
   });
@@ -530,6 +535,12 @@ test.describe('Free Agency admin: assign free agents', () => {
     // assertion on #signingsDataInput below.
     await page.goto('block.php?day=1');
     await assertNoPhpErrors(page, 'on block.php?day=1 before assign');
+    await expect(page.locator('#dayProcessedBanner'), 'day 1 is open before the press').toHaveCount(0);
+    const countStories = async (): Promise<number> => {
+      const response = await request.get('test-state.php?action=count-fa-stories');
+      return ((await response.json()) as { count: number }).count;
+    };
+    expect(await countStories(), 'no assign story before the press').toBe(0);
 
     // Read the server-rendered form values. signings_data is JSON-encoded in the
     // hidden input by block.php:127,341. news_hometext/bodytext are rendered into
@@ -592,6 +603,9 @@ test.describe('Free Agency admin: assign free agents', () => {
     // (Message/button state is per-request and is not re-asserted here — see comment above.)
     await page.goto('block.php?day=1');
     await assertNoPhpErrors(page, 'on block.php?day=1 after assign');
+    // The banner reads the saved marker row, so it needs no executed=1 in the URL.
+    await expect(page.locator('#dayProcessedBanner')).toBeVisible();
+    expect(await countStories(), 'the press saved one story').toBe(1);
 
     // Read-back: every signing was written to the player's contract.
     for (const signing of signings) {

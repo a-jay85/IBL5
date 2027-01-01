@@ -386,6 +386,8 @@ export type SavedRowsKey =
   | 'eoy-ballot'
   | 'tradition'
   | 'standings'
+  | 'schedule-between'
+  | 'auth-user'
   | 'schedule-date'
   | 'box-score-teams-date'
   | 'box-score-players-date'
@@ -409,6 +411,18 @@ export async function getSavedRows(
   }
   const body = (await res.json()) as { rows: SavedRow[] };
   return body.rows;
+}
+
+/**
+ * Overwrites every saved standings record with 0-99, so a spec can prove the next
+ * updater press saved new ones. Call snapshotRollover first: restoreRollover puts
+ * the old rows back.
+ */
+export async function falsifyStandings(request: APIRequestContext): Promise<void> {
+  const res = await request.post('test-state.php?action=falsify-standings');
+  if (!res.ok()) {
+    throw new Error(`falsify-standings failed: ${res.status()} ${await res.text()}`);
+  }
 }
 
 export interface ReadbackTrade {

@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/public';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { deleteTestUser } from '../helpers/cleanup';
-import { seedConfirmUser, type SeedConfirmUser } from '../helpers/test-state';
+import { getSavedRows, seedConfirmUser, type SeedConfirmUser } from '../helpers/test-state';
 
 // The server rejects a register POST that arrives under 3 s after it rendered
 // the form (SignupBotGuard::MIN_FILL_SECONDS). Start the stopwatch after
@@ -439,7 +439,14 @@ test.describe('Email activation success', () => {
 
   test('confirm_email with valid token activates the account', async ({
     page,
+    request,
   }) => {
+    const verified = async (): Promise<number[]> =>
+      (await getSavedRows(request, 'auth-user', { username: seeded.username })).map((row) =>
+        Number(row.verified),
+      );
+    expect(await verified(), 'the account is off before the link').toEqual([0]);
+
     await page.goto(
       `modules.php?name=YourAccount&op=confirm_email&selector=${seeded.selector}&token=${seeded.token}`,
     );
@@ -450,6 +457,7 @@ test.describe('Email activation success', () => {
     // renderActivationSuccessPage echoes the username in a <strong> tag.
     await expect(page.locator('body')).toContainText(seeded.username);
     await assertNoPhpErrors(page, 'after confirm_email success');
+    expect(await verified(), 'the link saved the account as on').toEqual([1]);
   });
 });
 

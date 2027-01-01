@@ -77,6 +77,7 @@ test.describe('ASG Voting: submission', () => {
       }
     }
 
+    expect((await getVotes(request, 'Metros')).asg_voted, 'no ASG vote before the press').toBe(false);
     const submitBtn = page.locator('button').filter({
       hasText: /submit votes/i,
     });
@@ -440,6 +441,7 @@ test.describe('EOY Voting: submission', () => {
       }
     }
 
+    expect((await getVotes(request, 'Metros')).eoy_voted, 'no EOY vote before the press').toBe(false);
     const submitBtn = page.locator('button').filter({
       hasText: /submit votes/i,
     });

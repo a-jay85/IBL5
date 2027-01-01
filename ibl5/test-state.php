@@ -179,6 +179,7 @@ $knownActions = [
     'trade-readback-plant',
     'trade-readback-restore',
     'clear-shadow-rows',
+    'falsify-standings',
     'sim-save-plant',
     'sim-save-remove',
     'tradition-plant',
@@ -659,6 +660,28 @@ if ($method === 'DELETE' && $action === 'clear-shadow-rows') {
     $db->query('DELETE FROM ibl_box_scores_engine_shadow');
     $db->query('DELETE FROM ibl_box_scores_engine_shadow_teams');
     echo json_encode(['success' => true]);
+    $db->close();
+    exit;
+}
+
+// POST ?action=falsify-standings: overwrite every saved record with values no season
+// gives, so a spec can prove that the next updater press saved new ones. Only
+// rollover-restore puts the old rows back, so it refuses without that snapshot.
+if ($method === 'POST' && $action === 'falsify-standings') {
+    $stmt = $db->prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = '_complete'");
+    $snapshotDb = $dbname . '_e2e_rollover';
+    $stmt->bind_param('s', $snapshotDb);
+    $stmt->execute();
+    $hasSnapshot = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    if (!$hasSnapshot) {
+        http_response_code(409);
+        echo json_encode(['error' => 'falsify-standings needs a rollover-snapshot to restore from']);
+        $db->close();
+        exit;
+    }
+    $db->query("UPDATE ibl_standings SET wins = 0, losses = 99, pct = 0, league_record = '0-99', conf_gb = 99.9, div_gb = 99.9");
+    echo json_encode(['falsified' => $db->affected_rows]);
     $db->close();
     exit;
 }
@@ -2693,6 +2716,9 @@ if ($method === 'GET' && $action === 'saved-rows') {
         'standings' => ['SELECT teamid, conference, division, wins, losses, pct, league_record, conf_gb, div_gb,
                                 clinched_league, clinched_conference, clinched_division, clinched_playoffs
                          FROM ibl_standings ORDER BY teamid', '', []],
+        'schedule-between' => ['SELECT visitor_teamid, visitor_score, home_teamid, home_score FROM ibl_schedule
+                                WHERE game_date BETWEEN ? AND ? ORDER BY id', 'ss', ['from', 'to']],
+        'auth-user' => ['SELECT username, verified FROM auth_users WHERE username = ?', 's', ['username']],
         'schedule-date' => ['SELECT * FROM ibl_schedule WHERE game_date = ? ORDER BY id', 's', ['date']],
         'box-score-teams-date' => ['SELECT * FROM ibl_box_scores_teams WHERE game_date = ? ORDER BY id', 's', ['date']],
         'box-score-players-date' => ['SELECT * FROM ibl_box_scores WHERE game_date = ? ORDER BY id', 's', ['date']],

@@ -130,6 +130,8 @@ test.describe('Draft selection: submission', () => {
     expect(pickBefore).toHaveLength(1);
     expect(pickBefore[0].player ?? '').toBe('');
     expect(await getSavedRows(request, 'player-by-name', { name: playerName })).toEqual([]);
+    const classBefore = await getSavedRows(request, 'draft-class-row', { name: playerName });
+    expect(classBefore.map((row) => Number(row.drafted))).toEqual([0]);
 
     // Submit the form — HTMX hx-boost intercepts the POST so waitForNavigation
     // doesn't reliably capture the op=select navigation. Just click and wait

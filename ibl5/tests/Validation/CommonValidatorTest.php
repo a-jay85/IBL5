@@ -51,8 +51,9 @@ class CommonValidatorTest extends TestCase
 
         $result = CommonValidator::validatePlayerOwnership($player, 'Test Team');
 
-        $this->assertStringContainsString('C Big Center', $result->getError() ?? '');
-        $this->assertStringContainsString('not on your team', $result->getError() ?? '');
+        $error = $result->getError() ?? '';
+        $this->assertStringContainsString('C Big Center', $error);
+        $this->assertStringContainsString('not on your team', $error);
     }
 
     public function testValidatePlayerOwnershipHandlesMissingPositionAndName(): void

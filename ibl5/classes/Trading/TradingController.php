@@ -253,7 +253,7 @@ class TradingController implements TradingControllerInterface
             $listeningTeam = is_string($post['listeningTeam'] ?? null) ? $post['listeningTeam'] : '';
             // The partner goes into the redirect address, so it must be a real team first.
             $this->requireKnownPartner($listeningTeam, $sessionTeam);
-            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=offertrade&partner=' . rawurlencode($listeningTeam) . '&error=' . rawurlencode('Your trade offer was not sent because the form data was not valid. Reload the trade page and try again.'));
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=offertrade&partner=' . rawurlencode($listeningTeam) . '&error=' . rawurlencode("Your trade offer was not sent because the form data was not valid.\nPick your players and picks again, then send the offer."));
         }
     }
 

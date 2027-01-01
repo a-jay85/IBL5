@@ -105,6 +105,17 @@ class PlayerPageServiceTest extends TestCase
         $this->assertFalse($result, 'Should not show renegotiation button during Free Agency phase');
     }
 
+    public function testCanShowRenegotiationButtonReturnsFalseWhenPlayerIsOnWaivers(): void
+    {
+        $player = $this->createMockPlayer(false, true, 1, false, true);
+        $userTeam = $this->createMockTeam('Test Team', 0);
+        $season = $this->createMockSeason('Regular Season');
+
+        $result = $this->service->canShowRenegotiationButton($player, $userTeam, $season);
+
+        $this->assertFalse($result, 'Should not show renegotiation button when player is on waivers');
+    }
+
     public function testShouldShowRookieOptionUsedMessageReturnsTrueWhenRookieOptioned(): void
     {
         $player = $this->createMockPlayer(true, false);
@@ -171,13 +182,26 @@ class PlayerPageServiceTest extends TestCase
         $this->assertFalse($result, 'Should not show rookie option button when user does not own the player');
     }
 
+    public function testCanShowRookieOptionButtonReturnsFalseWhenPlayerIsOnWaivers(): void
+    {
+        $player = $this->createMockPlayer(false, true, 1, true, true);
+
+        $userTeam = $this->createMockTeam('Test Team', 0, 1);
+        $season = $this->createMockSeason('Regular Season');
+
+        $result = $this->service->canShowRookieOptionButton($player, $userTeam, $season);
+
+        $this->assertFalse($result, 'Should not show rookie option button when player is on waivers');
+    }
+
     // Helper methods to create mock objects
 
     private function createMockPlayer(
         bool $wasRookieOptioned,
         bool $canRenegotiate,
         int $teamid = 1,
-        bool $canRookieOpt = false
+        bool $canRookieOpt = false,
+        bool $isOnWaivers = false
     ): Player {
         // Use createStub since we're only configuring return values, not verifying expectations
         $stub = self::createStub(Player::class);
@@ -186,6 +210,7 @@ class PlayerPageServiceTest extends TestCase
         $stub->method('canRenegotiateContract')->willReturn($canRenegotiate);
         $stub->method('canRookieOption')->willReturn($canRookieOpt);
         $stub->method('getTeamid')->willReturn($teamid);
+        $stub->method('isOnWaivers')->willReturn($isOnWaivers);
 
         return $stub;
     }

@@ -50,12 +50,30 @@
             };
 
             bindPanelEvents(offerId);
+            restorePanel(offerId);
         }
 
         // Bind preview toggle buttons
         var buttons = document.querySelectorAll('[data-preview-offer]');
         for (var b = 0; b < buttons.length; b++) {
             buttons[b].addEventListener('click', handlePreviewToggle);
+        }
+    }
+
+    /**
+     * Match the markup to the fresh state. htmx restores the panel as the GM
+     * left it on browser Back, while the state above starts over. An open
+     * panel is fetched again; a closed one waits for its Preview button.
+     */
+    function restorePanel(offerId) {
+        var state = panelState[offerId];
+        setDisplay(offerId, state.currentDisplay);
+        updateActiveLogoState(offerId);
+        updateTabBarColors(offerId);
+
+        if (!state.panel.hidden) {
+            state.initialized = true;
+            fetchRosterPreview(offerId);
         }
     }
 

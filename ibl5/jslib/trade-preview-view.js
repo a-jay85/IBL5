@@ -61,7 +61,7 @@
             caption.remove();
         }
         if (hadFocus) {
-            select.focus();
+            select.focus({ preventScroll: true });
         }
     }
 

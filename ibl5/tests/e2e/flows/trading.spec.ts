@@ -1101,6 +1101,30 @@ test.describe('trade preview view dropdown', () => {
       await expect.poll(() => requestedView(mock)).toBe('chunk');
       await expect(select).toHaveValue('chunk');
     });
+
+    test('offer preview: Back never shows a stale split table', async ({ page }) => {
+      await watchHistoryRestore(page);
+      await page.reload();
+      await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
+
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+      await selectOnePlayerPerSide(page);
+      await expect(select).toBeVisible();
+      await select.selectOption('split:home');
+      await expect.poll(() => requestedView(mock)).toBe('split:home');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+
+      await leaveAndGoBack(page);
+
+      // The snapshot drops the ticks, so there is no trade left to preview.
+      await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
+      await expect(page.locator('.trading-roster input[type="checkbox"]:checked')).toHaveCount(0);
+      await expect(preview).toBeHidden();
+
+      await selectOnePlayerPerSide(page);
+      await expectRatingsInStep(preview, mock);
+    });
   });
 
   test('offer preview: real API serves Sim Averages', async ({ appState, page }) => {
@@ -1202,6 +1226,22 @@ test.describe('trade preview view dropdown', () => {
       await expect(panel.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
     });
 
+    test('review preview: Back reloads the open preview', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      await watchHistoryRestore(page);
+      await page.reload();
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+      await expect(select).toHaveValue('ratings');
+      await select.selectOption('split:home');
+      await expect.poll(() => requestedView(mock)).toBe('split:home');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+
+      await leaveAndGoBack(page);
+
+      await expectRatingsInStep(panel, mock);
+    });
+
     test('review preview: real API serves Sim Averages', async ({ page }) => {
       const panel = await openFirstReviewPreview(page);
       const select = panel.locator('select.ibl-view-select');
@@ -1230,4 +1270,50 @@ async function openFirstReviewPreview(page: Page): Promise<Locator> {
   const offerId = await button.getAttribute('data-preview-offer');
   await button.click();
   return page.locator(`#trade-review-preview-${offerId}`);
+}
+
+/** Record htmx history restores. A cache miss would reload a clean page. */
+async function watchHistoryRestore(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    document.addEventListener('htmx:historyRestore', () => {
+      (window as unknown as { iblHistoryRestored?: boolean }).iblHistoryRestored = true;
+    });
+  });
+}
+
+/** Follow a boosted link out of the page, then press Back. */
+async function leaveAndGoBack(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const win = window as unknown as { htmx: { process: (el: Element) => void } };
+    const link = document.createElement('a');
+    link.id = 'boosted-away-link';
+    link.href = 'modules.php?name=Standings';
+    link.textContent = 'Boosted standings';
+    document.getElementById('site-content')?.prepend(link);
+    win.htmx.process(link);
+  });
+  await page.locator('#boosted-away-link').click();
+  await expect(page).toHaveURL(/name=Standings/);
+  await expect(page.locator('#boosted-away-link')).toHaveCount(0);
+  await page.goBack();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { iblHistoryRestored?: boolean }).iblHistoryRestored), {
+      message: 'page must be restored from the htmx history cache',
+    })
+    .toBe(true);
+}
+
+/** Table, dropdown and tab all show ratings, and the Ratings tab still works. */
+async function expectRatingsInStep(panel: Locator, mock: DropdownMock): Promise<void> {
+  const select = panel.locator('select.ibl-view-select');
+  await expect(select).toHaveValue('ratings');
+  await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+  expect(requestedView(mock)).toBe('ratings');
+  await expect(panel.locator('.ibl-tab--active')).toHaveAttribute('data-display', 'ratings');
+
+  await select.selectOption('split:home');
+  await expect.poll(() => requestedView(mock)).toBe('split:home');
+  await panel.locator('.ibl-tab[data-display="ratings"]').click();
+  await expect.poll(() => requestedView(mock)).toBe('ratings');
+  await expect(select).toHaveValue('ratings');
 }

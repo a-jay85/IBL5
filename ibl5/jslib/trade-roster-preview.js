@@ -538,18 +538,26 @@
         });
     }
 
-    // Session-restored checkboxes or pre-filled cash on page load
-    function initSessionRestored() {
+    // Session-restored checkboxes or pre-filled cash on page load, or a panel
+    // that htmx restored open on browser Back. The restored markup shows the
+    // view and team the GM left, while the state above starts over. The
+    // snapshot drops live checkbox ticks, so the fetch hides an open panel
+    // when the form no longer holds a trade.
+    function initPreview() {
+        setDisplay(currentDisplay);
+        updateActiveLogoState();
+        updateTabBarColors();
+
         var checked = getCheckedPids();
-        if (checked.user.length > 0 || checked.partner.length > 0 || hasAnyCash()) {
+        if (!panel.hidden || checked.user.length > 0 || checked.partner.length > 0 || hasAnyCash()) {
             updateCapWarnings();
             fetchRosterPreview();
         }
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initSessionRestored);
+        document.addEventListener('DOMContentLoaded', initPreview);
     } else {
-        initSessionRestored();
+        initPreview();
     }
 })();

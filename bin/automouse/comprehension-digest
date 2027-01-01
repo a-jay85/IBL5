@@ -179,6 +179,8 @@ WINDOWED="$(jq -c --arg s "${START}T00:00:00Z" --arg e "${END}T00:00:00Z" \
   '[.[] | select(.mergedAt >= $s and .mergedAt < $e)]' <<<"$RAW")" \
   || fail_loud "gh output was not valid JSON"
 RAW_COUNT="$(jq 'length' <<<"$RAW")"
+TRUNCATED=0
+[ "$RAW_COUNT" -lt "$LIMIT" ] || TRUNCATED=1
 N="$(jq 'length' <<<"$WINDOWED")"
 
 # An owner pick on a burndown card is a recorded human gate. Only a PR that would count as
@@ -230,7 +232,7 @@ human_date() {
 # FACTS is what the reader sees. FACTS_DETAIL (PR lists) feeds the model and --dry-run only.
 FACTS="Comprehension digest: week ending $(human_date "$D") (merged $(human_date "$START") to $(human_date "$LAST"), UTC)"
 FACTS_DETAIL=""
-if [ "$RAW_COUNT" -ge "$LIMIT" ]; then
+if [ "$TRUNCATED" -eq 1 ]; then
   FACTS+=$'\n'"WARNING: fetch hit the ${LIMIT}-PR limit; counts below are truncated."
 fi
 [ -z "$PICK_WARN" ] || FACTS+=$'\n'"$PICK_WARN"

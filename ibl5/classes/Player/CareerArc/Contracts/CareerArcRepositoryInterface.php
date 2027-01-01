@@ -7,8 +7,7 @@ namespace Player\CareerArc\Contracts;
 /**
  * Read-only queries behind the player career arc timeline.
  *
- * Every method is keyed on pid, except the awards query: it still reads ibl_awards
- * by name, guarded by name uniqueness, although the table now has a pid.
+ * Every method is keyed on pid.
  */
 interface CareerArcRepositoryInterface
 {
@@ -35,7 +34,7 @@ interface CareerArcRepositoryInterface
     public function getPlayerFacts(int $pid): ?array;
 
     /**
-     * @return list<array{year:int, award:string}>|null null when the name is not held by exactly one ibl_plr row
+     * @return list<array{year:int, award:string}>
      */
-    public function getAwardsForUniqueName(string $name): ?array;
+    public function getAwards(int $pid): array;
 }

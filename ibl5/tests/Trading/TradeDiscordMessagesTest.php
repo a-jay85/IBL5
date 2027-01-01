@@ -58,7 +58,7 @@ class TradeDiscordMessagesTest extends TestCase
 
     public function testTwoTeamTradeMentionsBothGmsAndRepeatsTheStoryInGeneralChat(): void
     {
-        $this->makeProcessor(self::ALL_IDS, 'iblhoops.net')
+        $this->makeProcessor(self::ALL_IDS, true)
             ->exposeSendNotifications(['Metros', 'Stars'], 'Metros', 'Stars', self::STORY);
 
         $this->assertSame([
@@ -81,7 +81,7 @@ class TradeDiscordMessagesTest extends TestCase
     #[DataProvider('incompleteTwoTeamIds')]
     public function testTwoTeamTradeNamesTheTeamsWhenAnIdIsMissing(array $ids): void
     {
-        $this->makeProcessor($ids, 'iblhoops.net')
+        $this->makeProcessor($ids, true)
             ->exposeSendNotifications(['Metros', 'Stars'], 'Metros', 'Stars', self::STORY);
 
         $this->assertSame([
@@ -92,7 +92,7 @@ class TradeDiscordMessagesTest extends TestCase
 
     public function testThreeTeamTradeListsEveryPartyAndNamesTheOneWithoutAnId(): void
     {
-        $this->makeProcessor(['Metros' => 111, 'Kings' => 333], 'iblhoops.net')
+        $this->makeProcessor(['Metros' => 111, 'Kings' => 333], true)
             ->exposeSendNotifications(['Metros', 'Stars', 'Kings'], 'Metros', 'Stars', self::STORY);
 
         $this->assertSame([
@@ -101,16 +101,9 @@ class TradeDiscordMessagesTest extends TestCase
         ], DiscordRecorder::$channelPosts);
     }
 
-    /** @return array<string, array{string}> */
-    public static function localServerNames(): array
+    public function testNonProductionPostsOnlyToTheTradesChannel(): void
     {
-        return ['localhost' => ['localhost'], 'loopback address' => ['127.0.0.1']];
-    }
-
-    #[DataProvider('localServerNames')]
-    public function testLocalServerPostsOnlyToTheTradesChannel(string $serverName): void
-    {
-        $this->makeProcessor(self::ALL_IDS, $serverName)
+        $this->makeProcessor(self::ALL_IDS, false)
             ->exposeSendNotifications(['Metros', 'Stars'], 'Metros', 'Stars', self::STORY);
 
         $this->assertSame(
@@ -126,7 +119,7 @@ class TradeDiscordMessagesTest extends TestCase
         $logger->expects($this->once())->method('error')
             ->with('Discord notification failed', ['error' => 'webhook down']);
 
-        $this->makeProcessor(self::ALL_IDS, 'iblhoops.net', $logger)
+        $this->makeProcessor(self::ALL_IDS, true, $logger)
             ->exposeSendNotifications(['Metros', 'Stars'], 'Metros', 'Stars', self::STORY);
 
         $this->assertSame([], DiscordRecorder::$channelPosts);
@@ -136,7 +129,7 @@ class TradeDiscordMessagesTest extends TestCase
     {
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects($this->never())->method('error');
-        $processor = $this->makeProcessor(self::ALL_IDS, 'iblhoops.net', $logger);
+        $processor = $this->makeProcessor(self::ALL_IDS, true, $logger);
         $processor->turnDiscordOff();
 
         $processor->exposeSendNotifications(['Metros', 'Stars'], 'Metros', 'Stars', self::STORY);
@@ -288,12 +281,13 @@ class TradeDiscordMessagesTest extends TestCase
     }
 
     /** @param array<string, int> $ids */
-    private function makeProcessor(array $ids, string $serverName, ?LoggerInterface $tradeLogger = null): TradeDiscordProcessorDouble
+    private function makeProcessor(array $ids, bool $isProduction, ?LoggerInterface $tradeLogger = null): TradeDiscordProcessorDouble
     {
+        DiscordRecorder::init($isProduction);
+
         return new TradeDiscordProcessorDouble(
             new MockDatabase(),
             $this->teamsWithIds($ids),
-            $serverName,
             self::createStub(TradeOfferRepositoryInterface::class),
             self::createStub(TradeAssetRepositoryInterface::class),
             self::createStub(TradeCashRepositoryInterface::class),

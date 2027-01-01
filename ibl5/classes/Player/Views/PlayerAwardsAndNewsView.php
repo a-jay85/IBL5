@@ -36,9 +36,9 @@ class PlayerAwardsAndNewsView implements PlayerAwardsAndNewsViewInterface
     /**
      * @see PlayerAwardsAndNewsViewInterface::renderAwardsAndNews()
      */
-    public function renderAwardsAndNews(string $playerName): string
+    public function renderAwardsAndNews(int $pid, string $playerName): string
     {
-        $awards = $this->repository->getAwards($playerName);
+        $awards = $this->repository->getAwards($pid);
         $articles = $this->repository->getPlayerNews($playerName);
 
         ob_start();

@@ -32,7 +32,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         } else {
             putenv('E2E_TESTING=' . $this->savedE2eTesting);
         }
-        Discord::init('');
+        Discord::init(false);
         LoggerFactory::reset();
         parent::tearDown();
     }
@@ -197,7 +197,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         // The offering GM has no Discord ID, so sendDM() logs a skip and returns before any network call.
         $handler = new TestHandler();
         LoggerFactory::forTesting($handler);
-        Discord::init('iblhoops.net');
+        Discord::init(true);
         $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
         $commonRepo->method('getTeamDiscordID')->willReturnCallback(
             static fn (string $team): ?int => $team === 'Stars' ? 123456789 : null

@@ -13,10 +13,8 @@ $services = \Module\ModuleServices::currentOrPublish(
 $nukeCompat = $services->nukeCompat();
 
 $httpRequest = \Http\HttpRequest::fromGlobals();
-$serverNameRaw = $httpRequest->server('SERVER_NAME');
-$serverName = is_string($serverNameRaw) ? $serverNameRaw : '';
 
-$controller = $services->factory(\Module\Factories\PlayerFactory::class)->extensionController($serverName);
+$controller = $services->factory(\Module\Factories\PlayerFactory::class)->extensionController();
 
 // NukeCompat::isUser()/cookieDecode() ignore their argument and read the $authService global
 // that mainfile.php's boot() wired up. Gate order lives in the controller.

@@ -51,7 +51,7 @@ class SeasonArchiveIndexViewTest extends TestCase
     public function testRenderIndexContainsSeasonLinks(): void
     {
         $seasons = [
-            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis'],
+            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis', 'mvpPid' => null],
         ];
 
         $result = $this->view->renderIndex($seasons);
@@ -66,7 +66,7 @@ class SeasonArchiveIndexViewTest extends TestCase
     public function testRenderIndexEscapesHtmlEntities(): void
     {
         $seasons = [
-            ['year' => 1989, 'label' => 'Season <script>alert(1)</script>', 'iblChampion' => 'Team&Name', 'heatChampion' => 'Test', 'mvp' => 'Test'],
+            ['year' => 1989, 'label' => 'Season <script>alert(1)</script>', 'iblChampion' => 'Team&Name', 'heatChampion' => 'Test', 'mvp' => 'Test', 'mvpPid' => null],
         ];
 
         $result = $this->view->renderIndex($seasons);
@@ -78,7 +78,7 @@ class SeasonArchiveIndexViewTest extends TestCase
     public function testRenderIndexUsesTeamCellsForChampions(): void
     {
         $seasons = [
-            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis'],
+            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis', 'mvpPid' => null],
         ];
         $teamColors = [
             'Clippers' => ['color1' => 'C8102E', 'color2' => 'FFFFFF', 'teamid' => 5],
@@ -99,8 +99,8 @@ class SeasonArchiveIndexViewTest extends TestCase
     public function testRenderIndexPrefersEraColorsForThatSeasonsRow(): void
     {
         $seasons = [
-            ['year' => 1995, 'label' => 'Season VII (1994-95)', 'iblChampion' => 'Nets', 'heatChampion' => 'Supersonics', 'mvp' => ''],
-            ['year' => 2003, 'label' => 'Season XV (2002-03)', 'iblChampion' => 'Nets', 'heatChampion' => 'Clippers', 'mvp' => ''],
+            ['year' => 1995, 'label' => 'Season VII (1994-95)', 'iblChampion' => 'Nets', 'heatChampion' => 'Supersonics', 'mvp' => '', 'mvpPid' => null],
+            ['year' => 2003, 'label' => 'Season XV (2002-03)', 'iblChampion' => 'Nets', 'heatChampion' => 'Clippers', 'mvp' => '', 'mvpPid' => null],
         ];
         $teamColors = [
             'Nets' => ['color1' => 'AAAAAA', 'color2' => 'BBBBBB', 'teamid' => 4],
@@ -113,7 +113,7 @@ class SeasonArchiveIndexViewTest extends TestCase
             ],
         ];
 
-        $result = $this->view->renderIndex($seasons, $teamColors, [], [], $teamColorsByYear);
+        $result = $this->view->renderIndex($seasons, $teamColors, [], $teamColorsByYear);
 
         $this->assertStringContainsString('00653A', $result);
         $this->assertStringContainsString('teamid=22', $result);
@@ -125,21 +125,35 @@ class SeasonArchiveIndexViewTest extends TestCase
     public function testRenderIndexUsesPlayerCellForMvp(): void
     {
         $seasons = [
-            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis'],
+            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis', 'mvpPid' => 100],
         ];
-        $playerIds = ['Arvydas Sabonis' => 100];
 
-        $result = $this->view->renderIndex($seasons, [], $playerIds);
+        $result = $this->view->renderIndex($seasons);
 
         $this->assertStringContainsString('ibl-player-cell', $result);
         $this->assertStringContainsString('pid=100', $result);
         $this->assertStringContainsString('Arvydas Sabonis', $result);
     }
 
+    public function testRenderIndexLinksEachSharedNameMvpToThatSeasonsWinner(): void
+    {
+        $seasons = [
+            ['year' => 1995, 'label' => 'Season VII', 'iblChampion' => '', 'heatChampion' => '', 'mvp' => 'Shared Name', 'mvpPid' => 52],
+            ['year' => 1990, 'label' => 'Season II', 'iblChampion' => '', 'heatChampion' => '', 'mvp' => 'Shared Name', 'mvpPid' => 51],
+            ['year' => 1989, 'label' => 'Season I', 'iblChampion' => '', 'heatChampion' => '', 'mvp' => 'Shared Name', 'mvpPid' => null],
+        ];
+
+        $rows = explode('</tr>', $this->view->renderIndex($seasons));
+
+        $this->assertStringContainsString('pid=52', $rows[1]);
+        $this->assertStringContainsString('pid=51', $rows[2]);
+        $this->assertStringContainsString('<td>Shared Name</td>', $rows[3]);
+    }
+
     public function testRenderIndexOmitsInlineStylesAfterCssCentralization(): void
     {
         $seasons = [
-            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis'],
+            ['year' => 1989, 'label' => 'Season I (1988-89)', 'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets', 'mvp' => 'Arvydas Sabonis', 'mvpPid' => null],
         ];
         $teamColors = [
             'Clippers' => ['color1' => 'C8102E', 'color2' => 'FFFFFF', 'teamid' => 5],

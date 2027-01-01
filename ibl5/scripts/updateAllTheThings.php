@@ -344,7 +344,7 @@ try {
             $backupLocator, $archiveExtractor, $basePath . '/backups/' . $priorSeasonLabel, $basePath, $filePrefix,
         );
         $updaterService->addStep(new Updater\Steps\PriorSeasonEndOfSeasonImportStep(
-            $jsbRepo, $jsbService, $season->endingYear - 1, $priorSourceResolver,
+            $jsbRepo, $jsbService, $season->endingYear - 1, $priorSourceResolver, $sourceResolver,
         ));
     }
 

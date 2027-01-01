@@ -63,6 +63,12 @@ case "$all" in
   */attempts/2*)
     id="${all##*/runs/}"; id="${id%%/*}"
     cat "$STUB_DIR/attempt2-$id.json" ;;
+  *"-X POST"*/dispatches*)
+    [ ! -e "$STUB_DIR/dispatch.err" ] || exit 1 ;;
+  *event=workflow_dispatch*)
+    [ ! -e "$STUB_DIR/recheck.err" ] || exit 1
+    cat "$STUB_DIR/recheck.json" ;;
+  */commits/master*) cat "$STUB_DIR/head.json" ;;
   */actions/workflows/*)
     f="${all##*/workflows/}"; f="${f%%/*}"
     cat "$STUB_DIR/newest-$f.json" ;;
@@ -240,6 +246,217 @@ if should_run sweep_3h59m_silent; then
   expect_silent "3h59m"
 fi
 
+if should_run e2e_dispatch_runs_full_suite; then
+  wf="$SCRIPT_DIR/../.github/workflows/e2e-tests.yml"
+  h_eq "e2e dispatch: trigger" 1 "$(grep -cE '^  workflow_dispatch:$' "$wf")"
+  h_eq "e2e dispatch: src is true" 1 "$(grep -cF "src: \${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.refresh_pr) ||" "$wf")"
+  h_eq "e2e dispatch: own group" 1 "$(grep -cF "github.event_name == 'workflow_dispatch' && !inputs.refresh_pr && '-red-recheck' || ''" "$wf")"
+fi
+
+RED_AT=2026-12-10T00:00:00Z
+NEW_AT=2026-12-10T01:00:00Z
+NEWER_AT=2026-12-10T02:00:00Z
+OLD_AT=2026-12-09T23:00:00Z
+RED_SHA=1111111111111111111111111111111111111111
+HEAD_SHA=2222222222222222222222222222222222222222
+MID_SHA=3333333333333333333333333333333333333333   # a commit between the red one and the head
+# rr <id> <status> <conclusion|null> <created_at> <sha> [event]
+rr() {
+  jq -cn --argjson id "$1" --arg s "$2" --arg c "$3" --arg t "$4" --arg sha "$5" --arg e "${6:-workflow_dispatch}" \
+    '{id:$id, event:$e, head_branch:"master", status:$s, conclusion:(if $c == "null" then null else $c end), created_at:$t, head_sha:$sha}'
+}
+rr_list() { printf '%s\n' "$@" | jq -cs '{total_count: length, workflow_runs: .}'; }
+
+if should_run recheck_rule_table; then
+  # shellcheck source=bin/lib/master-red-recheck.sh
+  . "$SCRIPT_DIR/lib/master-red-recheck.sh"
+  # rule <label> <want> <list-json> [<head> [<now>]]: no fourth argument means the moved head,
+  # no fifth means ten minutes after NEWER_AT.
+  RULE_NOW=$(jq -rn --arg t "$NEWER_AT" '$t | fromdateiso8601 + 600')
+  rule() {
+    h_eq "recheck rule: $1" "$2" "$(mrr_state "$RED_AT" "$RED_SHA" "${4-$HEAD_SHA}" "${5:-$RULE_NOW}" <<<"$3" 2>&1)"
+  }
+  none='{"total_count":0,"workflow_runs":[]}'
+  rule "no runs" start "$none"
+  rule "newer success on the head" cleared "$(rr_list "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")")"
+  rule "success older than the red" start "$(rr_list "$(rr 1 completed success "$OLD_AT" "$HEAD_SHA")")"
+  rule "success on the red commit" start "$(rr_list "$(rr 1 completed success "$NEW_AT" "$RED_SHA")")"
+  rule "success of a push run" start "$(rr_list "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA" push)")"
+  rule "one failure on the head" start "$(rr_list "$(rr 1 completed failure "$NEW_AT" "$HEAD_SHA")")"
+  rule "two failures on the head" spent \
+    "$(rr_list "$(rr 2 completed failure "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 completed failure "$NEW_AT" "$HEAD_SHA")")"
+  rule "a cancelled run plus a failure" spent \
+    "$(rr_list "$(rr 2 completed cancelled "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 completed failure "$NEW_AT" "$HEAD_SHA")")"
+  rule "a run in progress" active "$(rr_list "$(rr 1 in_progress null "$NEW_AT" "$HEAD_SHA")")"
+  NEW_EPOCH=$(jq -rn --arg t "$NEW_AT" '$t | fromdateiso8601')
+  stuck_mid="$(rr_list "$(rr 1 in_progress null "$NEW_AT" "$MID_SHA")")"
+  rule "an unfinished run at the age limit" active "$stuck_mid" "$HEAD_SHA" "$((NEW_EPOCH + MRR_STUCK_AFTER))"
+  rule "an unfinished run past the age limit" start "$stuck_mid" "$HEAD_SHA" "$((NEW_EPOCH + MRR_STUCK_AFTER + 1))"
+  rule "a stuck run plus a live one" active \
+    "$(rr_list "$(rr 2 queued null "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 in_progress null "$NEW_AT" "$MID_SHA")")" \
+    "$HEAD_SHA" "$((NEW_EPOCH + MRR_STUCK_AFTER + 1))"
+  rule "two stuck runs on the head" spent \
+    "$(rr_list "$(rr 2 queued null "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 in_progress null "$NEW_AT" "$HEAD_SHA")")" \
+    "$HEAD_SHA" "$((NEW_EPOCH + 604800))"
+  rule "a stuck run after a success" cleared \
+    "$(rr_list "$(rr 2 in_progress null "$NEWER_AT" "$MID_SHA")" "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")")" \
+    "$HEAD_SHA" "$((NEW_EPOCH + 604800))"
+  rule "an old run started again" active \
+    "$(jq -c --arg t "$NEWER_AT" '.workflow_runs[0].run_started_at = $t' <<<"$stuck_mid")" \
+    "$HEAD_SHA" "$((NEW_EPOCH + MRR_STUCK_AFTER + 1))"
+  rule "a success, then a failure" start \
+    "$(rr_list "$(rr 2 completed failure "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 completed success "$NEW_AT" "$MID_SHA")")"
+  rule "a success, then a run in progress" cleared \
+    "$(rr_list "$(rr 2 in_progress null "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")")"
+  rule "head still on the red commit" same-head "$none" "$RED_SHA"
+  rule "no head given" red "$none" ""
+  RC=0; mrr_state "$RED_AT" "$RED_SHA" "$HEAD_SHA" <<<'{}' >/dev/null 2>&1 || RC=$?
+  h_eq "recheck rule: a body with no run list fails" fails "$([ "$RC" -ne 0 ] && echo fails)"
+  RC=0; mrr_state "" "$RED_SHA" "$HEAD_SHA" <<<"$none" >/dev/null 2>&1 || RC=$?
+  h_eq "recheck rule: an empty red timestamp fails" fails "$([ "$RC" -ne 0 ] && echo fails)"
+fi
+
+# e2e_red_case <age-seconds>: E2E Tests is red on RED_SHA, master's head moved to HEAD_SHA,
+# and no recheck run exists yet.
+e2e_red_case() {
+  new_case
+  put_newest tests.yml "$(run_json 222 'Tests and Analysis' master completed success 1 "$REPO")"
+  put_newest pr-meta-checks.yml "$(run_json 444 'PR meta checks' master completed success 1 "$REPO")"
+  put_newest e2e-tests.yml "$(run_json 333 'E2E Tests' master completed failure 2 "$REPO" \
+    | jq -c --arg t "$RED_AT" --arg sha "$RED_SHA" '.created_at=$t | .head_sha=$sha')"
+  put_attempt2 333 "$((NOW - $1))"
+  jq -n --arg sha "$HEAD_SHA" '{sha: $sha}' >"$D/head.json"
+  put_rechecks
+}
+put_rechecks() { # [<rr-json>...]
+  if [[ $# -eq 0 ]]; then printf '{"total_count":0,"workflow_runs":[]}\n' >"$D/recheck.json"
+  else rr_list "$@" >"$D/recheck.json"; fi
+}
+dispatch_count() { grep -c 'actions/workflows/e2e-tests.yml/dispatches' "$STUB_LOG" || true; }
+marker_count() { find "$D/markers" -type f | wc -l | tr -d ' '; }
+
+if should_run recheck_starts_when_head_moved; then
+  e2e_red_case 60
+  do_sweep
+  h_eq "recheck start: exit" 0 "$RC"
+  h_eq "recheck start: output" $'recheck=start\nalert=0' "$OUT"
+  h_eq "recheck start: one dispatch" 1 "$(dispatch_count)"
+  h_eq "recheck start: dispatched on master" 1 "$(grep 'e2e-tests.yml/dispatches' "$STUB_LOG" | grep -cE -- '-f ref=master$' || true)"
+fi
+
+if should_run recheck_active_no_second_start; then
+  e2e_red_case 60
+  put_rechecks "$(rr 1 in_progress null "$NEW_AT" "$HEAD_SHA")"
+  do_sweep
+  h_contains "recheck active: output" "$OUT" "recheck=active"
+  h_eq "recheck active: no dispatch" 0 "$(dispatch_count)"
+fi
+
+if should_run recheck_stuck_run_does_not_block; then
+  e2e_red_case 60
+  put_rechecks "$(rr 1 in_progress null "$(jq -rn --argjson n "$NOW" '$n - 604800 | todateiso8601')" "$MID_SHA")"
+  put_newest e2e-tests.yml "$(run_json 333 'E2E Tests' master completed failure 2 "$REPO" \
+    | jq -c --arg sha "$RED_SHA" --argjson n "$NOW" '.created_at=($n - 691200 | todateiso8601) | .head_sha=$sha')"
+  do_sweep
+  h_contains "recheck stuck: output" "$OUT" "recheck=start"
+  h_eq "recheck stuck: one dispatch" 1 "$(dispatch_count)"
+fi
+
+if should_run recheck_spent_after_two; then
+  e2e_red_case 60
+  put_rechecks "$(rr 2 completed failure "$NEWER_AT" "$HEAD_SHA")" "$(rr 1 completed failure "$NEW_AT" "$HEAD_SHA")"
+  do_sweep
+  h_contains "recheck spent: output" "$OUT" "recheck=spent"
+  h_eq "recheck spent: no dispatch" 0 "$(dispatch_count)"
+fi
+
+if should_run recheck_same_head_no_start; then
+  e2e_red_case 60
+  jq -n --arg sha "$RED_SHA" '{sha: $sha}' >"$D/head.json"
+  do_sweep
+  h_contains "recheck same head: output" "$OUT" "recheck=same-head"
+  h_eq "recheck same head: no dispatch" 0 "$(dispatch_count)"
+fi
+
+if should_run recheck_green_clears_alerts; then
+  e2e_red_case 14400
+  put_rechecks "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")"
+  do_sweep
+  h_eq "recheck green: exit" 0 "$RC"
+  h_eq "recheck green: output" $'recheck=cleared\nalert=1' "$OUT"
+  h_eq "recheck green: no dispatch" 0 "$(dispatch_count)"
+  h_eq "recheck green: no red line" 0 "$(lines_with 'IBL5 master red')"
+  h_eq "recheck green: one promotion line" 1 "$(lines_with 'IBL5 promotion held 4h:')"
+  h_eq "recheck green: one marker" 1 "$(marker_count)"
+  do_sweep
+  h_eq "recheck green: second sweep is silent" $'recheck=cleared\nalert=0' "$OUT"
+fi
+
+# The two kinds of post take different routes in bin/errors-watch, so one post never holds both.
+if should_run recheck_green_beside_other_red; then
+  e2e_red_case 14400
+  put_rechecks "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")"
+  put_newest pr-meta-checks.yml "$(run_json 444 'PR meta checks' master completed failure 2 "$REPO")"
+  put_attempt2 444 "$((NOW - 1800))"
+  do_sweep
+  h_eq "recheck beside red: the red goes first, alone" "1 0" "$(lines_with 'IBL5 master red: PR meta checks') $(lines_with 'IBL5 promotion held')"
+  h_absent "recheck beside red: the promotion line is not marked sent" "$D/markers/held4h-333"
+  do_sweep
+  h_eq "recheck beside red: the promotion line goes in the next post" "0 1" "$(lines_with 'IBL5 master red') $(lines_with 'IBL5 promotion held 4h:')"
+  do_sweep
+  h_eq "recheck beside red: then silent" $'recheck=cleared\nalert=0' "$OUT"
+fi
+
+if should_run recheck_green_under_4h_silent; then
+  e2e_red_case 14399
+  put_rechecks "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")"
+  do_sweep
+  h_eq "recheck green early: output" $'recheck=cleared\nalert=0' "$OUT"
+  h_eq "recheck green early: no markers" 0 "$(marker_count)"
+fi
+
+if should_run recheck_failed_keeps_alert; then
+  e2e_red_case 14400
+  put_rechecks "$(rr 1 completed failure "$NEW_AT" "$HEAD_SHA")"
+  do_sweep
+  h_contains "recheck failed: still alerts" "$OUT" "alert=1"
+  h_eq "recheck failed: one 4h line" 1 "$(lines_with 'IBL5 master red 4h:')"
+fi
+
+if should_run recheck_unreadable_still_alerts; then
+  e2e_red_case 14400
+  : >"$D/recheck.err"
+  do_sweep
+  h_contains "recheck unreadable: output" "$OUT" "recheck=unreadable"
+  h_contains "recheck unreadable: still alerts" "$OUT" "alert=1"
+  h_eq "recheck unreadable: one 4h line" 1 "$(lines_with 'IBL5 master red 4h:')"
+  h_eq "recheck unreadable: no dispatch" 0 "$(dispatch_count)"
+  h_eq "recheck unreadable: exit" 1 "$RC"
+fi
+
+if should_run recheck_start_failure_exits_1; then
+  e2e_red_case 60
+  : >"$D/dispatch.err"
+  do_sweep
+  h_contains "recheck start failure: output" "$OUT" "recheck=start-failed"
+  h_eq "recheck start failure: exit" 1 "$RC"
+fi
+
+if should_run recheck_dry_run_no_post; then
+  e2e_red_case 60
+  watch --sweep --now="$NOW" --dry-run
+  h_contains "recheck dry run: output" "$OUT" "recheck=start"
+  h_eq "recheck dry run: no dispatch" 0 "$(dispatch_count)"
+fi
+
+if should_run recheck_only_for_e2e; then
+  sweep_case completed failure 2 14400
+  do_sweep
+  h_contains "recheck other workflow: alerts" "$OUT" "alert=1"
+  h_eq "recheck other workflow: no recheck read" 0 "$(grep -c 'event=workflow_dispatch' "$STUB_LOG" || true)"
+  h_eq "recheck other workflow: no recheck line" 0 "$(grep -c '^recheck=' <<<"$OUT" || true)"
+fi
+
 if should_run sweep_4h_alerts_once; then
   sweep_case completed failure 2 14400
   onrun_marker
@@ -357,6 +574,74 @@ if should_run state_red; then
   state_newest "$(run_json 113 "$T" master completed success 2 "$REPO")" "$(run_json 112 "$T" master completed failure 2 "$REPO")"
   watch_state
   h_eq "state: a rerun that passed is green" "green green" "$(tests_state)"
+fi
+
+# e2e_state: the overall state, then the E2E Tests row's state.
+e2e_state() { jq -r '.state + " " + (.workflows[] | select(.file == "e2e-tests.yml") | .state)' <<<"$OUT"; }
+if should_run state_recheck_green_not_red; then
+  e2e_red_case 60
+  put_rechecks "$(rr 1 completed success "$NEW_AT" "$HEAD_SHA")"
+  watch_state
+  h_eq "state: a green recheck ends the E2E red" "0 green green" "$RC $(e2e_state)"
+  h_eq "state: a green recheck starts no run" 0 "$(dispatch_count)"
+  # The auto-fix period closes only on a green run at or after the red run 333.
+  put_rechecks "$(rr 352 in_progress null 2026-12-10T03:00:00Z "$HEAD_SHA")" "$(rr 351 completed success "$NEWER_AT" "$HEAD_SHA")" \
+    "$(rr 350 completed success "$NEW_AT" "$MID_SHA")" "$(rr 320 completed success "$OLD_AT" "$MID_SHA")"
+  watch_state
+  h_eq "state: the newest green recheck is the green run" "green 351 $HEAD_SHA" \
+    "$(jq -r '.workflows[] | select(.file == "e2e-tests.yml") | "\(.state) \(.green_run_id) \(.green_sha)"' <<<"$OUT")"
+fi
+
+# e2e_row: the E2E Tests row's state, green run and green commit.
+e2e_row() { jq -r '.workflows[] | select(.file == "e2e-tests.yml") | "\(.state) \(.green_run_id) \(.green_sha)"' <<<"$OUT"; }
+# e2e_push <id> <status> <conclusion> <attempt> <created-at> <sha>
+e2e_push() {
+  run_json "$1" 'E2E Tests' master "$2" "$3" "$4" "$REPO" | jq -c --arg t "$5" --arg sha "$6" '.created_at=$t | .head_sha=$sha'
+}
+if should_run state_recheck_outlives_newer_push; then
+  LATER_SHA=4444444444444444444444444444444444444444
+  AFTER_AT=2026-12-10T03:00:00Z
+  e2e_red_case 60
+  red=$(e2e_push 333 completed failure 2 "$RED_AT" "$RED_SHA")
+  old=$(e2e_push 300 completed success 1 "$OLD_AT" "$MID_SHA")
+  pass=$(rr 351 completed success "$NEW_AT" "$HEAD_SHA")
+  put_rechecks "$pass"
+  for row in "in_progress null 1 green" "completed cancelled 1 green" "completed failure 1 unsettled" "in_progress null 2 unsettled" "completed failure 2 red"; do
+    read -r row_status row_end row_try want <<<"$row"
+    put_newest e2e-tests.yml "$(e2e_push 400 "$row_status" "$row_end" "$row_try" "$NEWER_AT" "$LATER_SHA")" "$red" "$old"
+    watch_state
+    h_eq "state: a passed recheck is kept under a newer push run ($row)" "$want 351 $HEAD_SHA" "$(e2e_row)"
+  done
+  # The last loop round left push run 400 red. A failed recheck of 400 says nothing about 333.
+  put_rechecks "$(rr 410 completed failure "$AFTER_AT" "$HEAD_SHA")" "$pass"
+  watch_state
+  h_eq "state: a failed recheck of the newer red keeps the older pass" "red 351 $HEAD_SHA" "$(e2e_row)"
+  put_rechecks "$(rr 410 completed success "$AFTER_AT" "$HEAD_SHA")"
+  watch_state
+  h_eq "state: a recheck of the newer red ends it" "green 410 $HEAD_SHA" "$(e2e_row)"
+  put_rechecks "$(rr 351 completed failure "$NEW_AT" "$HEAD_SHA")"
+  watch_state
+  h_eq "state: a failed recheck passes no red" "red 300 $MID_SHA" "$(e2e_row)"
+  put_newest e2e-tests.yml "$(e2e_push 400 completed success 1 "$NEWER_AT" "$LATER_SHA")" "$red" "$old"
+  put_rechecks "$pass"
+  watch_state
+  h_eq "state: a newer green push run is the green run" "green 400 $LATER_SHA" "$(e2e_row)"
+  h_eq "state: the row carries no helper fields" false \
+    "$(jq 'any(.workflows[]; has("reds") or has("rerun_above") or has("last_result_id"))' <<<"$OUT")"
+fi
+
+if should_run state_recheck_none_stays_red; then
+  e2e_red_case 60
+  watch_state
+  h_eq "state: no recheck run keeps the E2E red" "0 red red" "$RC $(e2e_state)"
+  e2e_red_case 60
+  : >"$D/recheck.err"
+  watch_state
+  h_eq "state: an unreadable recheck list leaves the E2E red unsettled" "0 unsettled unsettled" "$RC $(e2e_state)"
+  rm "$D/recheck.err"
+  printf '{}\n' >"$D/recheck.json"
+  watch_state
+  h_eq "state: a recheck body with no run list is unsettled too" "0 unsettled unsettled" "$RC $(e2e_state)"
 fi
 
 if should_run state_api_fail; then

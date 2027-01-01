@@ -48,6 +48,63 @@ class RetRepository extends \Database\BaseMysqliRepository
     }
 
     /**
+     * @return array<int, string> jsb_pid => player name
+     */
+    public function getRetiredPlayersForYear(int $retirementYear): array
+    {
+        $rows = $this->fetchAll(
+            "SELECT jsb_pid, player_name FROM `ibl_jsb_retired_players`
+             WHERE retirement_year = ?
+             ORDER BY jsb_pid",
+            'i',
+            $retirementYear,
+        );
+
+        $players = [];
+        foreach ($rows as $row) {
+            $jsbPid = $row['jsb_pid'];
+            $playerName = $row['player_name'];
+            if (is_int($jsbPid) && is_string($playerName)) {
+                $players[$jsbPid] = $playerName;
+            }
+        }
+
+        return $players;
+    }
+
+    /**
+     * Delete one stored retirement and clear the retired flag when no other year's row remains.
+     *
+     * @return int Deleted retirement rows (0 or 1)
+     */
+    public function removeRetiredPlayer(int $jsbPid, int $retirementYear): int
+    {
+        return $this->transactional(function () use ($jsbPid, $retirementYear): int {
+            $deleted = $this->execute(
+                "DELETE FROM `ibl_jsb_retired_players` WHERE `jsb_pid` = ? AND `retirement_year` = ?",
+                'ii',
+                $jsbPid,
+                $retirementYear,
+            );
+
+            if ($deleted === 0) {
+                return 0;
+            }
+
+            $this->execute(
+                "UPDATE `ibl_plr` SET `retired` = 0
+                 WHERE `pid` = ?
+                   AND NOT EXISTS (SELECT 1 FROM `ibl_jsb_retired_players` WHERE `jsb_pid` = ?)",
+                'ii',
+                $jsbPid,
+                $jsbPid,
+            );
+
+            return $deleted;
+        });
+    }
+
+    /**
      * Check if the .ret import has already run for a given retirement year.
      */
     public function hasRetiredPlayersForYear(int $retirementYear): bool

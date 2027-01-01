@@ -23,11 +23,15 @@
 #   <reason> is drawn from a closed set: gh-error | bad-value | empty-value | no-done-dir | unreadable-plan | closed-unmerged | no-pr
 #
 #   The function is a pure query. It writes no files, mutates no globals, and
-#   MUST NOT touch the attempt counter or any queue/ sidecar. Its only external
-#   effect is a read-only gh query: `gh pr view` when a dependency is a PR
-#   number, `gh pr list --head <branch>` when a slug dependency is in done/ or
-#   skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
-#   icebox/. A slug in none of these is `unmet` with no gh call. A merged PR found
+#   MUST NOT touch the attempt counter or any queue/ sidecar. Its external
+#   effects are read-only:
+#     - `gh pr view` when a dependency is a PR number.
+#     - `gh pr list --head <branch>` when a slug dependency is in done/ or
+#       skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
+#       icebox/. A slug in none of these is `unmet` with no gh call.
+#     - `git config --get-regexp` when a slug in done/ has no PR on a branch of
+#       its own name, then one `gh pr list` per branch claimed for that slug.
+#   A merged PR found
 #   for a skipped plan is followed by bin/jsb-native-wt's landing check, which
 #   fetches the jsb-native repo. A plan with a .jsb-hold record is unmet: only
 #   self-heal judges the commits that record names.
@@ -134,6 +138,40 @@ archived_plan_merged() {
         return 0
     done
     return 1
+}
+
+# branch_pr_state <gh> <repo root> <branch>: print the state of the branch's
+# latest PR (MERGED, OPEN or CLOSED), or nothing when it has none. Returns
+# non-zero when gh fails.
+branch_pr_state() {
+    (cd "$2" && GH_PROMPT_DISABLED=1 "$1" pr list --head "$3" \
+         --state all --limit 1 --json state --jq '.[0].state // empty' 2>/dev/null)
+}
+
+# claimed_plan_pr_state <gh> <repo root> <slug>: print the PR state that decides
+# for the branches claimed for this plan, or nothing when there is no PR or git
+# cannot read the claims. One plan can hold several claims, because a rebuild
+# claims a new branch and the old one keeps its record. An open PR on any of them
+# prints OPEN. Otherwise the newest claim decides alone (git lists it last), so an
+# older merged branch never hides a newer unmerged one. Returns 1 when gh fails,
+# or answers an unknown state, for any claimed branch.
+claimed_plan_pr_state() {
+    local listed branches=() branch state="" open=""
+    listed=$(claimed_plan_branches "${AUTOMOUSE_CLAIMS_REPO:-$2}" "$3.md") || return 0
+    while IFS= read -r branch; do
+        [ -z "$branch" ] || branches+=("$branch")
+    done <<< "$listed"
+    [ "${#branches[@]}" -gt 0 ] || return 0
+    for branch in "${branches[@]}"; do
+        state=$(branch_pr_state "$1" "$2" "$branch") || return 1
+        case "$state" in
+            OPEN) open=1 ;;
+            MERGED|CLOSED|"") ;;
+            *) return 1 ;;
+        esac
+    done
+    [ -z "$open" ] || state=OPEN
+    printf '%s\n' "$state"
 }
 
 plan_depends_on_status() {
@@ -263,12 +301,17 @@ plan_depends_on_status() {
             printf 'unmet:%s\n' "$dep"
             return 0
         fi
-        # The slug is the branch name: handoffs are gone once a plan is in done/,
-        # so this is the same fallback automouse_branch_for_plan uses.
+        # Ask for a PR on a branch named after the slug first. The runner often
+        # builds a plan on a branch with another name, and the handoff that held
+        # that name is gone once the plan is in done/. The automouseclaim record
+        # in git config outlives both, so fall back to the branches it names.
         local slug_state
-        if ! slug_state=$(cd "$repo_root" && GH_PROMPT_DISABLED=1 "$GH" pr list \
-                          --head "$dep" --state all --limit 1 \
-                          --json state --jq '.[0].state // empty' 2>/dev/null); then
+        if ! slug_state=$(branch_pr_state "$GH" "$repo_root" "$dep"); then
+            printf 'unresolvable:%s:gh-error\n' "$dep"
+            return 0
+        fi
+        if [ -z "$slug_state" ] \
+           && ! slug_state=$(claimed_plan_pr_state "$GH" "$repo_root" "$dep"); then
             printf 'unresolvable:%s:gh-error\n' "$dep"
             return 0
         fi

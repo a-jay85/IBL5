@@ -10,9 +10,17 @@
 # EVALUATE being silently treated as SATISFIED, so a plan runs against an
 # unmerged prerequisite.
 #
-# Run: bin/test-automouse-depends-on  (exit 0 = all pass, 1 = any case failed)
+# Run: bin/test-automouse-depends-on [--contract-only]
+#      (exit 0 = all pass, 1 = any case failed, 2 = bad argument)
+# --contract-only stops after Section 1, the plan_depends_on_status cases.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+CONTRACT_ONLY=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--contract-only) CONTRACT_ONLY=1 ;;
+    *) echo "usage: bin/test-automouse-depends-on [--contract-only]" >&2; exit 2 ;;
+esac
 set -u
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -437,6 +445,163 @@ printf '[broken\n' > "$AUTOMOUSE_CLAIMS_REPO/.git/config"
 assert_eq "case 32: unreadable claims → unmet" "$(evaluate p31)" "unmet:alpha"
 rm -f "$AUTOMOUSE_CLAIMS_REPO/.git/config"
 git init -q "$AUTOMOUSE_CLAIMS_REPO"
+
+# ── Claimed-branch cases: the dep's PR is on a branch with another name ───────
+# branch-slug records the owner of each branch as automouseclaim.<branch>.plan.
+# AUTOMOUSE_CLAIMS_REPO points the lib at a throwaway repo, so these cases never
+# read the real config.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+
+# reset_claims: an empty claims repo.
+reset_claims() {
+    rm -rf "$AUTOMOUSE_CLAIMS_REPO"
+    git init -q "$AUTOMOUSE_CLAIMS_REPO"
+}
+
+# setup_claims <plan>: dep alpha is in done/, and <plan> depends on it.
+setup_claims() {
+    setup
+    reset_claims
+    mark_done alpha
+    write_plan "$1" "depends_on: alpha"
+}
+
+# claim_branch <branch> <plan>: the record bin/automouse/branch-slug writes.
+claim_branch() { git -C "$AUTOMOUSE_CLAIMS_REPO" config "automouseclaim.$1.plan" "$2"; }
+
+# make_gh_heads <branch>=<state>...: a gh stub that answers per --head branch.
+# State FAIL makes gh exit 1. A branch that is not listed has no PR.
+make_gh_heads() {
+    local pair
+    mkdir -p "$TMP/stub/heads"
+    for pair in "$@"; do
+        printf '%s\n' "${pair#*=}" > "$TMP/stub/heads/${pair%%=*}"
+    done
+    cat > "$TMP/stub/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/stub/gh.args"
+head=""
+while [ \$# -gt 1 ]; do
+    [ "\$1" = --head ] && head=\$2
+    shift
+done
+state=\$(cat "$TMP/stub/heads/\$head" 2>/dev/null)
+[ "\$state" = FAIL ] && { echo "gh: could not authenticate" >&2; exit 1; }
+[ -z "\$state" ] || echo "\$state"
+STUB
+    chmod +x "$TMP/stub/gh"
+}
+
+# evaluate_claim <plan-name>: evaluate() under the same shell options self-heal
+# uses when it sources the lib.
+evaluate_claim() {
+    # shellcheck disable=SC2030,SC2031
+    ( set -euo pipefail
+      PATH="$TMP/stub:$PATH"
+      NIGHTLY_DIR="$TMP/automouse"
+      export PATH NIGHTLY_DIR
+      # shellcheck source=/dev/null
+      . "$REPO_ROOT/bin/lib/plan-depends-on"
+      plan_depends_on_status "$TMP/automouse/queue/$1.md" )
+}
+
+# Claim case 27 — the claimed branch's PR merged → met
+setup_claims p27; claim_branch alpha-work alpha; make_gh_heads alpha-work=MERGED
+assert_eq "claim case 27: claimed branch + PR MERGED → met" "$(evaluate_claim p27)" "met"
+ARGS27="$(cat "$TMP/stub/gh.args" 2>/dev/null)"
+want "claim case 27: the slug is still asked" "$ARGS27" "--head alpha --state all"
+want "claim case 27: the claimed branch is asked" "$ARGS27" "--head alpha-work --state all"
+
+# Claim case 28 — the claimed branch's PR is open → unmet
+setup_claims p28; claim_branch alpha-work alpha; make_gh_heads alpha-work=OPEN
+assert_eq "claim case 28: claimed branch + PR OPEN → unmet" "$(evaluate_claim p28)" "unmet:alpha"
+
+# Claim case 29 — the claimed branch's PR closed without a merge → unresolvable
+setup_claims p29; claim_branch alpha-work alpha; make_gh_heads alpha-work=CLOSED
+assert_eq "claim case 29: claimed branch + PR CLOSED → closed-unmerged" \
+    "$(evaluate_claim p29)" "unresolvable:alpha:closed-unmerged"
+
+# Claim case 30 — no claim record names the dep → no-pr
+setup_claims p30; claim_branch beta-work beta; make_gh_heads beta-work=MERGED
+assert_eq "claim case 30: no claim record → no-pr" \
+    "$(evaluate_claim p30)" "unresolvable:alpha:no-pr"
+
+# Claim case 31 — gh fails on the claimed branch → gh-error
+setup_claims p31; claim_branch alpha-work alpha; make_gh_heads alpha-work=FAIL
+assert_eq "claim case 31: claimed branch + gh failure → gh-error" \
+    "$(evaluate_claim p31)" "unresolvable:alpha:gh-error"
+
+# Claim case 32 — claim values that only contain the dep's name are ignored
+setup_claims p32
+claim_branch longer-work alpha-2; claim_branch other-work my-alpha
+make_gh_heads longer-work=MERGED other-work=MERGED
+assert_eq "claim case 32: near-miss claim values are ignored → no-pr" \
+    "$(evaluate_claim p32)" "unresolvable:alpha:no-pr"
+
+# Claim case 33 — the claimed branch has no PR → no-pr
+setup_claims p33; claim_branch alpha-work alpha; make_gh_heads
+assert_eq "claim case 33: claimed branch without a PR → no-pr" \
+    "$(evaluate_claim p33)" "unresolvable:alpha:no-pr"
+
+# Claim cases 34-38 — several claims. git lists the newest record last.
+setup_claims p34; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads new-work=MERGED
+assert_eq "claim case 34: abandoned branch, then PR MERGED → met" "$(evaluate_claim p34)" "met"
+
+setup_claims p35; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads old-work=MERGED
+assert_eq "claim case 35: older PR MERGED, newest branch has no PR → no-pr" \
+    "$(evaluate_claim p35)" "unresolvable:alpha:no-pr"
+
+setup_claims p36; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads old-work=OPEN new-work=MERGED
+assert_eq "claim case 36: older PR OPEN, newest MERGED → unmet" \
+    "$(evaluate_claim p36)" "unmet:alpha"
+
+setup_claims p37; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads old-work=FAIL new-work=MERGED
+assert_eq "claim case 37: gh fails on the older branch, newest MERGED → gh-error" \
+    "$(evaluate_claim p37)" "unresolvable:alpha:gh-error"
+make_gh_heads old-work=OPEN new-work=FAIL
+assert_eq "claim case 37: older PR OPEN, gh fails on the newest → gh-error" \
+    "$(evaluate_claim p37)" "unresolvable:alpha:gh-error"
+
+setup_claims p38; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads old-work=MERGED new-work=CLOSED
+assert_eq "claim case 38: older PR MERGED, newest CLOSED → closed-unmerged" \
+    "$(evaluate_claim p38)" "unresolvable:alpha:closed-unmerged"
+
+# Claim case 39 — a PR on the slug branch decides alone; claims are not asked
+setup_claims p39; claim_branch alpha-work alpha
+make_gh_heads alpha=MERGED alpha-work=FAIL
+assert_eq "claim case 39: slug PR MERGED → met without asking the claim" \
+    "$(evaluate_claim p39)" "met"
+make_gh_heads alpha=OPEN alpha-work=MERGED
+assert_eq "claim case 39: slug PR OPEN beats a merged claim → unmet" \
+    "$(evaluate_claim p39)" "unmet:alpha"
+
+# Claim case 40 — git cannot read its config → no-pr, never met
+setup_claims p40; claim_branch alpha-work alpha; make_gh_heads alpha-work=MERGED
+printf '[broken\n' >> "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+assert_eq "claim case 40: unreadable git config → no-pr" \
+    "$(evaluate_claim p40)" "unresolvable:alpha:no-pr"
+
+# Claim case 41 — a branch name that itself contains ".plan" is read whole
+setup_claims p41; claim_branch fix.plan-v2 alpha; make_gh_heads fix.plan-v2=MERGED
+assert_eq "claim case 41: branch name containing .plan → met" "$(evaluate_claim p41)" "met"
+
+# Claim case 42 — an unknown PR state on any claimed branch → gh-error, never met
+setup_claims p42; claim_branch old-work alpha; claim_branch new-work alpha
+make_gh_heads old-work=WEIRD new-work=MERGED
+assert_eq "claim case 42: unknown PR state on a claimed branch → gh-error" \
+    "$(evaluate_claim p42)" "unresolvable:alpha:gh-error"
+
+reset_claims
+
+if [ "$CONTRACT_ONLY" = 1 ]; then
+    h_done
+    exit $?
+fi
 
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 

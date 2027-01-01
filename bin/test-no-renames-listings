@@ -135,6 +135,11 @@ mkdir -p "$MAIN/bin"
 cp "$ROOT/bin/e2e-for-pr" "$ROOT/bin/e2e-for-file" "$MAIN/bin/"
 cp -R "$ROOT/bin/lib" "$MAIN/bin/lib"
 put "$MAIN" "$CODE"; put "$MAIN" ibl5/tests/e2e/smoke/old-probe.spec.ts; put "$MAIN" ibl5/docs/One.md
+put "$MAIN" ibl5/classes/Foo/Probe.php; put "$MAIN" ibl5/tests/e2e/smoke/foo.spec.ts
+put "$MAIN" ibl5/classes/Extension/Probe.php; put "$MAIN" ibl5/tests/e2e/smoke/contract-extension.spec.ts
+put "$MAIN" ibl5/tests/e2e/flows/probe-flow.spec.ts
+put "$MAIN" ibl5/tests/e2e/flows/cross-module-navigation.spec.ts
+put "$MAIN" ibl5/tests/e2e/flows/parameter-edge-cases.spec.ts
 save "$MAIN" base
 git -C "$MAIN" update-ref refs/remotes/origin/master HEAD
 # shellcheck source=/dev/null
@@ -157,6 +162,28 @@ check "e2e-for-pr: deleted spec lists nothing" "0:" "$RC:$OUT"
 wt docs-move; move "$WTP/docs-move" ibl5/docs/One.md ibl5/docs/Uno.md
 save "$WTP/docs-move" m; run_e2e docs-move
 check "e2e-for-pr: docs rename still skips E2E" "0:" "$RC:$OUT"
+
+# A mapped spec is found in the main checkout, so it must also exist in the worktree.
+wt kept-module; echo more >> "$WTP/kept-module/ibl5/classes/Foo/Probe.php"
+echo more >> "$WTP/kept-module/ibl5/classes/Extension/Probe.php"
+save "$WTP/kept-module" m; run_e2e kept-module
+check "e2e-for-pr: changed modules list their mapped specs" \
+    "0:tests/e2e/smoke/contract-extension.spec.ts tests/e2e/smoke/foo.spec.ts" "$RC:${OUT//$'\n'/ }"
+wt moved-module
+move "$WTP/moved-module" ibl5/classes/Foo/Probe.php ibl5/classes/Bar/Probe.php
+move "$WTP/moved-module" ibl5/tests/e2e/smoke/foo.spec.ts ibl5/tests/e2e/smoke/bar.spec.ts
+save "$WTP/moved-module" m; run_e2e moved-module
+check "e2e-for-pr: module renamed with its spec lists only the new spec" "0:tests/e2e/smoke/bar.spec.ts" "$RC:$OUT"
+wt moved-alias
+move "$WTP/moved-alias" ibl5/classes/Extension/Probe.php ibl5/classes/Bar/Probe.php
+move "$WTP/moved-alias" ibl5/tests/e2e/smoke/contract-extension.spec.ts ibl5/tests/e2e/smoke/bar.spec.ts
+save "$WTP/moved-alias" m; run_e2e moved-alias
+check "e2e-for-pr: aliased module renamed with its spec lists only the new spec" "0:tests/e2e/smoke/bar.spec.ts" "$RC:$OUT"
+wt gone-shared; echo more >> "$WTP/gone-shared/ibl5/tests/e2e/flows/probe-flow.spec.ts"
+git -C "$WTP/gone-shared" rm -q ibl5/tests/e2e/flows/cross-module-navigation.spec.ts
+save "$WTP/gone-shared" m; run_e2e gone-shared
+check "e2e-for-pr: a deleted cross-cutting spec is not added" \
+    "0:tests/e2e/flows/parameter-edge-cases.spec.ts tests/e2e/flows/probe-flow.spec.ts" "$RC:${OUT//$'\n'/ }"
 
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -208,6 +208,23 @@ def test_reconcile_adopts_stacked_child(tmp_path):
     assert "#41" in r.evidence
 
 
+# A push that lands during the sync is not the merged child that was just proved.
+def test_push_during_child_sync_is_an_unchecked_head(tmp_path):
+    s = _build_scenario(tmp_path)
+    c1 = _child_commit(s, "k1")
+    gh = _fake_gh_api(tmp_path, {c1: [_merged(41, c1)]}, head_sha=c1)
+    late = []
+
+    def run_git(args, cwd):
+        if args[0] == "status" and not late:   # the child is proved, the sync has not fetched
+            late.append(_child_commit(s, "k2"))
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, gh, allow_stacked_child=True, run_git=run_git)
+    assert (r.action, r.error_kind, r.child_prs) == ("diverged", gitutil.UNCHECKED_HEAD_KIND, ())
+    assert c1[:8] in r.evidence and late[0][:8] in r.evidence
+
+
 def test_reconcile_syncs_worktree_to_remote(tmp_path):
     s = _build_scenario(tmp_path)
     c1 = _child_commit(s, "k1")

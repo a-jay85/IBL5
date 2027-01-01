@@ -223,4 +223,315 @@ run_helper "$WT" b-blob
 h_eq "missing_pattern_blob: nonzero exit" yes "$([ "$RC" -ne 0 ] && echo yes || echo no)"
 nothing_made "missing_pattern_blob" b-blob
 
+# --check-merged (backlog#2783).
+# mknest <name>: IBL5 worktree with a nested jsb-native worktree on branch b-<name>.
+# Plain git, because the case above left t3.json pointing at a missing file.
+mknest() {
+    mkwt "$1"
+    setup git_q -C "$JSB" fetch -q origin main
+    setup git_q -C "$JSB" worktree add -q -b "b-$1" "$DEST" origin/main
+}
+# add_commit <dir> <file> <text>
+add_commit() {
+    printf '%s\n' "$3" > "$1/$2"
+    setup git_q -C "$1" add -f "$2"
+    setup git_q -C "$1" commit -qm "edit $2"
+}
+# land <name> [extra-file]: squash b-<name> onto origin main from a second clone.
+land() {
+    LANDER="$TMP/lander-$1"
+    setup git_q clone -q "$ORIGIN" "$LANDER"
+    setup git_q -C "$LANDER" fetch -q "$JSB" "b-$1"
+    setup git_q -C "$LANDER" merge --squash FETCH_HEAD
+    if [ -n "${2:-}" ]; then
+        echo extra > "$LANDER/$2"
+        setup git_q -C "$LANDER" add -f "$2"
+    fi
+    setup git_q -C "$LANDER" commit -qm "squash b-$1"
+    setup git_q -C "$LANDER" push -q origin HEAD:main
+}
+
+mkwt cm-none
+run_helper --check-merged "$WT"
+h_eq "check_none: exit 0" 0 "$RC"
+h_contains "check_none: says why" "$OUT" "jsb-native merged: no nested checkout"
+
+mknest cm-even
+run_helper --check-merged "$WT"
+h_eq "check_even: exit 0" 0 "$RC"
+
+mknest cm-open
+add_commit "$DEST" cm-open-1.txt one
+CM_SHA1="$(git -C "$DEST" rev-parse HEAD)"
+add_commit "$DEST" cm-open-2.txt two
+CM_SHA2="$(git -C "$DEST" rev-parse HEAD)"
+CM_REFS="$(git -C "$JSB" for-each-ref refs/heads)"
+run_helper --check-merged "$WT"
+h_eq "check_unmerged: exit 1" 1 "$RC"
+h_contains "check_unmerged: names the branch" "$OUT" "jsb-native unmerged: branch b-cm-open in "
+h_contains "check_unmerged: names commit 1" "$OUT" "$CM_SHA1"
+h_contains "check_unmerged: names commit 2" "$OUT" "$CM_SHA2"
+h_eq "check_unmerged: no local branch changed" "$CM_REFS" "$(git -C "$JSB" for-each-ref refs/heads)"
+h_exists "check_unmerged: checkout is still there" "$DEST/cm-open-2.txt"
+
+# The squash also adds a file, so its patch differs. Only the merge-tree test can pass it.
+mknest cm-extra
+add_commit "$DEST" cm-extra-1.txt one
+add_commit "$DEST" cm-extra-2.txt two
+land cm-extra cm-extra-3.txt
+run_helper --check-merged "$WT"
+h_eq "check_squashed_extra: exit 0" 0 "$RC"
+
+# Main then rewrites the same file, so merge-tree conflicts. Only the patch test can pass it.
+mknest cm-moved
+add_commit "$DEST" cm-moved-1.txt one
+add_commit "$DEST" cm-moved-2.txt two
+land cm-moved
+add_commit "$LANDER" cm-moved-1.txt rewritten
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_squashed_moved: exit 0" 0 "$RC"
+
+mknest cm-part
+add_commit "$DEST" cm-part-1.txt one
+land cm-part
+add_commit "$DEST" cm-part-2.txt two
+run_helper --check-merged "$WT"
+h_eq "check_commit_after_squash: exit 1" 1 "$RC"
+h_contains "check_commit_after_squash: names the new commit" "$OUT" "$(git -C "$DEST" rev-parse HEAD)"
+
+mknest cm-detached
+setup git_q -C "$DEST" checkout -q --detach
+add_commit "$DEST" cm-detached.txt one
+run_helper --check-merged "$WT"
+h_eq "check_detached: exit 1" 1 "$RC"
+h_contains "check_detached: says so" "$OUT" "branch (detached HEAD)"
+
+mknest cm-offline
+setup git_q -C "$JSB" remote set-url origin "$TMP/nowhere.git"
+run_helper --check-merged "$WT"
+setup git_q -C "$JSB" remote set-url origin "$ORIGIN"
+h_eq "check_fetch_fails: exit 1" 1 "$RC"
+h_contains "check_fetch_fails: unverified" "$OUT" "jsb-native unverified: fetch of origin main failed"
+
+mkwt cm-files
+mkdir "$DEST"; echo x > "$DEST/x"
+run_helper --check-merged "$WT"
+h_eq "check_not_git: exit 1" 1 "$RC"
+h_contains "check_not_git: unverified" "$OUT" "holds files but is not a git checkout"
+
+mkwt cm-hollow
+mkdir -p "$DEST/.git"
+run_helper --check-merged "$WT"
+h_eq "check_hollow_git: exit 1" 1 "$RC"
+h_contains "check_hollow_git: unverified" "$OUT" "is not its own git checkout"
+
+mkwt cm-link
+ln -s "$JSB" "$DEST"
+run_helper --check-merged "$WT"
+h_eq "check_symlink: exit 0" 0 "$RC"
+
+run_helper --check-merged
+h_eq "check_usage: no worktree" 2 "$RC"
+run_helper --check-merged "$WT" some-branch
+h_eq "check_usage: branch argument refused" 2 "$RC"
+run_helper --check-merged --with-recordings "$WT"
+h_eq "check_usage: --with-recordings refused" 2 "$RC"
+run_helper --check-mergd "$WT"
+h_eq "check_usage: unknown flag refused" 2 "$RC"
+
+# Edits never committed, tracked or ignored, hold the plan.
+mknest cm-dirty
+echo changed > "$DEST/code.txt"
+run_helper --check-merged "$WT"
+h_eq "check_dirty_tracked: exit 1" 1 "$RC"
+h_contains "check_dirty_tracked: says why" "$OUT" "uncommitted files in jsb-native"
+
+mknest cm-ignored
+printf 'cm-ignored.txt\n' >> "$(git -C "$DEST" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+echo new > "$DEST/cm-ignored.txt"
+run_helper --check-merged "$WT"
+h_eq "check_dirty_ignored: exit 1" 1 "$RC"
+
+# A commit that takes a landed file back out merges to nothing, but main still has the file.
+mknest cm-backout
+add_commit "$DEST" cm-backout-1.txt one
+add_commit "$DEST" cm-backout-2.txt two
+land cm-backout
+setup git_q -C "$DEST" rm -q cm-backout-2.txt
+setup git_q -C "$DEST" commit -qm "back out 2"
+run_helper --check-merged "$WT"
+h_eq "check_backout_after_squash: exit 1" 1 "$RC"
+
+# Main reverts the squash. The old squash commit is still in history and must not count.
+mknest cm-revert
+add_commit "$DEST" cm-revert-1.txt one
+land cm-revert
+setup git_q -C "$LANDER" revert --no-edit HEAD
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_reverted_on_main: exit 1" 1 "$RC"
+
+# Main reverts the squash and then rewrites the file, so the merge conflicts.
+mknest cm-undone
+add_commit "$DEST" cm-undone.txt one
+land cm-undone
+setup git_q -C "$LANDER" revert --no-edit HEAD
+add_commit "$LANDER" cm-undone.txt other
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_reverted_then_rewritten: exit 1" 1 "$RC"
+
+# A conflict sends this one to the patch test, which must not pass the unlanded commit.
+mknest cm-partmoved
+add_commit "$DEST" cm-partmoved-1.txt one
+land cm-partmoved
+add_commit "$LANDER" cm-partmoved-1.txt rewritten
+setup git_q -C "$LANDER" push -q origin HEAD:main
+add_commit "$DEST" cm-partmoved-2.txt two
+run_helper --check-merged "$WT"
+h_eq "check_commit_after_squash_moved: exit 1" 1 "$RC"
+
+# Main edits another file after the squash. The branch's own files still match.
+mknest cm-later
+add_commit "$DEST" cm-later-1.txt one
+land cm-later
+add_commit "$LANDER" cm-later-other.txt other
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_squashed_then_main_moved_elsewhere: exit 0" 0 "$RC"
+
+# The branch then only dedents a landed line and is not pushed. git cherry ignores whitespace.
+mknest cm-dedent
+printf 'if x:\n    a()\n    b()\n' > "$DEST/cm-dedent.py"
+setup git_q -C "$DEST" add -f cm-dedent.py
+setup git_q -C "$DEST" commit -qm "add indented b"
+land cm-dedent
+printf 'if x:\n    a()\nb()\n' > "$DEST/cm-dedent.py"
+setup git_q -C "$DEST" commit -qam "dedent b"
+run_helper --check-merged "$WT"
+h_eq "check_dedent_after_squash: exit 1" 1 "$RC"
+
+# Both sides add the same binary file with different bytes. The patch text reads the same
+# ("Binary files differ"), so the patch comparison must also look at the blobs.
+mknest cm-binary
+printf 'a\0branch' > "$DEST/cm-binary.bin"
+setup git_q -C "$DEST" add -f cm-binary.bin
+setup git_q -C "$DEST" commit -qm "branch binary"
+LANDER="$TMP/lander-binary"
+setup git_q clone -q "$ORIGIN" "$LANDER"
+printf 'a\0main' > "$LANDER/cm-binary.bin"
+setup git_q -C "$LANDER" add -f cm-binary.bin
+setup git_q -C "$LANDER" commit -qm "other binary"
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_binary_differs: exit 1" 1 "$RC"
+
+# The plan's own branch in the main jsb-native repo is judged too, whatever the nested HEAD is.
+# plan_branch <name>: a nested checkout on a branch named after the worktree, one unmerged commit.
+plan_branch() {
+    mkwt "$1"
+    setup git_q -C "$JSB" fetch -q origin main
+    setup git_q -C "$JSB" worktree add -q -b "$1" "$DEST" origin/main
+    add_commit "$DEST" "$1.txt" one
+    PB_SHA="$(git -C "$DEST" rev-parse HEAD)"
+}
+plan_branch cm-pb-detached
+setup git_q -C "$DEST" checkout -q --detach origin/main
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_detached: exit 1" 1 "$RC"
+h_contains "check_plan_branch_detached: names the commit" "$OUT" "$PB_SHA"
+
+plan_branch cm-pb-other
+setup git_q -C "$DEST" checkout -q -b cm-pb-elsewhere origin/main
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_other: exit 1" 1 "$RC"
+h_contains "check_plan_branch_other: names the branch" "$OUT" "jsb-native unmerged: branch cm-pb-other in "
+
+plan_branch cm-pb-gone
+setup git_q -C "$JSB" worktree remove "$DEST"
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_gone: exit 1" 1 "$RC"
+h_contains "check_plan_branch_gone: names the commit" "$OUT" "$PB_SHA"
+run_helper --check-branch cm-pb-gone
+h_eq "check_branch_unmerged: exit 1" 1 "$RC"
+h_contains "check_branch_unmerged: names the commit" "$OUT" "$PB_SHA"
+land_ref=cm-pb-gone
+LANDER="$TMP/lander-pb"
+setup git_q clone -q "$ORIGIN" "$LANDER"
+setup git_q -C "$LANDER" fetch -q "$JSB" "$land_ref"
+setup git_q -C "$LANDER" merge --squash FETCH_HEAD
+setup git_q -C "$LANDER" commit -qm "squash $land_ref"
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-branch cm-pb-gone
+h_eq "check_branch_landed: exit 0" 0 "$RC"
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_gone_landed: exit 0" 0 "$RC"
+
+run_helper --check-branch no-such-plan
+h_eq "check_branch_none: exit 0" 0 "$RC"
+h_contains "check_branch_none: says why" "$OUT" "no branch no-such-plan"
+run_helper --check-branch
+h_eq "check_branch_usage: no branch" 2 "$RC"
+run_helper --check-branch --check-merged "$WT"
+h_eq "check_branch_usage: both modes refused" 2 "$RC"
+mv "$JSB/.git" "$JSB/.git-away"
+run_helper --check-branch no-such-plan
+RC_AWAY=$RC
+mkdir "$JSB/.git"
+run_helper --check-branch no-such-plan
+rmdir "$JSB/.git"
+mv "$JSB/.git-away" "$JSB/.git"
+h_eq "check_branch_no_repo: exit 0" 0 "$RC_AWAY"
+h_eq "check_branch_hollow_repo: exit 1" 1 "$RC"
+
+# prompt-impl must run the check before it removes the worktree or files the plan as done.
+CM_PROMPT="$SCRIPT_DIR/automouse/prompt-impl"
+CM_CMD='/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-merged /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>'
+# first_at <text> <needle>: line number of the first line holding needle, or 0.
+first_at() { awk -v n="$2" 'index($0, n) { print NR; f = 1; exit } END { if (!f) print 0 }' <<< "$1"; }
+# before <text> <needle-a> <needle-b>: yes when both are present and a's line comes first.
+before() {
+    local a b
+    a="$(first_at "$1" "$2")"; b="$(first_at "$1" "$3")"
+    if [ "$a" -gt 0 ] && [ "$b" -gt "$a" ]; then echo yes; else echo "no ($a,$b)"; fi
+}
+CM_S65="$(awk '/^## Step 6\.5: Empty-Diff Backstop/ { on = 1 } /^## Step 6\.6:/ { on = 0 } on' "$CM_PROMPT")"
+h_eq "prompt_step65: check runs before the worktree is removed" yes \
+    "$(before "$CM_S65" "$CM_CMD" 'bin/wt-remove /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>')"
+# Only the hold's own text counts. Step 6.5 also disposes a plan as skipped for a kept worktree.
+CM_HOLD="$(awk '/^\*\*jsb-native hold / { on = 1 } /^Exit 0 means / { on = 0 } on' <<< "$CM_S65")"
+h_contains "prompt_step65: a failed check files the plan as skipped" "$CM_HOLD" 'dispose "${PLAN_FILE%.md}" skipped'
+h_eq "prompt_step65: the hold comes before the done path" yes \
+    "$(before "$CM_S65" '**jsb-native hold' 'dispose "${PLAN_FILE%.md}" done')"
+h_contains "prompt_step65: every non-zero exit holds" "$CM_S65" '**jsb-native hold (any non-zero exit).**'
+h_eq "prompt_step65: near miss, a reversed order is rejected" "no (2,1)" "$(before $'b\na' a b)"
+h_eq "prompt_step65: a missing check is rejected" "no (0,1)" "$(before 'b' a b)"
+CM_RESUME="$(grep -F -- '- `RESUME: merged-pr <numbers>`' "$CM_PROMPT")"
+h_eq "prompt_resume: check comes before dispose done on the merged-pr bullet" yes \
+    "$(case "$CM_RESUME" in *"$CM_CMD"*'jsb-native hold'*'dispose "${PLAN_FILE%.md}" done'*) echo yes ;; *) echo no ;; esac)"
+CM_S26="$(awk '/^## Step 2\.6:/ { on = 1 } /^## Step 3:/ { on = 0 } on' "$CM_PROMPT")"
+h_eq "prompt_step26: check comes before dispose done" yes \
+    "$(before "$CM_S26" "$CM_CMD" 'dispose "${PLAN_FILE%.md}" done')"
+h_contains "prompt_step26: no worktree means no check" "$CM_S26" 'When the directory does not exist, skip this check.'
+h_eq "prompt_step26: no worktree still checks the plan's branch before dispose done" yes \
+    "$(before "$CM_S26" '/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-branch <slug>' 'dispose "${PLAN_FILE%.md}" done')"
+
+# Step 2.6 runs before Step 4 picks <slug>, so it must look the plan's branch up. Run its own block.
+CM_LOOKUP="$(awk '/^```/ { if (inb && index(blk, "automouseclaim")) printf "%s", blk; inb = !inb; blk = ""; next }
+    inb { blk = blk $0 "\n" }' <<< "$CM_S26")"
+CM_CLAIMS="$TMP/claims"
+setup git_q init -q "$CM_CLAIMS"
+setup git_q -C "$CM_CLAIMS" config automouseclaim.title-slug.plan foo-2783
+setup git_q -C "$CM_CLAIMS" config automouseclaim.near-miss.plan foo-27831
+CM_LOOKUP="${CM_LOOKUP//\/Users\/ajaynicolas\/GitHub\/IBL5/$CM_CLAIMS}"
+CM_FILL='<the PLAN_FILE value from the end of this prompt>'
+h_eq "prompt_step26: the lookup prints the branch this plan claimed" title-slug \
+    "$(bash -c "${CM_LOOKUP//"$CM_FILL"/foo-2783.md}" 2>&1)"
+h_eq "prompt_step26: a plan with no claim prints nothing" "" \
+    "$(bash -c "${CM_LOOKUP//"$CM_FILL"/bar-1.md}" 2>&1)"
+h_eq "prompt_step26: the lookup comes before the check" yes \
+    "$(before "$CM_S26" 'automouseclaim' "$CM_CMD")"
+h_contains "prompt_step26: the merged PR's own branch is judged too" "$CM_S26" '--json headRefName'
+
 h_done

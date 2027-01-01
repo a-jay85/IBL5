@@ -39,16 +39,16 @@ po_overlaps() {
 # skipped: a conditional entry may never change, so counting it would raise
 # false overlaps.
 po_plan_files() {
-    local plan="$1" line entry path
+    local plan="$1" line entry entry_path
     declare -F cf_parse_section >/dev/null || . "$PO_LIB_DIR/critical-files.sh"
     [ -r "$plan" ] || return 0
     while IFS= read -r line; do
-        path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
-        [ -n "$path" ] || continue
+        entry_path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
+        [ -n "$entry_path" ] || continue
         entry=$(printf '%s\n' "$line" | sed -E 's/`[^`]*`//g')
         if cf_is_exempt "$entry"; then continue; fi
-        path=$(cf_normalise_path "$path")
-        printf '%s\n' "$path" | sed -E 's/:[0-9]+([-,][0-9]+)*$//'
+        entry_path=$(cf_normalise_path "$entry_path")
+        printf '%s\n' "$entry_path" | sed -E 's/:[0-9]+([-,][0-9]+)*$//'
     done < <(cf_section "$plan" | grep -E "$CF_LINE_PATTERN")
 }
 
@@ -58,16 +58,6 @@ po_paths_hold() {
     declare -F ui_paths_touch_ui >/dev/null || . "$PO_LIB_DIR/ui-change-classifier.sh"
     printf '%s\n' "$1" | ui_paths_touch_ui >/dev/null 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then echo held; else echo auto; fi
-}
-
-# po_plan_hold <plan.md>: `held` when line-1 frontmatter holds `auto_merge: false`
-# or the plan's Critical Files touch UI. The second test matches po_paths_hold,
-# so an issue and a plan are keyed the same way.
-po_plan_hold() {
-    local fm
-    fm=$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^auto_merge:[[:space:]]*false/{f=1} END{print (f?"held":"auto")}' "$1")
-    if [ "$fm" = held ]; then echo held; return 0; fi
-    po_paths_hold "$(po_plan_files "$1")"
 }
 
 po_usage() {

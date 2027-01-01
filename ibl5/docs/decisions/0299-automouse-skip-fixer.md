@@ -1,6 +1,6 @@
 ---
 description: "Automouse skip fixer: a Claude session fixes class-b skipped plans and ships each fix as a PR that merges on green CI."
-last_verified: 2026-12-20
+last_verified: 2026-12-26
 ---
 
 # ADR-0299: Automouse skip fixer
@@ -113,3 +113,23 @@ A plan whose whole change is in jsb-native leaves its IBL5 branch empty. When `b
 - each commit on the report's `jsb-native main` lines is on that branch and at most one day older than the report.
 
 A check that cannot run sends the plan to the owner, as before.
+
+## Addendum 2026-12-26: existing Python test code is frozen (backlog#2731)
+
+The case-count gate now refuses any change to Python code that exists on base. Comments and formatting may still change. The old rule let a test body grow, so an added `continue`, `break` or `rows.clear()` could skip the old assertions while the case count stayed equal. PHP and Go tests already had the stricter rule. This also closes the Python half of the early `return` gap that the 2026-12-20 case-count addendum names. [PR #4920](https://github.com/a-jay85/IBL5/pull/4920) had already made the wrapper refuse an added `return` line.
+
+The planning run tried about 40 kinds of added code against the old gate. It accepted several that change an old test from outside its body, so the gate now also refuses these:
+
+- a new test above old code, because pytest runs a file top down and the new test can empty a shared list,
+- anything added to an existing class, because it can replace a test or a constant that a class inherits,
+- an old statement wrapped in triple quotes or moved,
+- a mark argument that is not a literal, and an annotation that is not a plain type, because Python runs both at import,
+- an import of a `test_` file, and a repeated import that undoes a later assignment,
+- an import under a name that starts with `test` or `Test`, because pytest runs the imported function before the old tests,
+- an import under a unittest hook name such as `setUpModule`, because pytest calls it before the old tests,
+- an import from anywhere but the standard library, `pytest`, `harness` or `runner`, because a helper file can hold a fixture that replaces the one an old test asks for,
+- an annotation that indexes an old class or a value imported from outside the standard library, because the lookup can change it.
+
+A file that defines one name twice used to be refused even when nobody changed it. The gate now accepts it, because all of its old code must still be there in its old order.
+
+One gap stays open. The gate runs each Python file alone, so it cannot see a new test that changes shared state in another file's run. A new test that uses a parametrized fixture with module or session scope can also run before an old one, because pytest regroups those tests.

@@ -13,6 +13,7 @@ import re
 import tempfile
 from pathlib import PurePosixPath
 
+from . import public_cut
 from .adapters.llm import run_bounded
 from .state import PlanInfo
 
@@ -92,7 +93,7 @@ def scope_notes(plan: PlanInfo, changed_files: list[str], diff_body: str, pr_bod
         except OSError as e:
             return [f"scope check unavailable ({e.__class__.__name__})"]
     if proc.returncode >= 2 or proc.returncode < 0:
-        first = (proc.stderr.strip().splitlines() or ["no stderr"])[0][:120]
+        first = public_cut.cut((proc.stderr.strip().splitlines() or ["no stderr"])[0], 120)
         return [f"scope check unavailable (exit {proc.returncode}: {first})"]
     notes: list[str] = []
     for ln in proc.stdout.splitlines():

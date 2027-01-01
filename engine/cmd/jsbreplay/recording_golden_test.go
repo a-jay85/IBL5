@@ -31,6 +31,10 @@ var recordingGoldens = []struct {
 	// load after press 1 starts from cleared energy records. Empty: every press
 	// replays from its own files.
 	loads []int
+	// zeroMinPoints lists the points scored by players with 0 recorded minutes, keyed
+	// by press, game within the press, and team. The box shape drops those players'
+	// lines. Every other team's lines sum to its score.
+	zeroMinPoints map[[3]int]int
 }{
 	{name: "rec-20261210-0439", file: "rec-20261210-0439.golden.json", presses: 7, games: 19},
 	// 28 league dates, Jan 4 to Jan 31.
@@ -64,6 +68,12 @@ var recordingGoldens = []struct {
 	// refill of the home lineup, visiting shooters still face the replaced players'
 	// defense ratings here (#4876).
 	{name: "rec-20261218-1927", file: "rec-20261218-1927.golden.json.gz", presses: 217, games: 217, loads: []int{1}},
+	// 31 league dates, Dec 1 to Dec 31. JSB reloaded the league once, before press
+	// 45. The closing refill picks players from the league records in record order in
+	// press 37, game 3 (#5368). In press 43 a team 9 player makes two free throws with
+	// 0 recorded minutes.
+	{name: "rec-20261231-2339", file: "rec-20261231-2339.golden.json.gz", presses: 57, games: 212, loads: []int{1, 45},
+		zeroMinPoints: map[[3]int]int{{43, 0, 9}: 2}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and
@@ -125,8 +135,8 @@ func loadRecordingGolden(t *testing.T, file string) recordingGolden {
 }
 
 // TestRecordingGoldenAddsUp checks the committed JSB values without the
-// recordings: every press and game is there, and each team's player lines sum to
-// the score JSB wrote.
+// recordings: every press and game is there, and each team's player lines plus its
+// zeroMinPoints sum to the score JSB wrote.
 func TestRecordingGoldenAddsUp(t *testing.T) {
 	for _, rec := range recordingGoldens {
 		t.Run(rec.name, func(t *testing.T) {
@@ -145,8 +155,11 @@ func TestRecordingGoldenAddsUp(t *testing.T) {
 					for _, p := range game.Box.Players {
 						points[p.Team] += 2*p.TwoM + 3*p.Thr + p.FTM
 					}
+					for _, team := range []int{game.Box.Visitor, game.Box.Home} {
+						points[team] += rec.zeroMinPoints[[3]int{d.Day, k, team}]
+					}
 					if v, h := points[game.Box.Visitor], points[game.Box.Home]; v != game.Box.VisitorScore || h != game.Box.HomeScore {
-						t.Errorf("day %d game %d: players score %d-%d, box says %d-%d",
+						t.Errorf("day %d game %d: player lines and zeroMinPoints sum to %d-%d, box says %d-%d",
 							d.Day, k, v, h, game.Box.VisitorScore, game.Box.HomeScore)
 					}
 					if game.Draws == 0 || len(game.FnsSHA256) != 2*sha256.Size {

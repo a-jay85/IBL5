@@ -1,6 +1,6 @@
 ---
 description: Rationale behind agent-tiering.md: direct tool calls vs. spawns, nested sub-agents, fan-out, Sonnet pins, Explore tiers, and the /plan orchestrator.
-last_verified: 2026-12-22
+last_verified: 2026-12-26
 paths:
   - ".claude/agents/*.md"
 ---
@@ -27,7 +27,7 @@ This gives the "~50 lines" threshold below a measured basis. ~50 lines of output
 
 **Spawn an agent when ANY hold:** output unpredictably verbose (large grep, failing suites with stack traces) and the agent can return a summary · multiple independent verbose tasks run concurrently · the task is multiple sequential tool calls.
 
-PHPUnit and PHPStan are always direct Bash calls. Passing output is ~5 lines, failures usually under 50; agent overhead dwarfs it. Use `run_in_background` for parallelism without an agent, **but only in the interactive harness**, where a finished background task re-invokes you. In a **headless** run (`claude -p`, e.g. an automouse implementation run) there is no re-invocation: a live background task at turn-end stall-kills the run. Run blocking, or poll `BashOutput` to completion in-turn.
+PHPUnit and PHPStan are always direct Bash calls. Passing output is ~5 lines, failures usually under 50; agent overhead dwarfs it. Use `run_in_background` for parallelism without an agent, **but only in the interactive harness**, where a finished background task re-invokes you. In a **headless** run (`claude -p`, e.g. an automouse implementation run) there is no re-invocation: a live background task at turn-end stall-kills the run. Run blocking. `bash-guard.sh` Check 17 denies `run_in_background` when `CLAUDE_HEADLESS` is set. The one exception is `bin/e2e-wt`: poll its `BashOutput` to completion in-turn.
 
 ### Fan out by independence
 

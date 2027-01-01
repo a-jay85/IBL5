@@ -22,7 +22,8 @@
 # dead (left behind when a run is SIGKILLed).
 #
 # Merged sweep: a skipped/ plan whose branch has a MERGED PR shipped by hand
-# after automouse gave up on it. It moves to done/ whatever the skip reason.
+# after automouse gave up on it. It moves to done/ whatever the skip reason,
+# unless bin/jsb-native-wt says the plan still has unmerged jsb-native work.
 # A gh error or no merged PR leaves it in skipped/.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -64,6 +65,9 @@ ORPHAN_ARGV_RE_DEFAULT='^[^ ]*bash [^ ]*bin/automouse/run( |$)'
 : "${AUTOMOUSE_ORPHAN_PPID:=1}"
 # gh binary for the merged sweep. Tests point it at a stub so no case asks GitHub.
 : "${AUTOMOUSE_GH:=gh}"
+# jsb-native check for the merged sweep, and where plan worktrees live. Tests stub both.
+: "${AUTOMOUSE_JSB_NATIVE_WT:=$SCRIPT_DIR/../jsb-native-wt}"
+: "${WORKTREES_ROOT:=$HOME/GitHub/IBL5-worktrees}"
 # shellcheck source=/dev/null
 . "$SCRIPT_DIR/../lib/plan-depends-on"
 # shellcheck source=../lib/automouse-queue-order.sh
@@ -206,6 +210,18 @@ merged_pr_url() {
     skipped_plan_merged_pr "$AUTOMOUSE_GH" "$SKIPPED_DIR" "$NIGHTLY_DIR/handoff" "$1"
 }
 
+# jsb_hold_line <check output>: print the line that names the unlanded work. The
+# check prints one line per branch, and a merged branch can come first.
+jsb_hold_line() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in ''|'jsb-native merged:'*) continue ;; esac
+        printf '%s\n' "$line"
+        return 0
+    done <<< "$1"
+    printf '%s\n' "${1%%$'\n'*}"
+}
+
 # Remove .heartbeat-<pid>-<label> and .cmdpid-<pid>-<label> files whose run pid
 # is gone. bin/automouse/run deletes its own on exit, but a SIGKILL skips that,
 # and bin/fleet-status then counts each leftover .heartbeat-* file (never a
@@ -270,8 +286,13 @@ for f in "$SKIPPED_DIR"/*.md; do
 
     # Merged sweep: the plan shipped by hand after automouse skipped it. Runs
     # before the marker gate because a merged plan is done whatever the skip
-    # reason was.
+    # reason was. The one exception is unmerged jsb-native work: the IBL5 PR
+    # says nothing about that repo, so the plan stays held until it lands.
     if pr_url="$(merged_pr_url "$name")"; then
+        if ! jsb_note="$(skipped_plan_jsb_landed "$NIGHTLY_DIR/handoff" "$name")"; then
+            echo "held in skipped/: $name (merged PR $pr_url, but $(jsb_hold_line "$jsb_note"))"
+            continue
+        fi
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "would move to done/: $name (merged PR $pr_url)"
         else

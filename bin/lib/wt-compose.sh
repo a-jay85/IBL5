@@ -91,6 +91,25 @@ wt_stack_record() {
     { printf '%s\n' "$2" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"; } 2>/dev/null
 }
 
+# wt_stack_forget <project>: drop the record after a teardown, so that it cannot
+# block another checkout that uses the same name later. A record stays while any
+# container, volume or built image is left, or when docker cannot say: cleanup's
+# later sweep needs it as proof. Always 0.
+wt_stack_forget() {
+    local file left
+    file=$(wt_stack_record_file "$1") || return 0
+    [ -f "$file" ] || return 0
+    left=$(docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.ID}}' 2>/dev/null) || return 0
+    [ -z "$left" ] || return 0
+    left=$(docker volume ls --format '{{.Name}}' 2>/dev/null) || return 0
+    case $'\n'"$left" in *$'\n'"$1"_*) return 0 ;; esac
+    left=$(docker images --format '{{.Repository}}' 2>/dev/null) || return 0
+    case $'\n'"$left"$'\n' in
+        *$'\n'"$1"-php$'\n'*|*$'\n'"$1"-tailwind$'\n'*|*$'\n'"$1"-browsersync$'\n'*) return 0 ;;
+    esac
+    rm -f "$file" 2>/dev/null || true
+}
+
 # wt_stack_lookup <project>: set WT_STACK_ROOT (checkout path, or empty) and
 # WT_STACK_SOURCE (containers | record | mixed | none | error). Containers
 # always beat the record. The trailing | keeps a blank label visible.
@@ -137,4 +156,43 @@ wt_stack_owned() {
     esac
     [ -n "$WT_STACK_ROOT" ] || return 1
     [ "$WT_STACK_ROOT" = "$REPO_ROOT" ] || [ "$WT_STACK_ROOT" -ef "$REPO_ROOT" ]
+}
+
+# wt_same_repo <dir> <root>: 0 when both are checkouts of one git repo, 1 when
+# they belong to different repos, 2 when git cannot tell. Needs git-helpers.sh.
+# Absolute paths only: main_checkout_root reads "" as the current directory.
+wt_same_repo() {
+    local a b
+    [[ "${1:-}" == /* && "${2:-}" == /* ]] || return 2
+    a=$(main_checkout_root "$1") || return 2
+    b=$(main_checkout_root "$2") || return 2
+    [ "$a" = "$b" ] || [ "$a" -ef "$b" ]
+}
+
+# wt_stack_teardown_ok <project> <main checkout root> [<worktree dir>]: 0 when the
+# checkout at <root> may stop or remove this stack. Any other status is a refusal,
+# with the reason in WT_STACK_WHY. It refuses:
+#   - a worktree dir that belongs to another repo, whoever owns the containers;
+#   - containers or a record naming another repo;
+#   - containers that disagree, or a docker that cannot list them.
+# No containers and no record is allowed only for a dir proven to be ours: that is
+# a worktree whose stack never started. The caller's --force never reaches here.
+wt_stack_teardown_ok() {
+    local project="$1" dir="${3:-}" dir_rc=2
+    local REPO_ROOT="$2"   # wt_stack_owned compares against REPO_ROOT
+    if [ -n "$dir" ]; then
+        dir_rc=0
+        wt_same_repo "$dir" "$REPO_ROOT" || dir_rc=$?
+        if [ "$dir_rc" -eq 1 ]; then
+            WT_STACK_WHY="its directory is a worktree of another checkout"
+            return 1
+        fi
+    fi
+    if wt_stack_owned "$project"; then return 0; fi
+    case "$WT_STACK_SOURCE" in
+        # A legacy stack can name a linked worktree of this same repo.
+        containers|record) wt_same_repo "$WT_STACK_ROOT" "$REPO_ROOT" ;;
+        none) [ "$dir_rc" -eq 0 ] ;;
+        *) return 1 ;;
+    esac
 }

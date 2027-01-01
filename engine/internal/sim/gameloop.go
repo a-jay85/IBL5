@@ -328,7 +328,7 @@ func teamOf(b bundle.Bundle, teamID int) *bundle.Team {
 // rosterMetaOf snapshots a team's roster metadata (identity, position, finalized
 // minutes) in bundle order for the box aggregator.
 func rosterMetaOf(t *teamState) rosterMeta {
-	rm := rosterMeta{teamID: t.teamID, isHome: t.isHome, players: make([]playerMeta, 0, len(t.boxes))}
+	rm := rosterMeta{teamID: t.teamID, isHome: t.isHome, players: make([]playerMeta, 0, len(t.boxes)), undressed: t.undressed}
 	for _, b := range t.boxes {
 		rm.players = append(rm.players, playerMeta{PID: b.PID, Pos: b.Pos, GameMIN: b.GameMIN})
 	}
@@ -341,7 +341,8 @@ func rosterMetaOf(t *teamState) rosterMeta {
 // clears it whenever the new period number exceeds 1 (94386-94400), and no
 // write sits between that clear and the next possession, so every later
 // period, overtime included, opens unarmed. That later-period claim rests on
-// the static read: no capture record carries a period.
+// the static read. Captures pl-0019, pl-0020 and pl-0045 carry the period, but
+// none of them records this outcome.
 func periodOpeningOutcome(period int) possOutcome {
 	if period == 1 && newEngineInit().fastBreakArmed {
 		return possGameStart // armed by the constructor
@@ -362,8 +363,13 @@ func periodOpeningOutcome(period int) possOutcome {
 // (98430-98435) can only cancel a period advance made in that same call, since
 // its elapsed step is at least one second, so every period that starts gets one
 // flip. Odd periods, overtime included, open with the tip winner and even
-// periods with the tip loser. This rests on the static read; no capture record
-// carries a period.
+// periods with the tip loser. The capture
+// engine/testdata/jsb-captures/period-opening-offense.jsonl pins this rule
+// for periods 1 to 4 and for the advance into period 5:
+// TestTracePinnedPeriodOpeningOffense compares it with the offense side JSB
+// held at the first trip of each period, and with the side it held when the
+// last trip of period 4 returned. No captured trip starts in overtime, so
+// later overtime periods rest on the static read.
 func periodOpeningOffense(period int, tipWinner, tipLoser *teamState) (offense, defense *teamState) {
 	if period%2 == 1 {
 		return tipWinner, tipLoser

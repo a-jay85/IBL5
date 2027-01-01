@@ -96,3 +96,16 @@ def test_ci_fix_body_proposal_cannot_touch_the_outcome_line():
     assert cifix_ship.judge_proposal(SUMMARY, added).action == "refuse"
     benign = cur.replace("Does a thing.", "Does a clearer thing.")
     assert cifix_ship.judge_proposal(cur, benign).action == "apply"
+
+
+GLUED = "see https://example.test/dir/`code`"
+UNGLUED = "see https://example.test/dir/ `code`"
+
+
+def test_outcome_and_proof_rows_unglue_urls_but_jsb_row_is_as_written():
+    jsb = f"**jsb-native commit:** pending {GLUED}"
+    once = classify.upsert_outcome_line("Intro.", GLUED, proof=GLUED, jsb_commit=jsb)
+    assert f"**Outcome to prove:** {UNGLUED}\n" in once
+    assert f"**Proof:** {UNGLUED}\n" in once
+    assert f"{jsb}\n" in once
+    assert classify.upsert_outcome_line(once, GLUED, proof=GLUED, jsb_commit=jsb) == once

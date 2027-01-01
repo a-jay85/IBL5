@@ -501,11 +501,11 @@ type AssembleOptions struct {
 	// snapshot's .plb file (see ReadPlb). A nil map means no .plb was present:
 	// every player's DCMinutes and game plan settings fall back to 0.
 	Depth map[int]PlbSlot
-	// StrategyAdj maps team ID -> the raw +0x12c staff value, parsed by
-	// ReadStaffAdj from the snapshot's .lge option and .fro staff file. A nil
-	// map is neutral for every team: no .lge was present, or the league uses
+	// Staff maps team ID -> the raw staff values, parsed by ReadStaffAdj from
+	// the snapshot's .lge option and .fro staff file. A nil map is neutral for
+	// every team: no .lge was present, or the league uses
 	// "do not use team scouting and coaching".
-	StrategyAdj map[int]int
+	Staff map[int]StaffRecord
 	// LeagueGameMinutes is the league's real-life minutes per game, from
 	// ReadLeagueGameMinutes. 0 leaves the teams without a Pace block, and the
 	// sim then runs its constant base time.
@@ -657,11 +657,9 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	teams := make([]bundle.Team, 0, len(teamIDs))
 	for _, id := range teamIDs {
 		t := bundle.Team{TeamID: id, Name: fmt.Sprintf("team-%d", id)}
-		adj, err := strategyAdjFor(opts.StrategyAdj, id)
-		if err != nil {
+		if err := applyStaff(&t, opts.Staff); err != nil {
 			return bundle.Bundle{}, err
 		}
-		t.StrategyAdj = adj
 		if ra := rates[id]; ra != nil && ra.gp > 0 {
 			t.DRBRate = float64(ra.drb) / float64(ra.gp) * teamDRBRateBase
 			t.ASTRate = float64(ra.ast) / float64(ra.gp) * teamASTRateBase

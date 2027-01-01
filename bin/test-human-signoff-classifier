@@ -12,8 +12,13 @@
 # HS_ONLY=composer runs only the composer exemption block.
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 # HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
+# HS_TEST_ONLY=ignored-label stops after the ignored-label section. Any other value
+# runs the whole harness.
 # HS_ONLY=parity runs only the parity loop exemption block (backlog#2579).
 # HS_ONLY=vrneed stops after the vrneed replay block near the top.
+# HS_ONLY=poster stops after the poster and head-object block (backlog#2990).
+# HS_ONLY=live runs the real eval body on one open PR through the live API, read-only.
+# It needs gh auth and exits 1 without it. A plain run never does this.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -79,7 +84,7 @@ if [ -z "${HS_ONLY:-}" ] || [ "${HS_ONLY:-}" = parity ]; then
         LAST_OUT=$(HEAD_REF="$1" HEAD_REPO="$2" X_LIVE_RC="$3" LABELS="$4" X_UI="$5" \
             X_DIR="$HS_X_DIR" X_STEP="$HS_X_STEP" GH_REPO="$HS_X_REPO" BASE_REF=master PR=1 \
             HEAD_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9 PR_AUTHOR=a-jay85 PATHS=/dev/null \
-            RUNNER_TEMP="$HS_X_DIR" ACTION=synchronize EVENT_LABEL="" \
+            RUNNER_TEMP="$HS_X_DIR" HS_REPO="$HS_X_DIR" ACTION=synchronize EVENT_LABEL="" \
             bash -c 'set -euo pipefail; source "$0"
                 ui_workflow_verdict() { : > "$X_DIR/waited"; echo "$X_UI"; [ "$X_UI" = not-ui ]; }
                 ui_live_pr_state() { [ "$X_LIVE_RC" = 0 ] || return "$X_LIVE_RC"; printf "%s\n" "$LABELS"; }
@@ -117,7 +122,7 @@ fi
 # The workflow_run payload's display_title is the PR title at `requested` time
 # (stub run 46084803620 vs gate run 46084810698), so mark-pending reads the stub
 # run from the API. Fixtures model run 46084803620.
-HS_GROUP_EXPECT="format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '')"
+HS_GROUP_EXPECT="format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.ignored == 'true' && format('-ignored-{0}', github.run_id) || needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '')"
 # hs_wf_job <workflow-file> <job-id>: the job's lines through the next job key.
 hs_wf_job() { sed -n "/^  $2:\$/,/^  [A-Za-z0-9_-]*:\$/p" "$1"; }
 # hs_wf_job_group <workflow-file> <job-id>: the job-level concurrency group, ${{ }} stripped. rc 1 = none.
@@ -206,6 +211,8 @@ done
 
 # Workflow shape.
 HS_T_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+HS_T_STUB="$REPO_ROOT/.github/workflows/human-signoff-trigger.yml"
+EVAL="$REPO_ROOT/bin/lib/gha-if-eval.py"
 HS_T_GATE=$(hs_wf_job "$HS_T_WF" human-signoff)
 HS_T_PEND=$(hs_wf_job "$HS_T_WF" mark-pending)
 HS_T_POST=$(hs_wf_job "$HS_T_WF" post-status)
@@ -242,7 +249,7 @@ fi
 want "trigger-wf: mark-pending grants actions read" "$HS_T_PEND" '      actions: read'
 want "trigger-wf: mark-pending grants contents read" "$HS_T_PEND" '      contents: read'
 want "trigger-wf: mark-pending time limit covers the poll" "$HS_T_PEND" '    timeout-minutes: 10'
-if grep -qx 'concurrency:' "$HS_T_WF"; then h_fail "trigger-wf: no workflow-level concurrency"; else h_pass "trigger-wf: no workflow-level concurrency"; fi
+if grep -q '^concurrency:' "$HS_T_WF" "$HS_T_STUB"; then h_fail "trigger-wf: no workflow-level concurrency"; else h_pass "trigger-wf: no workflow-level concurrency"; fi
 hs_t_same "trigger-wf: evaluate job group" "$(hs_wf_job_group "$HS_T_WF" human-signoff)" "$HS_GROUP_EXPECT"
 hs_t_same "trigger-wf: only one job declares concurrency" "$(grep -c '^    concurrency:$' "$HS_T_WF")" 1
 if hs_wf_job_group "$HS_T_WF" mark-pending > /dev/null; then h_fail "trigger-wf: mark-pending has no group"; else h_pass "trigger-wf: mark-pending has no group"; fi
@@ -252,12 +259,12 @@ want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" 
 hs_t_same "eval: one no-open-PR branch" "$(grep -cF 'No open PR into master for' "$HS_T_WF")" 1
 hs_t_same "eval: the no-open-PR branch holds" "$(grep -A1 -F 'No open PR into master for' "$HS_T_WF" | sed -n '2s/^ *//p')" 'echo "verdict=hold" >> "$GITHUB_OUTPUT"'
 HS_T_MP=$(hs_wf_job "$HS_T_WF" mark-pending)
-want "trigger-wf: pending post skips a closed PR" "$HS_T_MP" "if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')"
+want "trigger-wf: pending post skips a closed PR" "$HS_T_MP" "if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && steps.ignored.outputs.ignored != 'true'"
 hs_t_same "trigger-wf: checkout, closed read, then pending post" "$(awk '/- name: Checkout master \(trusted classifier lib\)$/{k=NR} /- name: Read whether the head belongs only to a closed PR$/{c=NR} /- name: Post pending so an older verdict/{p=NR} END{print (k && c && p && k < c && c < p) ? "ordered" : "unordered"}' <<< "$HS_T_MP")" ordered
 want "trigger-wf: mark-pending publishes closed" "$HS_T_MP" 'closed: ${{ steps.closed.outputs.closed }}'
-want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}"
+want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' }}"
 want "trigger-wf: post-status skips a closed PR" "$HS_T_POST" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
-want "trigger-wf: post-status skips a merged-head verdict" "$HS_T_POST" "needs.human-signoff.outputs.verdict != 'skip-merged' }}"
+want "trigger-wf: post-status skips a merged-head verdict" "$HS_T_POST" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}"
 want "trigger-wf: needs-a-human-label needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
 want "trigger-wf: fingerprint needs a finished evaluate" "$(hs_wf_job "$HS_T_WF" human-approved-fingerprint)" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
 
@@ -285,7 +292,7 @@ hs_t_step() {
     tr '\n' ' ' < "$HS_T_FAKE/out"
 }
 # mark-pending's closed read: the run: script taken from the yml, same fake gh and fixtures.
-HS_C_BODY=$(sed -n '/^      - name: Read whether the head belongs only to a closed PR$/,/^      - name: Post pending so an older verdict on this head stops counting$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_C_BODY=''
+HS_C_BODY=$(sed -n '/^      - name: Read whether the head belongs only to a closed PR$/,/^      - name: Read whether this is a label event the gate ignores$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_C_BODY=''
 hs_t_same "closed-step: run body found" "$([ -n "$HS_C_BODY" ] && echo found)" found
 # hs_c_step: run the closed read once; prints its GITHUB_OUTPUT lines joined by spaces.
 hs_c_step() {
@@ -313,6 +320,217 @@ hs_t_same "trigger-step: every API call failing is unknown and stale" "$(hs_t_st
 rm -f "$HS_T_FAKE/ws/.hs-base/bin/lib"
 hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=unknown event_label= stale=false '
 hs_t_same "closed-step: a missing master lib does not skip" "$(hs_c_step)" 'closed=false '
+
+# ---- ignored label events ----
+# hs_ig_label <action> <label> <want-rc>
+hs_ig_label() {
+    local rc=0
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$1"; hs_label_event_ignored "$2" "$3"' _ "$LIB" "$1" "$2" 2>&1) || rc=$?
+    expect "ignored-label: decision [$1] [$2]" "$3" "$rc"
+}
+hs_ig_label labeled post-plan-running 0
+hs_ig_label unlabeled pr-review-running 0
+hs_ig_label labeled human-approved-x 0
+hs_ig_label labeled area:ui 0
+hs_ig_label labeled human-approved 1
+hs_ig_label unlabeled human-approved 1
+hs_ig_label labeled Human-Approved 1
+hs_ig_label labeled '' 1
+hs_ig_label synchronize '' 1
+hs_ig_label edited plan-checks 1
+hs_ig_label unknown '' 1
+
+# hs_ig_ev <name> <want "rc|label"> [attempts] [run-id]: hs_t_ev's fetch stub, plus a
+# sleep stub that adds one line to $HS_T_CASE/naps per nap.
+hs_ig_ev() {
+    local rc=0 out
+    : > "$HS_T_CASE/naps"
+    out=$(bash -c 'set -euo pipefail; source "$1"; D="$2"
+        frun() { local n; n=$(cat "$D/n"); echo $((n + 1)) > "$D/n"; [ -f "$D/run.$n" ] || n=last; [ -f "$D/run.$n" ] && cat "$D/run.$n"; }
+        nap() { echo "$1" >> "$D/naps"; }
+        hs_fetch_ignored_label "$3" "$4" frun nap "$5"' _ "$LIB" "$HS_T_CASE" "${4-46084803620}" "$HS_T_SHA" "${3-5}" 2>&1) || rc=$?
+    hs_t_same "ignored-label: $1" "$rc|$out" "$2"
+}
+# hs_ig_cost <name> <want-fetches> <want-naps>: what the last hs_ig_ev call used.
+hs_ig_cost() {
+    hs_t_same "ignored-label: $1 (fetches/naps)" "$(($(cat "$HS_T_CASE/n") - 1))/$(($(wc -l < "$HS_T_CASE/naps")))" "$2/$3"
+}
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped
+hs_ig_ev "skipped run with an ignored label" '0|plan-checks'
+hs_ig_cost "skipped run with an ignored label" 1 0
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:area:ui' completed skipped
+hs_ig_ev "a label with a colon is kept whole" '0|area:ui'
+hs_t_new; hs_t_run "$HS_T_CASE/run.1" "$HS_T_PRT" queued ""; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped
+hs_ig_ev "a run that finishes on read 2" '0|plan-checks'
+hs_ig_cost "a run that finishes on read 2" 2 1
+for T_C in success cancelled failure ''; do
+    hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed "$T_C"
+    hs_ig_ev "completed run with conclusion [$T_C] is not proof" '1|'
+done
+for T_T in 'feat: x' 'hs:labeled:' 'hs:labeled:human-approved' 'hs:unlabeled:human-approved' 'hs:synchronize:'; do
+    hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_T" completed skipped
+    hs_ig_ev "skipped run titled [$T_T] is not ignored" '1|'
+done
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:foo' in_progress ""
+hs_ig_ev "forged PR title on an unfinished run" '1|'
+hs_ig_cost "forged PR title on an unfinished run" 5 4
+for T_T in 'hs:synchronize:' 'hs:edited:' 'hs:labeled:human-approved'; do
+    hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_T" in_progress ""
+    hs_ig_ev "unfinished $T_T returns at once" '1|'
+    hs_ig_cost "unfinished $T_T returns at once" 1 0
+done
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped .github/workflows/ci.yml
+hs_ig_ev "a run from another workflow file" '1|'
+hs_ig_cost "a run from another workflow file" 1 0
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped "" pull_request_target
+hs_ig_ev "a run from another event" '1|'
+hs_ig_cost "a run from another event" 1 0
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped "" "" 0000000000000000000000000000000000000001
+hs_ig_ev "a run on another head" '1|'
+hs_ig_cost "a run on another head" 1 0
+hs_t_new
+hs_ig_ev "every read failing" '1|'
+hs_ig_cost "every read failing" 5 4
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:plan-checks' completed skipped
+for T_BAD in '' abc 12x; do hs_ig_ev "run id [$T_BAD]" '1|' 5 "$T_BAD"; done
+for T_BAD in '' x 0; do hs_ig_ev "attempts [$T_BAD]" '1|' "$T_BAD"; done
+
+# hs_ig_pulls <state> <labels-json|none>: one commits/<sha>/pulls body.
+hs_ig_pulls() {
+    if [ "$2" = none ]; then jq -cn --arg s "$1" '[{number: 1, state: $s}]'; return; fi
+    jq -cn --arg s "$1" --argjson l "$2" '[{number: 1, state: $s, labels: ($l | map({name: .}))}]'
+}
+# hs_ig_safe <name> <want-rc> <pulls-body|FAIL> <state|FAIL>
+hs_ig_safe() {
+    local rc=0
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$1"; P="$2"; S="$3"
+        fp() { [ "$P" != FAIL ] || return 1; printf "%s" "$P"; }
+        fs() { [ "$S" != FAIL ] || return 1; printf "%s" "$S"; }
+        hs_ignore_safe abc fp fs' _ "$LIB" "$3" "$4" 2>&1) || rc=$?
+    expect "ignore-safe: $1" "$2" "$rc"
+}
+T_HA='["plan-checks","human-approved"]'
+hs_ig_safe "no label, pending" 0 "$(hs_ig_pulls open '[]')" pending
+hs_ig_safe "other label, no status" 0 "$(hs_ig_pulls open '["plan-checks"]')" ''
+hs_ig_safe "approved, success" 0 "$(hs_ig_pulls open "$T_HA")" success
+hs_ig_safe "approved, failure" 0 "$(hs_ig_pulls open "$T_HA")" failure
+hs_ig_safe "approved, pending" 1 "$(hs_ig_pulls open "$T_HA")" pending
+hs_ig_safe "approved in another letter case, pending" 1 "$(hs_ig_pulls open '["Human-Approved"]')" pending
+hs_ig_safe "approved, no status" 1 "$(hs_ig_pulls open "$T_HA")" ''
+hs_ig_safe "approved, status read fails" 1 "$(hs_ig_pulls open "$T_HA")" FAIL
+hs_ig_safe "pulls read fails" 1 FAIL success
+hs_ig_safe "pulls body is an object" 1 '{}' success
+hs_ig_safe "no PR on the head" 1 '[]' success
+hs_ig_safe "only a closed PR" 1 "$(hs_ig_pulls closed '[]')" success
+hs_ig_safe "open PR with no labels key" 1 "$(hs_ig_pulls open none)" success
+
+# Replay: the ignored step's run: script and the if: text both come from the yml.
+HS_I_BODY=$(sed -n '/^      - name: Read whether this is a label event the gate ignores$/,/^      - name: Post pending so an older verdict on this head stops counting$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_I_BODY=''
+hs_t_same "ignored-flow: run body found" "$([ -n "$HS_I_BODY" ] && echo found)" found
+HS_I_PEND_IF=$(sed -n '/^      - name: Post pending so an older verdict on this head stops counting$/,/^        run: |$/s/^        if: //p' "$HS_T_WF") || HS_I_PEND_IF=''
+# shellcheck disable=SC2016  # literal workflow text
+{
+HS_I_EVAL_IF=$(sed -n 's/^    if: ${{ \(.*\) }}$/\1/p' <<< "$HS_T_GATE") || HS_I_EVAL_IF=''
+HS_I_POST_IF=$(sed -n 's/^    if: ${{ \(.*\) }}$/\1/p' <<< "$HS_T_POST") || HS_I_POST_IF=''
+}
+HS_I_FAKE="$HS_T_DIR/ignored"
+mkdir -p "$HS_I_FAKE/bin" "$HS_I_FAKE/ws/.hs-base/bin"
+ln -s "$REPO_ROOT/bin/lib" "$HS_I_FAKE/ws/.hs-base/bin/lib"
+printf '{}\n' > "$HS_I_FAKE/event.json"
+cat > "$HS_I_FAKE/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HS_I_FAKE/calls"
+S=c6fda9d7fa8218494908b970c2bf17a984c565b9
+case "$1 $2" in
+    "api repos/o/r/actions/runs/46084803620") cat "$HS_I_FAKE/run" ;;
+    "api repos/o/r/commits/$S/pulls") cat "$HS_I_FAKE/pulls" ;;
+    "api repos/o/r/commits/$S/status?per_page=100") [ "$3" = --jq ] && jq -r "$4" "$HS_I_FAKE/status" ;;
+    *) exit 1 ;;
+esac
+FAKE
+printf '#!/usr/bin/env bash\nexit 0\n' > "$HS_I_FAKE/bin/sleep"
+chmod +x "$HS_I_FAKE/bin/gh" "$HS_I_FAKE/bin/sleep"
+# hs_ig_fix <title> <run-status> <conclusion> <labels-json> <human-signoff state, or empty>
+hs_ig_fix() {
+    hs_t_run "$HS_I_FAKE/run" "$1" "$2" "$3"
+    hs_ig_pulls open "$4" > "$HS_I_FAKE/pulls"
+    jq -n --arg s "$5" '{statuses: ([{context: "other", state: "success"}] + (if $s == "" then [] else [{context: "human-signoff", state: $s}] end))}' > "$HS_I_FAKE/status"
+}
+# hs_ig_if <expression> <ignored value>: yes, no, or a diagnostic.
+hs_ig_if() {
+    local x
+    x=$(sed -e "s/!cancelled()/'a' == 'a'/" -e "s/steps\.closed\.outputs\.closed/'false'/" \
+        -e "s/needs\.mark-pending\.outputs\.closed/'false'/" -e "s/needs\.mark-pending\.outputs\.head_sha/'abc'/" \
+        -e "s/steps\.ignored\.outputs\.ignored/'$2'/" -e "s/needs\.mark-pending\.outputs\.ignored/'$2'/" \
+        -e "s/needs\.human-signoff\.result/'skipped'/" -e "s/needs\.human-signoff\.outputs\.verdict/''/" \
+        -e "s/github\.event_name/'workflow_run'/" -e "s/github\.ref/'refs\/heads\/master'/" <<< "$1")
+    case "$x" in '' | *steps.* | *needs.* | *github.*) echo "unresolved [$x]"; return 0 ;; esac
+    case "$(python3 -I "$EVAL" "$HS_I_FAKE/event.json" <<< "$x" 2>&1)" in
+        true) echo yes ;;
+        false) echo no ;;
+        *) echo "evaluator error for [$x]" ;;
+    esac
+}
+# hs_ig_flow <name> <want_pending> <want_evaluate> <want_status>
+hs_ig_flow() {
+    local rc=0 ign
+    : > "$HS_I_FAKE/out"; : > "$HS_I_FAKE/calls"
+    LAST_OUT=$(env PATH="$HS_I_FAKE/bin:$PATH" HS_I_FAKE="$HS_I_FAKE" GITHUB_WORKSPACE="$HS_I_FAKE/ws" \
+        GITHUB_OUTPUT="$HS_I_FAKE/out" GH_REPO=o/r STUB_RUN_ID=46084803620 HEAD_SHA="$HS_T_SHA" \
+        bash -e -c "$HS_I_BODY" 2>&1) || rc=$?
+    expect "ignored-flow: $1: step exits 0" 0 "$rc"
+    ign=$(sed -n 's/^ignored=//p' "$HS_I_FAKE/out")
+    hs_t_same "ignored-flow: $1: pending posted" "$(hs_ig_if "$HS_I_PEND_IF" "$ign")" "$2"
+    hs_t_same "ignored-flow: $1: evaluate runs" "$(hs_ig_if "$HS_I_EVAL_IF" "$ign")" "$3"
+    hs_t_same "ignored-flow: $1: status written" "$(hs_ig_if "$HS_I_POST_IF" "$ign")" "$4"
+    hs_t_same "ignored-flow: $1: the step writes nothing" "$(grep -c POST "$HS_I_FAKE/calls")" 0
+}
+hs_ig_fix 'hs:labeled:post-plan-running' completed skipped '["post-plan-running"]' success
+hs_ig_flow "ignored label added" no no no
+hs_ig_fix 'hs:unlabeled:pr-review-running' completed skipped '[]' failure
+hs_ig_flow "ignored label removed" no no no
+hs_ig_fix 'hs:labeled:plan-checks' completed skipped '["plan-checks"]' pending
+hs_ig_flow "ignored label during a live evaluation" no no no
+hs_ig_fix 'hs:labeled:plan-checks' completed skipped "$T_HA" success
+hs_ig_flow "ignored label, approved PR, settled" no no no
+hs_ig_fix 'hs:labeled:plan-checks' completed skipped "$T_HA" pending
+hs_ig_flow "ignored label, approved PR, pending" yes yes yes
+want "ignored-flow: the approved-and-pending fallback is logged" "$LAST_OUT" "running the full gate"
+hs_ig_fix 'hs:labeled:human-approved' completed success '["human-approved"]' failure
+hs_ig_flow "human-approved labeled" yes yes yes
+hs_ig_fix 'hs:unlabeled:human-approved' completed success '[]' success
+hs_ig_flow "human-approved unlabeled" yes yes yes
+hs_ig_fix 'hs:synchronize:' in_progress "" '[]' ''
+hs_ig_flow "synchronize" yes yes yes
+hs_ig_fix 'hs:edited:' in_progress "" '[]' success
+hs_ig_flow "edited" yes yes yes
+hs_ig_fix 'hs:labeled:foo' in_progress "" '[]' success
+hs_ig_flow "forged PR title" yes yes yes
+rm -f "${HS_I_FAKE:?}/run" "${HS_I_FAKE:?}/pulls" "${HS_I_FAKE:?}/status"
+hs_ig_flow "unreadable event" yes yes yes
+hs_ig_fix 'hs:labeled:plan-checks' completed skipped '[]' success
+rm -f "${HS_I_FAKE:?}/ws/.hs-base/bin/lib"
+hs_ig_flow "missing master lib" yes yes yes
+
+# Text pins for what the replay takes as given.
+hs_t_same "ignored-wf: the stub job condition" "$(sed -n 's/^    if: //p' "$HS_T_STUB")" "github.event.label.name == null || github.event.label.name == 'human-approved'"
+hs_t_same "ignored-wf: evaluate group" "$(hs_wf_job_group "$HS_T_WF" human-signoff)" "$HS_GROUP_EXPECT"
+hs_t_same "ignored-wf: closed read, ignored read, pending, trigger read" "$(awk '/^        id: closed$/{c=NR} /^        id: ignored$/{i=NR} /- name: Post pending so an older verdict/{p=NR} /^        id: trigger$/{t=NR} END{print (c && i && p && t && c < i && i < p && p < t) ? "ordered" : "unordered"}' <<< "$HS_T_PEND")" ordered
+# shellcheck disable=SC2016  # literal workflow text
+{
+want "ignored-wf: mark-pending publishes ignored" "$HS_T_PEND" '      ignored: ${{ steps.ignored.outputs.ignored }}'
+want "ignored-wf: the early read has a small bound" "$HS_T_PEND" 'hs_fetch_ignored_label "$STUB_RUN_ID" "$HEAD_SHA" hs_fetch_stub_run sleep 5'
+}
+want "ignored-wf: the ignored step skips dispatches and closed PRs and cannot stop the gate" "$HS_T_PEND" "        id: ignored
+        if: github.event_name == 'workflow_run' && steps.closed.outputs.closed != 'true'
+        continue-on-error: true"
+want "ignored-wf: the slow trigger read is skipped too" "$HS_T_PEND" "        id: trigger
+        if: github.event_name == 'workflow_run' && steps.ignored.outputs.ignored != 'true'"
+if [ "${HS_TEST_ONLY:-}" = ignored-label ]; then
+    rm -rf "${HS_T_DIR:?}"
+    echo "HS_TEST_ONLY=ignored-label: stopped after the ignored-label section"
+    h_done; exit $?
+fi
 
 # hs_pr_closed: pc_case <name> <expected_rc> <body|FAIL>; the fetcher prints the body or fails.
 PC_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9
@@ -454,6 +672,560 @@ vn_mutant() { # <name> <old> <new> <gh> <classifier stdout> <classifier rc> <wro
 }
 rm -rf "$VN_DIR"
 if [ "${HS_ONLY:-}" = vrneed ]; then h_done; fi
+
+# ---- poster and head-object block (backlog#2990) ----
+# The evaluate job reads the PR head as git objects and posts the verdicts that need no
+# write. Everything here runs real lib functions or real workflow text against fixture
+# repos and a fake gh. HS_ONLY=poster stops after it. HS_ONLY=live runs the real eval
+# body on an open PR instead of the fixture cases.
+HP_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+HP_EVAL_PY="$REPO_ROOT/bin/lib/gha-if-eval.py"
+HP_STUB=.github/workflows/human-signoff-trigger.yml
+HP_GONE=0123456789abcdef0123456789abcdef01234567
+HP_DIR=$(mktemp -d)
+HP_GIT=$(command -v git)
+mkdir -p "$HP_DIR/bin" "$HP_DIR/flaky" "$HP_DIR/ghbin"
+
+# hp_git <args>: git without the caller's global config, so hooks and signing stay out.
+hp_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+# hp_lib <lib> <function> [args]: runs one lib function the way the workflow step does.
+hp_lib() {
+    # shellcheck disable=SC2016  # expands in the child bash
+    GIT_CONFIG_GLOBAL=/dev/null bash -c 'set -euo pipefail; lib=$1; shift; source "$lib"; "$@"' hp_lib "$@"
+}
+# hp_rc <label> <want rc> <lib> <function> [args]
+hp_rc() {
+    local label=$1 want_rc=$2 rc=0
+    shift 2
+    hp_lib "$@" > "$HP_DIR/out.log" 2>&1 || rc=$?
+    h_eq "$label" "$want_rc" "$rc"
+}
+# hp_step_body <workflow> <step name>: the dedented run: text of the step.
+hp_step_body() {
+    awk -v name="      - name: $2" '
+        $0 == name { f = 1; next }
+        f == 1 && /^      - / { exit }
+        f == 1 && $0 == "        run: |" { f = 2; next }
+        f == 2 {
+            if ($0 == "" || substr($0, 1, 10) == "          ") { print substr($0, 11); next }
+            exit
+        }' "$1"
+}
+# hp_step_if <workflow> <step name>: the step's if: text, `true` when it has none, and
+# nothing when the step does not exist.
+hp_step_if() {
+    awk -v name="      - name: $2" '
+        $0 == name { f = 1; next }
+        f && (/^      - / || /^  [A-Za-z]/) { exit }
+        f && /^        if: / { x = substr($0, 13) }
+        END { if (f) print (x == "" ? "true" : x) }' "$1" | sed -E 's/^\$\{\{ (.*) \}\}$/\1/'
+}
+# hp_job <workflow> <job id>: the job's block.
+hp_job() { awk -v j="  $2:" '$0 == j { f = 1; print; next } f && /^  [A-Za-z0-9_-]+:$/ { f = 0 } f' "$1"; }
+hp_job_if() { hp_job "$1" "$2" | sed -n -E 's/^    if: \$\{\{ (.*) \}\}$/\1/p'; }
+# hp_perms <job block>: the lines under its permissions: key.
+hp_perms() {
+    awk '/^    permissions:/ { f = 1; if ($0 != "    permissions:") print; next }
+        f && /^      / { print; next } { f = 0 }' <<< "$1"
+}
+hp_real_body() { hp_step_body "$1" 'Evaluate human sign-off and the approved-diff fingerprint'; }
+
+HP_BODY=$(hp_real_body "$HP_WF")
+if [ -n "$HP_BODY" ]; then h_pass "poster: the eval body is found"; else h_fail "poster: the eval body is found" "empty"; fi
+
+# hp_live: judges one real open PR through the live API, read-only. Needs gh auth.
+hp_live() {
+    local d="$HP_DIR/live" repo=a-jay85/IBL5 tok base stub pr='' sha='' n s rc=0 id1 id2 gh_real
+    if ! tok=$(gh auth token 2> /dev/null) || [ -z "$tok" ]; then
+        h_fail "live: gh is signed in" "run gh auth login"
+        return 0
+    fi
+    mkdir -p "$d/ws" "$d/tmp" "$d/bin"
+    gh_real=$(command -v gh)
+    # shellcheck disable=SC2016  # expands in the wrapper
+    printf '%s\n' '#!/usr/bin/env bash' 'prev=""' 'for a in "$@"; do' \
+        '  case "$prev" in --method | -X) [ "$a" = GET ] || { echo "$*" >> "$HP_WRITES"; exit 1; } ;; esac' \
+        '  case "$a" in --method=GET | -XGET) ;; --method=* | -X?* | -f* | -F* | --field* | --raw-field* | --input*) echo "$*" >> "$HP_WRITES"; exit 1 ;; esac' \
+        '  prev=$a' 'done' '[ "$1" = api ] || { echo "$*" >> "$HP_WRITES"; exit 1; }' 'exec "$HP_GH_REAL" "$@"' > "$d/bin/gh"
+    chmod +x "$d/bin/gh"
+    : > "$d/writes"
+    base=$(git -C "$REPO_ROOT" rev-parse origin/master) || base=''
+    hp_git clone --quiet --shared --no-checkout "$REPO_ROOT" "$d/ws/.hs-base" \
+        && hp_git -C "$d/ws/.hs-base" checkout --quiet --detach "$base" \
+        && hp_git -C "$d/ws/.hs-base" remote set-url origin "https://github.com/$repo.git" \
+        && cp -R "$REPO_ROOT/bin/lib/." "$d/ws/.hs-base/bin/lib/" || rc=$?
+    h_eq "live: the scratch master checkout builds" 0 "$rc"
+    gh api "repos/$repo/pulls?state=open&base=master&per_page=50" \
+        --jq 'sort_by([(any(.labels[]; .name == "human-approved") | not), -.number]) | .[] | "\(.number) \(.head.sha)"' > "$d/prs" || : > "$d/prs"
+    # A head whose stub differs from master's holds before any verdict, so skip those.
+    stub=$(git -C "$REPO_ROOT" rev-parse "$base:$HP_STUB") || stub=none
+    while read -r n s; do
+        if [ "$(gh api "repos/$repo/contents/$HP_STUB?ref=$s" --jq .sha 2> /dev/null)" = "$stub" ]; then pr=$n; sha=$s; break; fi
+    done < "$d/prs"
+    if [ -z "$pr" ]; then h_fail "live: an open PR into master is found" "none"; return 0; fi
+    : > "$d/out"
+    rc=0
+    (cd "$d/ws" && env PATH="$d/bin:$PATH" HP_WRITES="$d/writes" HP_GH_REAL="$gh_real" GITHUB_WORKSPACE="$d/ws" \
+        RUNNER_TEMP="$d/tmp" GITHUB_OUTPUT="$d/out" GH_TOKEN="$tok" GH_REPO="$repo" HEAD_SHA="$sha" PR_INPUT="$pr" \
+        RUN_PATH='' HS_ACTION='' HS_EVENT_LABEL='' HS_STUB_CREATED_AT='' UI_VR_ATTEMPTS=1 UI_VR_SLEEP=0 \
+        HS_AWAIT_ATTEMPTS=1 HS_AWAIT_SLEEP=0 bash -e -c "$HP_BODY") > "$d/log" 2>&1 || rc=$?
+    # The add-mask line holds the token, so only named lines are ever printed.
+    h_eq "live: the eval body exits 0 on PR $pr" 0 "$rc"
+    want "live: the log has a UI verdict" "$(command grep -E '^UI verdict: .' "$d/log")" 'UI verdict: '
+    h_eq "live: the PR is resolved and trusted" 0 "$(command grep -c 'No open PR into master for' "$d/log")"
+    h_eq "live: the eval body tried no write" "" "$(cat "$d/writes")"
+    base=$(git ls-remote "https://github.com/$repo.git" refs/heads/master) || base=''
+    base=${base%%[[:space:]]*}
+    git -C "$d/ws/.hs-base" fetch --no-tags --quiet origin "$base" || true
+    id1=$(cd "$d/ws/.hs-base" && hp_lib "$LIB" hs_diff_fingerprint "$base" "$sha") || id1=''
+    hp_git clone --quiet --shared --no-checkout "$REPO_ROOT" "$d/head"
+    git -C "$d/head" fetch --no-tags --quiet "https://github.com/$repo.git" "$sha" "$base" || true
+    hp_git -C "$d/head" checkout --quiet --detach "$sha" || true
+    id2=$(cd "$d/head" && hp_lib "$LIB" hs_diff_fingerprint "$base" "$sha") || id2=''
+    printf 'live: PR %s, %s, status verdict %s, id in .hs-base %s, id in head checkout %s\n' "$pr" \
+        "$(command grep -E '^UI verdict: .' "$d/log")" "$(sed -n 's/^verdict=//p' "$d/out")" "$id1" "$id2"
+    if [ -n "$id1" ]; then h_pass "live: the patch-id is computed"; else h_fail "live: the patch-id is computed" "empty"; fi
+    h_eq "live: the patch-id equals the head checkout's" "$id2" "$id1"
+}
+if [ "${HS_ONLY:-}" = live ]; then
+    hp_live
+    rm -rf "${HP_DIR:?}"
+fi
+if [ "${HS_ONLY:-}" = live ]; then h_done; fi
+
+# Fixture origin: master plus one branch per head shape. master gets two commits after
+# the branches leave it, and .hs-base is a depth-1 clone of its tip.
+HP_O="$HP_DIR/origin"
+HP_FX="$REPO_ROOT/tools/test-fixtures/composer-signoff"
+hp_commit() { hp_git -C "$HP_O" add -A && hp_git -C "$HP_O" commit --quiet -m "$1"; }
+HP_SHA_docs='' HP_SHA_css='' HP_SHA_stub='' HP_SHA_nostub='' HP_SHA_dat='' HP_SHA_data=''
+HP_SHA_filelink='' HP_SHA_locklink='' HP_SHA_dirlink=''
+# hp_branch <name>: leaves master for a new branch. hp_close <name>: commits and returns.
+hp_branch() { hp_git -C "$HP_O" checkout --quiet -b "$1" master; }
+hp_close() {
+    hp_commit "$1"
+    printf -v "HP_SHA_$1" '%s' "$(hp_git -C "$HP_O" rev-parse HEAD)"
+    hp_git -C "$HP_O" checkout --quiet master
+}
+hp_git init --quiet -b master "$HP_O"
+hp_git -C "$HP_O" config user.name hp
+hp_git -C "$HP_O" config user.email hp@example.invalid
+hp_git -C "$HP_O" config uploadpack.allowAnySHA1InWant true
+mkdir -p "$HP_O/bin" "$HP_O/.github/ci-memo" "$HP_O/.github/workflows" "$HP_O/ibl5/docs" "$HP_O/ibl5/design"
+cp -R "$REPO_ROOT/bin/lib" "$HP_O/bin/lib"
+cp "$REPO_ROOT/bin/website-affecting" "$HP_O/bin/website-affecting"
+cp "$REPO_ROOT/.github/ci-memo/e2e.paths" "$HP_O/.github/ci-memo/e2e.paths"
+cp "$REPO_ROOT/$HP_STUB" "$HP_O/$HP_STUB"
+cp "$HP_FX/pr3848-manifest.json" "$HP_O/ibl5/composer.json"
+cp "$HP_FX/pr3848-base-lock.json" "$HP_O/ibl5/composer.lock"
+printf '{"devDependencies":{"a":"1.0.0"}}\n' > "$HP_O/ibl5/package.json"
+printf 'lock one\n' > "$HP_O/ibl5/bun.lock"
+printf 'one\n' > "$HP_O/ibl5/docs/x.md"
+printf 'a { color: red; }\n' > "$HP_O/ibl5/design/x.css"
+printf 'one\n' > "$HP_O/ibl5/docs/t.dat"
+printf '*.dat -diff\n' > "$HP_O/.gitattributes"
+hp_commit base
+hp_branch docs; printf 'two\n' >> "$HP_O/ibl5/docs/x.md"; hp_close docs
+hp_branch css; printf 'a { color: blue; }\n' > "$HP_O/ibl5/design/x.css"; hp_close css
+hp_branch stub; printf '# edited\n' >> "$HP_O/$HP_STUB"; hp_close stub
+hp_branch nostub; rm "${HP_O:?}/${HP_STUB:?}"; hp_close nostub
+hp_branch dat; printf 'two\n' >> "$HP_O/ibl5/docs/t.dat"; hp_close dat
+hp_branch data
+printf '{"devDependencies":{"a":"1.0.1"}}' > "$HP_O/ibl5/package.json" # no final newline
+chmod +x "$HP_O/ibl5/bun.lock"
+cp "$HP_FX/pr3848-head-lock.json" "$HP_O/ibl5/composer.lock"
+hp_close data
+hp_branch filelink; ln -sf docs/x.md "$HP_O/ibl5/package.json"; hp_close filelink
+hp_branch locklink
+cp "$HP_FX/pr3848-head-lock.json" "$HP_O/ibl5/docs/real.lock"
+ln -sf docs/real.lock "$HP_O/ibl5/composer.lock"
+hp_close locklink
+hp_branch dirlink; mv "$HP_O/ibl5" "$HP_O/real"; ln -s real "$HP_O/ibl5"; hp_close dirlink
+printf 'later\n' > "$HP_O/later-1"; hp_commit later-1
+printf 'later\n' > "$HP_O/later-2"; hp_commit later-2
+hp_git clone --quiet --depth=1 --branch master "file://$HP_O" "$HP_DIR/base"
+h_eq "poster fixture: .hs-base is shallow" true "$(hp_git -C "$HP_DIR/base" rev-parse --is-shallow-repository)"
+HP_ALL="$HP_DIR/all"
+cp -R "$HP_DIR/base" "$HP_ALL"
+
+# --- hs_fetch_head ---
+HP_NAP="$HP_DIR/bin/hp-nap"
+# shellcheck disable=SC2016  # expands in the stubs
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "nap $1" >> "$HP_DIR/naps"' > "$HP_NAP"
+    printf '%s\n' '#!/usr/bin/env bash' 'case " $* " in *" fetch "*)' '  echo fetch >> "$HP_DIR/fetches"' \
+        '  if [ "$(wc -l < "$HP_DIR/fetches")" -le "$HP_FAILS" ]; then exit 128; fi ;;' 'esac' \
+        'exec "$HP_GIT" "$@"' > "$HP_DIR/flaky/git"
+}
+chmod +x "$HP_NAP" "$HP_DIR/flaky/git"
+# hp_fetch <fail count> <repo> <sha>: prints "<rc> <fetches> <naps>".
+hp_fetch() {
+    local rc=0
+    : > "$HP_DIR/naps"
+    : > "$HP_DIR/fetches"
+    (export HP_DIR HP_GIT HP_FAILS="$1" PATH="$HP_DIR/flaky:$PATH"
+        hp_lib "$LIB" hs_fetch_head "$2" "$3" "$HP_NAP") > "$HP_DIR/out.log" 2>&1 || rc=$?
+    printf '%s %s %s\n' "$rc" "$(command grep -c . "$HP_DIR/fetches")" "$(command grep -c . "$HP_DIR/naps")"
+}
+if hp_git -C "$HP_ALL" cat-file -e "$HP_SHA_docs^{commit}" 2> /dev/null; then
+    h_fail "fetch-head: the branch commit starts absent" "present"
+else
+    h_pass "fetch-head: the branch commit starts absent"
+fi
+h_eq "fetch-head: a branch commit arrives on the first try" "0 1 0" "$(hp_fetch 0 "$HP_ALL" "$HP_SHA_docs")"
+h_eq "fetch-head: the commit is readable after the fetch" commit "$(hp_git -C "$HP_ALL" cat-file -t "$HP_SHA_docs")"
+h_eq "fetch-head: the working tree is untouched" "" "$(hp_git -C "$HP_ALL" status --porcelain)"
+h_eq "fetch-head: a 39-character SHA fails with no fetch" "1 0 0" "$(hp_fetch 0 "$HP_ALL" "${HP_SHA_css%?}")"
+h_eq "fetch-head: a ref name fails with no fetch" "1 0 0" "$(hp_fetch 0 "$HP_ALL" master)"
+h_eq "fetch-head: two failures, then success after 2 naps" "0 3 2" "$(hp_fetch 2 "$HP_ALL" "$HP_SHA_css")"
+h_eq "fetch-head: constant failure stops after 2 naps" "1 3 2" "$(hp_fetch 99 "$HP_ALL" "$HP_SHA_stub")"
+h_eq "fetch-head: a SHA the origin lacks fails" "1 3 2" "$(hp_fetch 0 "$HP_ALL" "$HP_GONE")"
+h_eq "fetch-head: a shallow repo stays shallow" true "$(hp_git -C "$HP_ALL" rev-parse --is-shallow-repository)"
+hp_git clone --quiet --single-branch --branch master "file://$HP_O" "$HP_DIR/full"
+hp_rc "fetch-head: a full clone gets the head" 0 "$LIB" hs_fetch_head "$HP_DIR/full" "$HP_SHA_docs"
+h_eq "fetch-head: a full clone stays full" false "$(hp_git -C "$HP_DIR/full" rev-parse --is-shallow-repository)"
+for HP_N in stub nostub dat data filelink locklink dirlink; do
+    HP_V="HP_SHA_$HP_N"
+    hp_rc "fetch-head: $HP_N is fetched" 0 "$LIB" hs_fetch_head "$HP_ALL" "${!HP_V}"
+done
+
+# --- hs_trigger_trusted with a head commit ---
+hp_rc "trust: same stub, run mode" 0 "$LIB" hs_trigger_trusted "$HP_STUB" "$HP_ALL" "$HP_ALL" run "$HP_SHA_docs"
+hp_rc "trust: same stub, dispatch mode" 0 "$LIB" hs_trigger_trusted '' "$HP_ALL" "$HP_ALL" dispatch "$HP_SHA_docs"
+for HP_N in run dispatch; do
+    hp_rc "trust: changed stub, $HP_N mode" 2 "$LIB" hs_trigger_trusted "$HP_STUB" "$HP_ALL" "$HP_ALL" "$HP_N" "$HP_SHA_stub"
+    hp_rc "trust: unknown commit, $HP_N mode" 2 "$LIB" hs_trigger_trusted "$HP_STUB" "$HP_ALL" "$HP_ALL" "$HP_N" "$HP_GONE"
+done
+hp_rc "trust: head with no stub, run mode" 0 "$LIB" hs_trigger_trusted "$HP_STUB" "$HP_ALL" "$HP_ALL" run "$HP_SHA_nostub"
+hp_rc "trust: head with no stub, dispatch mode" 2 "$LIB" hs_trigger_trusted "$HP_STUB" "$HP_ALL" "$HP_ALL" dispatch "$HP_SHA_nostub"
+hp_rc "trust: wrong run path" 1 "$LIB" hs_trigger_trusted .github/workflows/other.yml "$HP_ALL" "$HP_ALL" run "$HP_SHA_docs"
+
+# --- hs_head_data ---
+hp_rc "head-data: a normal head" 0 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_data" "$HP_DIR/hd-data"
+for HP_N in package.json bun.lock composer.json composer.lock; do
+    if hp_git -C "$HP_ALL" show "$HP_SHA_data:ibl5/$HP_N" | cmp -s - "$HP_DIR/hd-data/ibl5/$HP_N"; then
+        h_pass "head-data: $HP_N matches the head byte for byte"
+    else
+        h_fail "head-data: $HP_N matches the head byte for byte" "differs or missing"
+    fi
+done
+hp_files() { (cd "$1" && find . ! -type d | sort | tr '\n' ' '); }
+hp_rc "head-data: a head with a symlink manifest" 0 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_filelink" "$HP_DIR/hd-filelink"
+h_eq "head-data: the symlink manifest is left out" "./ibl5/bun.lock ./ibl5/composer.json ./ibl5/composer.lock " "$(hp_files "$HP_DIR/hd-filelink")"
+hp_rc "head-data: a head with ibl5 as a symlink" 0 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_dirlink" "$HP_DIR/hd-dirlink"
+h_eq "head-data: a symlinked ibl5 gives no files" "" "$(hp_files "$HP_DIR/hd-dirlink")"
+hp_rc "head-data: an unknown commit" 1 "$LIB" hs_head_data "$HP_ALL" "$HP_GONE" "$HP_DIR/hd-gone"
+if [ -e "$HP_DIR/hd-gone" ]; then h_fail "head-data: an unknown commit leaves no directory" "exists"; else h_pass "head-data: an unknown commit leaves no directory"; fi
+hp_rc "head-data: an existing out dir" 1 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_data" "$HP_DIR/hd-data"
+hp_rc "head-data: no out dir" 1 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_data" ''
+
+# --- the composer exemption reads hs_head_data output ---
+printf 'ibl5/composer.lock\n' > "$HP_DIR/composer-paths"
+hp_rc "head-data: the locklink head" 0 "$LIB" hs_head_data "$HP_ALL" "$HP_SHA_locklink" "$HP_DIR/hd-locklink"
+UI_BASE_DIR="$HP_ALL" UI_HEAD_DIR="$HP_DIR/hd-data" \
+    hp_rc "head-data: the composer exemption accepts a real head lock" 0 "$REPO_ROOT/bin/lib/ui-change-classifier.sh" ui_composer_exempt "$HP_DIR/composer-paths" 'dependabot[bot]'
+UI_BASE_DIR="$HP_ALL" UI_HEAD_DIR="$HP_DIR/hd-locklink" \
+    hp_rc "head-data: the composer exemption refuses a symlink head lock" 1 "$REPO_ROOT/bin/lib/ui-change-classifier.sh" ui_composer_exempt "$HP_DIR/composer-paths" 'dependabot[bot]'
+
+# --- hs_status_poster ---
+while IFS='|' read -r HP_V HP_N; do
+    h_eq "status-poster: [$HP_V]" "$HP_N" "$(hp_lib "$LIB" hs_status_poster "$HP_V")"
+done <<< 'pass|evaluate
+hold|evaluate
+keep|evaluate
+record|after-write
+drop|after-write
+superseded|none
+skip-merged|none
+records|evaluate
+|evaluate'
+
+# --- the real eval body on the fixture origin ---
+cat > "$HP_DIR/ghbin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/commits/"*"/pulls") jq -s . "$HP_CASE/pull.json" ;;
+    "api repos/o/r/pulls/7") cat "$HP_CASE/pull.json" ;;
+    "api --paginate repos/o/r/pulls/7/files --jq "*) jq -r "$5" "$HP_CASE/files.json" ;;
+    "api --paginate --slurp repos/o/r/issues/7/comments") jq -s . "$HP_CASE/comments.json" ;;
+    "api --paginate --slurp repos/o/r/issues/7/events") jq -s . "$HP_CASE/events.json" ;;
+    *) printf '%s\n' "$*" >> "$HP_CASE/unknown"; exit 1 ;;
+esac
+FAKE
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$HP_DIR/ghbin/sleep"
+chmod +x "$HP_DIR/ghbin/gh" "$HP_DIR/ghbin/sleep"
+HP_FP_CSS=$(cd "$HP_O" && hp_lib "$LIB" hs_diff_fingerprint master "$HP_SHA_css")
+# hp_eval <sha> <changed path> <labels json>: runs $HP_BODY as a synchronize event in a
+# fresh workspace that holds only .hs-base. Prints the verdict; the log is $HP_CASE/log.
+HP_CASE="$HP_DIR/case"
+hp_eval() {
+    local rc=0
+    rm -rf "${HP_CASE:?}"
+    mkdir -p "$HP_CASE/ws" "$HP_CASE/tmp"
+    cp -R "$HP_DIR/base" "$HP_CASE/ws/.hs-base"
+    jq -n --arg s "$1" --argjson l "$3" '{number: 7, state: "open", user: {login: "a-jay85"}, labels: $l,
+        base: {ref: "master"}, head: {sha: $s, ref: "b", repo: {full_name: "o/r"}}}' > "$HP_CASE/pull.json"
+    jq -n --arg p "$2" '[{filename: $p}]' > "$HP_CASE/files.json"
+    jq -n --arg b "$(hp_lib "$LIB" hs_record_comment_body "$HP_FP_CSS" "$HP_SHA_css")" \
+        '[{user: {login: "github-actions[bot]", type: "Bot"}, created_at: "2026-01-02T00:00:00Z", body: $b}]' > "$HP_CASE/comments.json"
+    printf '[]\n' > "$HP_CASE/events.json"
+    : > "$HP_CASE/out"
+    (cd "$HP_CASE/ws" && env PATH="$HP_DIR/ghbin:$PATH" HP_CASE="$HP_CASE" GIT_CONFIG_GLOBAL=/dev/null \
+        GITHUB_WORKSPACE="$HP_CASE/ws" RUNNER_TEMP="$HP_CASE/tmp" GITHUB_OUTPUT="$HP_CASE/out" GH_TOKEN=x GH_REPO=o/r \
+        HEAD_SHA="$1" RUN_PATH="$HP_STUB" HS_ACTION=synchronize HS_EVENT_LABEL='' PR_INPUT='' HS_STUB_CREATED_AT='' \
+        UI_VR_ATTEMPTS=1 UI_VR_SLEEP=0 HS_AWAIT_ATTEMPTS=1 HS_AWAIT_SLEEP=0 bash -e -c "$HP_BODY") > "$HP_CASE/log" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || printf 'rc%s ' "$rc"
+    sed -n 's/^verdict=//p' "$HP_CASE/out"
+}
+HP_ON='[{"name":"human-approved"}]'
+# The first three verdicts come from one run of the body before backlog#2990, which had
+# the PR head checked out at the workspace root.
+h_eq "eval replay: a docs change passes" pass "$(hp_eval "$HP_SHA_docs" ibl5/docs/x.md '[]')"
+h_eq "eval replay: an approved CSS change is kept from git objects" keep "$(hp_eval "$HP_SHA_css" ibl5/design/x.css "$HP_ON")"
+want "eval replay: the kept diff has the approved id" "$(cat "$HP_CASE/log")" "Diff fingerprint: $HP_FP_CSS "
+h_eq "eval replay: the workspace holds only .hs-base" .hs-base "$(ls -A "$HP_CASE/ws")"
+h_eq "eval replay: .hs-base stays on master's tree" "" "$(hp_git -C "$HP_CASE/ws/.hs-base" status --porcelain)"
+h_eq "eval replay: no token lands in .git/config" 0 "$(command grep -ci authorization "$HP_CASE/ws/.hs-base/.git/config")"
+h_eq "eval replay: a PR that edits the stub holds" hold "$(hp_eval "$HP_SHA_stub" "$HP_STUB" '[]')"
+h_eq "eval replay: a head that cannot be fetched holds" hold "$(hp_eval "$HP_GONE" ibl5/design/x.css "$HP_ON")"
+h_eq "eval replay: a missing head drops nothing" 0 "$(command grep -c drop "$HP_CASE/out")"
+want "eval replay: a missing head is named in the log" "$(cat "$HP_CASE/log")" "could not fetch $HP_GONE; the PR holds"
+
+# --- fingerprint parity between a head checkout and .hs-base ---
+hp_git clone --quiet "file://$HP_O" "$HP_DIR/headco"
+hp_git -C "$HP_DIR/headco" checkout --quiet --detach "$HP_SHA_dat"
+hp_git -C "$HP_ALL" fetch --quiet --unshallow origin "$HP_SHA_dat"
+HP_ID1=$(cd "$HP_DIR/headco" && hp_lib "$LIB" hs_diff_fingerprint origin/master "$HP_SHA_dat") || HP_ID1=''
+HP_ID2=$(cd "$HP_ALL" && hp_lib "$LIB" hs_diff_fingerprint origin/master "$HP_SHA_dat") || HP_ID2=''
+h_eq "fingerprint parity: an id is computed" 40 "${#HP_ID1}"
+h_eq "fingerprint parity: .hs-base prints the head checkout's id" "$HP_ID1" "$HP_ID2"
+HP_JOB=$(hp_job "$HP_WF" human-signoff)
+# shellcheck disable=SC2016  # literal workflow text
+want "wf: the fetch token is exported before the head fetch" "${HP_JOB%%'hs_fetch_head "$HS_REPO"'*}" 'export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $HS_BASIC"'
+if command grep -qF 'Checkout the PR head' "$HP_WF"; then h_fail "wf: the PR head checkout step is gone" "found"; else h_pass "wf: the PR head checkout step is gone"; fi
+
+# --- poster table ---
+HP_MAP='Map the verdict to a status state'
+HP_EP='Post the verdict from the deciding job'
+HP_PP='Post the verdict on the PR head'
+cat > "$HP_DIR/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/pulls/7 --jq "*) [ -f "$HP_WHO/pull" ] || exit 1; jq -r "$4" "$HP_WHO/pull" ;;
+    "api --method POST repos/o/r/statuses/abc "*)
+        case "$*" in *" -f context=human-signoff "*" -f target_url=u1") printf '%s\n' "$*" >> "$HP_WHO/posts" ;; *) exit 1 ;; esac ;;
+    "api repos/o/r/commits/abc/status?per_page=100 --jq "*)
+        if [ -f "$HP_WHO/count" ]; then cat "$HP_WHO/count"; exit 0; fi
+        [ -f "$HP_WHO/status" ] || exit 1
+        jq -r "$4" "$HP_WHO/status" ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "$HP_DIR/bin/gh"
+HP_WHO="$HP_DIR/who"
+# hp_if <event.json> <expression>: true, false, or bad when the evaluator refuses it.
+hp_if() { python3 -I "$HP_EVAL_PY" "$1" <<< "$2" 2> /dev/null || echo bad; }
+# hp_post <body> <env assignments>: runs a post step and prints the states it posted.
+hp_post() {
+    local body=$1
+    shift
+    : > "$HP_WHO/posts"
+    env -u POSTER PATH="$HP_DIR/bin:$PATH" HP_WHO="$HP_WHO" GH_REPO=o/r HEAD_SHA=abc PR=7 RUN_URL=u1 "$@" \
+        bash -e -c "$body" > /dev/null 2>&1 || printf 'step-failed '
+    sed -n 's/.* -f state=\([a-z]*\) .*/\1/p' "$HP_WHO/posts" | tr '\n' ' '
+}
+# hp_who <workflow> <verdict> <gate_red> [held] [mode]: who posted what. E:<state> is the
+# evaluate job, P:<state> is post-status, none is nobody. Modes: label-gone, label-fail
+# (the PR's label read), no-lib (.hs-base has no classifier), dead (evaluate's runner died,
+# so it has no outputs), cancelled, branch (a dispatch from a branch).
+hp_who() {
+    local wf=$1 v=$2 gate=$3 held=${4:-} mode=${5:-} state='' poster='' ran=1 result=success
+    local name=workflow_run ref=refs/heads/master cancel=false out='' x y s ev="$HP_WHO/ev.json" body
+    rm -rf "${HP_WHO:?}/ws" "${HP_WHO:?}/pull"
+    mkdir -p "$HP_WHO/ws/.hs-base/bin/lib"
+    printf '{"labels":[{"name":"human-approved"}]}\n' > "$HP_WHO/pull"
+    case "$mode" in
+        label-gone) printf '{"labels":[{"name":"human-approved-x"}]}\n' > "$HP_WHO/pull" ;;
+        label-fail) rm "${HP_WHO:?}/pull" ;;
+        dead) ran=0; result=failure; v=''; gate='' ;;
+        cancelled) cancel=true; result=cancelled ;;
+        branch) name=workflow_dispatch; ref=refs/heads/x ;;
+    esac
+    [ "$mode" = no-lib ] || cp "$LIB" "$HP_WHO/ws/.hs-base/bin/lib/"
+    if [ "$ran" = 1 ]; then
+        : > "$HP_WHO/out"
+        body=$(hp_step_body "$wf" "$HP_MAP")
+        env GITHUB_WORKSPACE="$HP_WHO/ws" GITHUB_OUTPUT="$HP_WHO/out" VERDICT="$v" GATE_RED="$gate" \
+            bash -e -c "$body" > /dev/null 2>&1 || out+='map-failed '
+        state=$(sed -n 's/^state=//p' "$HP_WHO/out")
+        poster=$(sed -n 's/^poster=//p' "$HP_WHO/out")
+    fi
+    # The job-level if: sees a job that a newer run cancelled, so there cancelled() is false.
+    jq -n --arg n "$name" --arg r "$ref" --argjson c "$cancel" --arg s "$state" --arg p "$poster" --arg v "$v" --arg h "$held" --arg q "$result" \
+        '{event_name: $n, github_ref: $r, run_cancelled: $c, steps: {state: {outputs: {state: $s, poster: $p}}},
+          needs: {"mark-pending": {result: "success", outputs: {head_sha: "abc", closed: "false", ignored: ""}},
+                  "human-signoff": {result: $q, outputs: {verdict: $v, state: $s, poster: $p, pr: "7"}},
+                  "human-approved-fingerprint": {result: "success", outputs: {held: $h}}}}' > "$ev"
+    if [ "$ran" = 1 ]; then
+        case "$(hp_if "$ev" "$(hp_step_if "$wf" "$HP_EP")")" in
+            true) for s in $(hp_post "$(hp_step_body "$wf" "$HP_EP")" STATE="$state" VERDICT="$v"); do out+="E:$s "; done ;;
+            bad) out+='E:bad-if ' ;;
+        esac
+    fi
+    jq '.run_cancelled = false' "$ev" > "$ev.post"
+    x=$(hp_if "$ev.post" "$(hp_job_if "$wf" post-status)")
+    y=$(hp_if "$ev.post" "$(hp_step_if "$wf" "$HP_PP")")
+    case "$x$y" in
+        truetrue)
+            body=$(hp_step_body "$wf" "$HP_PP")
+            x=$(hp_post "$body" STATE="$state" VERDICT="$v" HELD="$held" POSTER="$poster")
+            if [ -z "$poster" ]; then # an unset POSTER must act like an empty one
+                y=$(hp_post "$body" STATE="$state" VERDICT="$v" HELD="$held")
+                [ "$x" = "$y" ] || out+='P:unset-differs '
+            fi
+            for s in $x; do out+="P:$s "; done ;;
+        *bad*) out+='P:bad-if ' ;;
+    esac
+    out=${out% }
+    printf '%s\n' "${out:-none}"
+}
+HP_TWO=''
+HP_ROWS=0
+# hp_row <label> <want> <verdict> <gate_red> [held] [mode]
+hp_row() {
+    local got
+    got=$(hp_who "$HP_WF" "${@:3}")
+    HP_ROWS=$((HP_ROWS + 1))
+    case "$got" in *' '*) HP_TWO+="$1: $got; " ;; esac
+    h_eq "poster table: $1" "$2" "$got"
+}
+# hp_status <state> <target_url> <context>: the status the head holds for the dead runner rows.
+hp_status() {
+    rm -f "${HP_WHO:?}/count"
+    jq -n --arg s "$1" --arg u "$2" --arg c "$3" '{statuses: [{context: "Other", state: "success", target_url: "u1"},
+        {context: $c, state: $s, target_url: $u}]}' > "$HP_WHO/status"
+}
+mkdir -p "$HP_WHO"
+hp_row "pass" E:success pass ''
+hp_row "hold" E:failure hold ''
+hp_row "keep, label on the PR" E:success keep ''
+hp_row "keep, label gone" none keep '' '' label-gone
+hp_row "keep, label read fails" none keep '' '' label-fail
+hp_row "pass needs no label" E:success pass '' '' label-gone
+hp_row "record, label on the PR" P:success record ''
+hp_row "record, label gone" none record '' '' label-gone
+hp_row "drop, gate red" P:failure drop 1
+hp_row "drop, gate green" P:success drop 0
+hp_row "held drop, rescued" none drop 1 rescued
+hp_row "held drop, deferred" none drop 1 deferred
+hp_row "superseded" none superseded ''
+hp_row "skip-merged" none skip-merged ''
+hp_row "eval step crashed, lib present" E:failure '' ''
+hp_row "eval step crashed, no lib" E:failure '' '' '' no-lib
+hp_row "hold, no lib" E:failure hold '' '' no-lib
+hp_row "runner died, status read fails" P:error '' '' '' dead
+hp_status pending u1 human-signoff
+hp_row "runner died, head still pending" P:error '' '' '' dead
+for HP_V in success failure error; do
+    hp_status "$HP_V" u1 human-signoff
+    hp_row "runner died, this run already posted $HP_V" none '' '' '' dead
+done
+hp_status success u0 human-signoff
+hp_row "runner died, another run posted" P:error '' '' '' dead
+hp_status success u1 human-signoff-x
+hp_row "runner died, another context posted" P:error '' '' '' dead
+for HP_V in 0 '' 1x; do
+    printf '%s\n' "$HP_V" > "$HP_WHO/count"
+    hp_row "runner died, status count reads [$HP_V]" P:error '' '' '' dead
+done
+rm -f "${HP_WHO:?}/count" "${HP_WHO:?}/status"
+hp_row "pass, run cancelled" none pass '' '' cancelled
+hp_row "keep, run cancelled" none keep '' '' cancelled
+hp_row "pass, dispatch from a branch" none pass '' '' branch
+hp_row "record, dispatch from a branch" none record '' '' branch
+h_eq "poster table: no case has two posters ($HP_ROWS rows)" "" "$HP_TWO"
+# shellcheck disable=SC2016  # literal workflow text
+{
+    want "wf: evaluate exports the poster" "$HP_JOB" '      poster: ${{ steps.state.outputs.poster }}'
+    want "wf: post-status reads the poster" "$(hp_job "$HP_WF" post-status)" '          POSTER: ${{ needs.human-signoff.outputs.poster }}'
+}
+
+# --- no PR-head working tree in a write-scoped job ---
+# hp_no_head_tree <workflow>: rc 1 when a job that holds a write scope also checks out a
+# ref, builds a tree with git, or points UI_HEAD_DIR at the workspace. rc 1 too when no
+# write-scoped job is found or evaluate is not one, so a parse miss cannot pass.
+hp_no_head_tree() {
+    local id blk code writers=' '
+    while IFS= read -r id; do
+        blk=$(hp_job "$1" "$id")
+        command grep -qE ': write|write-all' <<< "$(hp_perms "$blk")" || continue
+        writers+="$id "
+        code=$(command grep -vE '^[[:space:]]*#' <<< "$blk")
+        command grep -qE '(^|[[:space:]{,])ref:' <<< "$code" && return 1
+        command grep -qE '(^|[^[:alnum:]_/-])git[[:space:]]([^;|&]*[[:space:]])?(checkout|worktree|switch|restore|archive|read-tree)([[:space:]]|$)' <<< "$code" && return 1
+        # shellcheck disable=SC2016  # literal workflow text
+        command grep -qF 'UI_HEAD_DIR="$GITHUB_WORKSPACE"' <<< "$code" && return 1
+    done < <(awk '/^jobs:/ { f = 1; next } f && /^  [A-Za-z0-9_-]+:$/ { sub(/:$/, ""); print $1 }' "$1")
+    [[ "$writers" == *' human-signoff '* ]]
+}
+hp_no_head_tree "$HP_WF"
+h_eq "no-head-tree: the real workflow is clean" 0 "$?"
+h_eq "least scope: evaluate holds exactly five scopes" "      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+      statuses: write" "$(hp_perms "$HP_JOB")"
+for HP_V in 'actions: write' 'checks:'; do
+    if command grep -qF "$HP_V" <<< "$(hp_perms "$HP_JOB")"; then h_fail "least scope: evaluate has no $HP_V" "found"; else h_pass "least scope: evaluate has no $HP_V"; fi
+done
+
+# --- mutants ---
+# hp_mut <name> <old> <new>: writes $HP_DIR/mut-<name>.yml with the one <old> replaced.
+hp_mut() {
+    local f="$HP_DIR/mut-$1.yml"
+    if python3 -I -c '
+import sys
+src, dst, old, new = sys.argv[1:5]
+s = open(src).read()
+if s.count(old) != 1:
+    sys.exit("match count %d" % s.count(old))
+open(dst, "w").write(s.replace(old, new))
+' "$HP_WF" "$f" "$2" "$3" 2> "$HP_DIR/mut.err" && ! cmp -s "$HP_WF" "$f"; then
+        return 0
+    fi
+    h_fail "poster mutant $1 builds" "$(cat "$HP_DIR/mut.err")"
+    return 1
+}
+# hp_tree_mut <name> <old> <new>: the mutant must trip hp_no_head_tree.
+hp_tree_mut() {
+    hp_mut "$@" || return 0
+    if hp_no_head_tree "$HP_DIR/mut-$1.yml"; then h_fail "no-head-tree: rejects $1" "accepted"; else h_pass "no-head-tree: rejects $1"; fi
+}
+# hp_who_mut <name> <old> <new> <want> <hp_who args>: the mutant must print <want>.
+hp_who_mut() {
+    hp_mut "$1" "$2" "$3" || return 0
+    h_eq "poster mutant $1 is caught" "$4" "$(hp_who "$HP_DIR/mut-$1.yml" "${@:5}")"
+}
+HP_NOTE='      # Master only. PR-head content arrives as git objects (hs_fetch_head, hs_head_data).'
+# shellcheck disable=SC2016  # literal workflow text
+{
+hp_tree_mut head-checkout "$HP_NOTE" "$HP_NOTE
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ needs.mark-pending.outputs.head_sha }}"
+hp_tree_mut head-checkout-inline "$HP_NOTE" '      - {uses: actions/checkout@v7, with: {ref: "${{ needs.mark-pending.outputs.head_sha }}"}}'
+hp_tree_mut head-worktree 'HS_HEAD_DATA="$RUNNER_TEMP/hs-head-data"' 'git -C "$HS_REPO" worktree add "$RUNNER_TEMP/head" "$HEAD_SHA"; HS_HEAD_DATA="$RUNNER_TEMP/hs-head-data"'
+hp_tree_mut head-dir-is-workspace 'UI_HEAD_DIR="$HS_HEAD_DATA"' 'UI_HEAD_DIR="$GITHUB_WORKSPACE"'
+hp_tree_mut evaluate-not-a-writer '      actions: read
+      statuses: write
+    # Each event' '      actions: read
+    # Each event'
+hp_who_mut keep-unchecked 'success:keep)' 'never:keep)' E:success keep '' '' label-gone
+hp_who_mut held-exit-gone 'if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head'"'"'s status. Posting nothing."; exit 0; fi' ':' P:failure drop 1 rescued
+hp_who_mut post-status-always "poster != 'evaluate'" "poster != 'x'" 'E:success P:success' pass ''
+}
+rm -rf "${HP_DIR:?}"
+if [ "${HS_ONLY:-}" = poster ]; then h_done; fi
 
 # ---- post-status: a label-backed success needs the label still on the PR ----
 # Only the evaluate job has a concurrency group, so an older run can reach
@@ -744,7 +1516,7 @@ want ui_composer_paths_cli_prints_path "$LAST_OUT" 'ibl5/composer.lock'
 # assignment on its own and require both before the verdict call.
 # shellcheck disable=SC2016  # literal $GITHUB_WORKSPACE text in the workflow
 awk 'index($0, "export UI_BASE_DIR=\"$GITHUB_WORKSPACE/.hs-base\"") {b=NR}
-     index($0, "UI_HEAD_DIR=\"$GITHUB_WORKSPACE\"") {h=NR}
+     index($0, "UI_HEAD_DIR=\"$HS_HEAD_DATA\"") {h=NR}
      !v && index($0, "ui_workflow_verdict \"$PATHS\"") {v=NR}
      END {exit !(b && h && v && b < v && h < v)}' "$REPO_ROOT/.github/workflows/human-signoff.yml"
 expect ui_composer_workflow_exports_dirs 0 "$?"
@@ -2204,7 +2976,6 @@ expect "real comments: user-authored marker -> rc 1" 1 "$rc"
 # must respect: a job runs on every event where the classifier would FAIL, and
 # on every event type whose payload cannot prove irrelevance. The workflows now
 # carry the filters (ADR-0210), and these rows must stay green with them.
-EVAL="$REPO_ROOT/bin/lib/gha-if-eval.py"
 WF_DIR="$REPO_ROOT/.github/workflows"
 
 # wf_job_if <workflow-file> <job-id> — print the job's one-line `if:` expression
@@ -2363,25 +3134,25 @@ HS_VARIANT_TITLES="feat(ui): x|FEAT: x|feat!: x"
 
 # check_fixture <action> <title> <label> <changes-title> <pr-labels>
 check_fixture() {
-    local action=$1 title=$2 label=$3 ch=$4 prl=$5 ev tag
+    local action=$1 title=$2 label=$3 ch=$4 prl=$5 ev tag want=run
     ev=$(mk_event "$action" "$title" "$label" "$ch" "$prl") || {
         h_fail "mk_event $action $title $label"
         return 0
     }
     tag="$action $title $label"
 
-    # Run invariant: the UI verdict depends on the diff and the VR gallery,
-    # which no event payload carries, so the PR-side trigger stub runs on every
-    # event and master's gate starts on each stub run. The title plays no part.
+    # Stub decision: the stub skips its job only for a labeled or unlabeled event
+    # whose label is not human-approved. The verdict reads no other label. Every
+    # other event runs, and the title plays no part.
+    case "$action:$label" in
+        labeled:human-approved | unlabeled:human-approved) ;;
+        labeled:* | unlabeled:*) want=skip ;;
+    esac
     case "$action" in
         auto_merge_*) ;; # the trigger stub lists no auto_merge_* types
         *)
             job_would_run "$WF_DIR/human-signoff-trigger.yml" trigger "$ev"
-            if [ "$JOB_RESULT" = "run" ]; then
-                h_pass "hs always runs $tag"
-            else
-                h_fail "hs always runs $tag" "result $JOB_RESULT"
-            fi
+            hs_t_same "stub decision $tag" "$JOB_RESULT" "$want"
             ;;
     esac
 }
@@ -2436,13 +3207,13 @@ expect "dangling expression exits 2" 2 "$EV_RC"
 
 # hs_if_expect <job-id> — the exact job-level if: of each human-signoff.yml job
 # (wrapper stripped). rc 1 for a job id with no pinned string. These are
-# literals: gha-if-eval has no cancelled(), so the run/skip logic of the
-# workflow_run jobs is pinned as text and the stub carries the per-event table.
+# literals, so the run/skip logic of the workflow_run jobs is pinned as text and
+# the stub carries the per-event table. The poster table evaluates post-status.
 hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
-        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged'" ;;
+        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true'" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true'" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
@@ -2599,12 +3370,12 @@ for t_title in "feat: x" "fix: x"; do
     tbl "$HS_WF" labeled "$t_title" human-approved n human-approved run
     tbl "$HS_WF" unlabeled "$t_title" human-approved n - run
 done
-# The old ADR-0210 skip rows (a non-feat title with an unrelated label or a
-# non-title edit) now run: the verdict reads the diff, not the payload.
+# A label the gate ignores skips the stub under every title, feat titles included.
+# A non-title edit still runs: the verdict reads the diff, not the payload.
 for t_lbl in needs-a-human auto-mergeable mutation-test; do
     for t_title in "fix: x" "feat: x" "FEAT: x" "feat(ui): x" "feat!: x" "chore: refactor feature flags"; do
-        tbl "$HS_WF" labeled "$t_title" "$t_lbl" n "$t_lbl" run
-        tbl "$HS_WF" unlabeled "$t_title" "$t_lbl" n - run
+        tbl "$HS_WF" labeled "$t_title" "$t_lbl" n "$t_lbl" skip
+        tbl "$HS_WF" unlabeled "$t_title" "$t_lbl" n - skip
     done
 done
 for t_title in "feat: x" "fix: x"; do
@@ -2613,7 +3384,8 @@ for t_title in "feat: x" "fix: x"; do
     tbl "$HS_WF" edited "$t_title" - r - run
 done
 
-# Vacuity guard: enough rows; human-signoff has run rows and no skip row.
+# Vacuity guard: enough rows; run rows for every kept event, skip rows only
+# for labels the gate ignores (3 labels x 6 titles x 2 actions = 36).
 if [ "${#EXPECT[@]}" -ge 50 ]; then
     h_pass "table vacuity guard: at least 50 rows"
 else
@@ -2627,10 +3399,10 @@ for t_row in "${EXPECT[@]}"; do
         "human-signoff-trigger.yml|trigger|"*"|skip") t_skip=$((t_skip + 1)) ;;
     esac
 done
-if [ "$t_run" -ge 30 ] && [ "$t_skip" -eq 0 ]; then
-    h_pass "table vacuity guard: human-signoff has only run rows"
+if [ "$t_run" -eq 18 ] && [ "$t_skip" -eq 36 ]; then
+    h_pass "table vacuity guard: 18 run rows and 36 ignored-label skip rows"
 else
-    h_fail "table vacuity guard: human-signoff has only run rows" "run=$t_run skip=$t_skip"
+    h_fail "table vacuity guard: 18 run rows and 36 ignored-label skip rows" "run=$t_run skip=$t_skip"
 fi
 for t_row in "${EXPECT[@]}"; do
     IFS='|' read -r t_wf t_job t_action t_title t_label t_ch t_prl t_want <<< "$t_row"
@@ -2660,7 +3432,7 @@ done
 hs_group_evalable() { sed 's/pull_requests\[0\]\.number/pr0_number/g' <<< "$1"; }
 HS_GROUP=$(hs_group_evalable "$(hs_wf_job_group "$WF_DIR/human-signoff.yml" human-signoff)")
 HS_TRIG=.github/workflows/human-signoff-trigger.yml
-# mk_wr_event <display_title> <pr-number|-> [stale] — a workflow_run payload from
+# mk_wr_event <display_title> <pr-number|-> [stale] [ignored] — a workflow_run payload from
 # the stub, plus the outputs mark-pending reads from that title.
 # mk_wr_event dispatch <pr-number> — a workflow_dispatch payload.
 mk_wr_event() {
@@ -2668,7 +3440,7 @@ mk_wr_event() {
     path=$(mktemp "$EV_DIR/wr.XXXXXX") || return 1
     python3 -I -c '
 import json, sys
-title, pr, trig, path, stale = sys.argv[1:6]
+title, pr, trig, path, stale, ignored = sys.argv[1:7]
 if title == "dispatch":
     ev = {"event_name": "workflow_dispatch", "inputs": {"pr_number": pr}}
 else:
@@ -2677,17 +3449,17 @@ else:
         wr["pr0_number"] = int(pr)
     ev = {"event_name": "workflow_run", "workflow_run": wr}
     parts = title.split(":", 2)
-    out = {"action": parts[1], "event_label": parts[2], "stale": stale}
+    out = {"action": parts[1], "event_label": parts[2], "stale": stale, "ignored": ignored}
     ev["needs"] = {"mark-pending": {"outputs": out}}
 with open(path, "w") as fh:
     json.dump(ev, fh)
-' "$1" "$2" "$HS_TRIG" "$path" "${3:-false}" || return 1
+' "$1" "$2" "$HS_TRIG" "$path" "${3:-false}" "${4:-}" || return 1
     printf '%s\n' "$path"
 }
-# grp_check <name> <display_title|dispatch> <pr-number|-> <expected-group>
+# grp_check <name> <display_title|dispatch> <pr-number|-> <expected-group> [ignored]
 grp_check() {
     local ev
-    ev=$(mk_wr_event "$2" "$3") || { h_fail "$1" "mk_wr_event failed"; return 0; }
+    ev=$(mk_wr_event "$2" "$3" false "${5:-}") || { h_fail "$1" "mk_wr_event failed"; return 0; }
     # gha-if-eval prints only true or false, so compare inside the expression.
     ev_check "$1" "$ev" "($HS_GROUP) == '$4'" true
 }
@@ -2697,6 +3469,10 @@ grp_check "group: unlabeled human-approved -> shared" "hs:unlabeled:human-approv
 grp_check "group: labeled lookalike human-approved-x -> shared" "hs:labeled:human-approved-x" 1 "human-signoff-1-$HS_TRIG"
 grp_check "group: labeled needs-a-human -> shared (no skip group)" "hs:labeled:needs-a-human" 1 "human-signoff-1-$HS_TRIG"
 grp_check "group: edited -> shared (no skip group)" "hs:edited:" 1 "human-signoff-1-$HS_TRIG"
+# The ignored run has its own group while the same PR's sync run has the shared one,
+# so an ignored label cannot cancel a live evaluation, whichever GitHub reads first.
+grp_check "group: ignored label -> per-run ignored" "hs:labeled:plan-checks" 1 "human-signoff-1-$HS_TRIG-ignored-1" true
+grp_check "group: ignored=false synchronize -> shared" "hs:synchronize:" 1 "human-signoff-1-$HS_TRIG" false
 grp_check "group: fork run with no PR list -> head sha" "hs:synchronize:" - "human-signoff-abc123-$HS_TRIG"
 grp_check "group: dispatch -> its own per-PR group" dispatch 7 "human-signoff-7-dispatch"
 ev_check "group: stale head -> per-run stale" "$(mk_wr_event 'hs:synchronize:' 1 true)" \
@@ -2770,6 +3546,19 @@ if mutate hs-group-drops-approve-arm "$WF_DIR/human-signoff.yml" "$M2B" -e "/^  
     ev_check "mutant hs-group-drops-approve-arm evaluator exposes the shared group" \
         "$(mk_wr_event 'hs:labeled:human-approved' 1)" \
         "($(hs_group_evalable "$(hs_wf_job_group "$M2B" human-signoff)")) == 'human-signoff-1-$HS_TRIG'" true
+fi
+
+# 2b2. hs-group-drops-ignored-arm: the ignored-label arm removed from the group.
+M2I="$EV_DIR/m-hs-group-drops-ignored-arm.yml"
+if mutate hs-group-drops-ignored-arm "$WF_DIR/human-signoff.yml" "$M2I" -e "/^      group: /s/format('-ignored-{0}', github.run_id)/''/"; then
+    if hs_group_ok "$M2I"; then
+        h_fail "mutant hs-group-drops-ignored-arm shape guard catches it" "shape still matched"
+    else
+        h_pass "mutant hs-group-drops-ignored-arm shape guard catches it"
+    fi
+    ev_check "mutant hs-group-drops-ignored-arm evaluator exposes the shared group" \
+        "$(mk_wr_event 'hs:labeled:plan-checks' 1 false true)" \
+        "($(hs_group_evalable "$(hs_wf_job_group "$M2I" human-signoff)")) == 'human-signoff-1-$HS_TRIG'" true
 fi
 
 # 2c. hs-if-loosened: post-status runs even after a cancel.
@@ -3007,7 +3796,7 @@ else
 fi
 
 # shellcheck disable=SC2016  # literal workflow text
-if command grep -qF 'export UI_BASE_DIR="$GITHUB_WORKSPACE/.hs-base" UI_HEAD_DIR="$GITHUB_WORKSPACE"' \
+if command grep -qF 'export UI_BASE_DIR="$GITHUB_WORKSPACE/.hs-base" UI_HEAD_DIR="$HS_HEAD_DATA"' \
     "$REPO_ROOT/.github/workflows/human-signoff.yml"; then
     h_pass "dev patch: human-signoff.yml exports UI_BASE_DIR and UI_HEAD_DIR"
 else
@@ -4381,7 +5170,7 @@ hs_run_bodies() { # print every run: line and its block-scalar body
     }'
 }
 hs_trust_boundary_ok() {
-    local gate=$1 stub=$2 wfd=$3 onblk perms ids id blk heads=0 head_blk f clause inner
+    local gate=$1 stub=$2 wfd=$3 onblk perms ids id blk head_blk f clause inner
     inner="github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master'"
     clause="($inner)"
     onblk=$(awk '/^on:/ { f = 1; next } /^[a-z]/ { f = 0 } f' "$gate")
@@ -4402,14 +5191,13 @@ hs_trust_boundary_ok() {
         if command grep -qF ': write' <<< "$blk" && command grep -qE '^ +ref:' <<< "$blk"; then
             echo T4; return 1
         fi
+        # No job checks out the PR head (backlog#2990).
         # shellcheck disable=SC2016  # literal workflow text
-        if command grep -qF 'ref: ${{ needs.mark-pending.outputs.head_sha }}' <<< "$blk"; then
-            heads=$((heads + 1))
-            head_blk=$blk
-        fi
+        if command grep -qF 'ref: ${{ needs.mark-pending.outputs.head_sha }}' <<< "$blk"; then echo T5; return 1; fi
     done <<< "$ids"
-    [ "$heads" = 1 ] || { echo T5; return 1; }
-    command grep -q '^    permissions:' <<< "$head_blk" && { echo T5; return 1; }
+    # evaluate reads PR-supplied data, so its one write scope is the commit status.
+    head_blk=$(HS_WF="$gate" hs_job_block human-signoff)
+    [ "$(command grep -vE '^ *#' <<< "$head_blk" | command grep ': write')" = '      statuses: write' ] || { echo T5; return 1; }
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         # shellcheck disable=SC2016  # literal workflow text
@@ -4497,7 +5285,7 @@ tb_mut on-no-dispatch T1 gate "  workflow_dispatch:${NL}" ''
 tb_mut workflows-widened T2 gate 'workflows: ["Human Sign-off trigger"]' 'workflows: ["Human Sign-off trigger", "CI"]'
 tb_mut top-actions-write T3 gate "${NL}  actions: read" "${NL}  actions: write"
 tb_mut write-job-ref T4 gate "          persist-credentials: false${NL}      - name: Record or revoke" "          persist-credentials: false${NL}          ref: \${{ needs.mark-pending.outputs.head_sha }}${NL}      - name: Record or revoke"
-tb_mut head-job-perms T5 gate "    name: human-signoff evaluate${NL}" "    name: human-signoff evaluate${NL}    permissions:${NL}      contents: read${NL}"
+tb_mut head-job-perms T5 gate "      actions: read${NL}      statuses: write${NL}    # Each event" "      actions: write${NL}      statuses: write${NL}    # Each event"
 tb_mut head-sourced-lib T5 gate 'source "$HS_LIB/ui-change-classifier.sh"' 'source bin/lib/ui-change-classifier.sh'
 tb_mut run-event-expr T6 gate 'HS_LIB="$GITHUB_WORKSPACE/.hs-base/bin/lib"' 'HS_LIB="$GITHUB_WORKSPACE/.hs-base/bin/lib"; echo "${{ github.event.workflow_run.head_branch }}"'
 tb_mut run-needs-expr T6 gate '-f context=human-signoff -f description='"'"'Evaluating'"'" '-f context=human-signoff -f description="${{ needs.x.outputs.y }}"'
@@ -4507,9 +5295,9 @@ tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'
 tb_mut stub-gets-scope T8 stub 'permissions: {}' 'permissions: write-all'
-tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' }}" "needs.mark-pending.outputs.closed != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged' }}"
-tb_mut post-status-skip-merged-dropped T11 gate " && needs.human-signoff.outputs.verdict != 'skip-merged' }}" " }}"
-tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')${NL}" "        if: steps.closed.outputs.closed != 'true'${NL}"
+tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}" "needs.mark-pending.outputs.closed != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}"
+tb_mut post-status-skip-merged-dropped T11 gate "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}" "needs.mark-pending.outputs.ignored != 'true' }}"
+tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && steps.ignored.outputs.ignored != 'true'${NL}" "        if: steps.closed.outputs.closed != 'true' && steps.ignored.outputs.ignored != 'true'${NL}"
 tb_mut gate-skips-pending T10 gate 'needs: mark-pending' 'needs: []'
 tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'
 }

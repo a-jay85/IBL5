@@ -331,7 +331,7 @@ CUT_RUN_GO=(
 CUT_RUN_PY=(
     'exit call|(^|[^[:alnum:]_])(_exit|exit|quit)[[:space:]]*($|[(,);#])'
     'raise exit|(^|[^[:alnum:]_])raise[[:space:]].*[Ee]xit'
-    'skip mark|pytest\.(skip|xfail|importorskip)|mark\.(skip|xfail)|expectedFailure|skipTest|SkipTest|unittest\.skip|@skip|(^|[^[:alnum:]_])(xfail|skipIf|skipUnless)[[:space:]]*\(|(^|[^[:alnum:]_.])(skip|importorskip)[[:space:]]*\('
+    'skip mark|pytest[[:space:]]*\.[[:space:]]*(skip|xfail|importorskip)|mark[[:space:]]*\.[[:space:]]*(skip|xfail)|expectedFailure|skipTest|SkipTest|(unittest|(^|[^[:alnum:]_])case)[[:space:]]*\.[[:space:]]*skip(If|Unless|Test)?($|[^[:alnum:]_])|@skip|(^|[^[:alnum:]_])(xfail|skipIf|skipUnless)[[:space:]]*\(|(^|[^[:alnum:]_.])(skip|importorskip)[[:space:]]*\('
     'collection off|__test__|(^|[^[:alnum:]_])def[[:space:]]+pytest_'
     'process replace|(^|[^[:alnum:]_])os\.exec[lv]'
     'return|(^|[^[:alnum:]_])return($|[^[:alnum:]_])'
@@ -875,7 +875,7 @@ RULE=$rule
 SCOPE=$scope
 CAUSE=$CAUSE"
 # shellcheck disable=SC2086
-if ! (cd "$WT" && CLAUDE_HEADLESS=1 $caff timeout 3600 claude -p "$prompt" --dangerously-skip-permissions --model opus --effort high --name "skip-fixer-$slug" --disallowedTools "Bash(bin/post-plan-now:*),Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(git checkout:*),Bash(git switch:*),Agent"); then # claude-perm-ok: headless fixer edits the plan and tests; the wrapper gates the result and owns commit and ship
+if ! (cd "$WT" && CLAUDE_HEADLESS=1 $caff timeout --foreground 3600 claude -p "$prompt" --dangerously-skip-permissions --model opus --effort high --name "skip-fixer-$slug" --disallowedTools "Bash(bin/post-plan-now:*),Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(git checkout:*),Bash(git switch:*),Agent"); then # claude-perm-ok(--dangerously-skip-permissions): headless fixer edits the plan and tests; the wrapper gates the result and owns commit and ship
     git_admin_check
     fail_fix "claude session" "claude exited nonzero"
 fi

@@ -20,6 +20,9 @@ type rosterMeta struct {
 	teamID  int
 	isHome  bool
 	players []playerMeta
+	// undressed holds the players the closing refill can put on the floor for
+	// this team who are not on its game roster (teamState.undressed).
+	undressed map[int]bool
 }
 
 // aggregateBoxes derives every output PlayerBox stat counter and TeamBox total +
@@ -31,6 +34,11 @@ type rosterMeta struct {
 // bundle order). Players with no events yield an all-zero stat line carrying
 // their Pos and GameMIN (DNP == GameMIN 0). GameAST counts the made shots whose
 // AssistID names the player.
+//
+// A player who did not dress for the team he is playing for gets no stat line,
+// and his stats count only in that team's total. JSB adds each stat to the
+// player's record and to a separate team record (0x4da150 to 0x4da1d5 for a free
+// throw), and its box lists only dressed players.
 func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.PlayerBox, []result.TeamBox) {
 	boxes := make([]result.PlayerBox, 0, len(visitor.players)+len(home.players))
 	for _, m := range visitor.players {
@@ -40,24 +48,26 @@ func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.P
 		boxes = append(boxes, result.PlayerBox{PID: m.PID, Pos: m.Pos, GameMIN: m.GameMIN})
 	}
 
-	// Index the output rows for O(1) folding, and map every PID to its team so
-	// steal/block credit and team rollups route correctly.
+	// Index the output rows for O(1) folding.
 	byPID := make(map[int]*result.PlayerBox, len(boxes))
 	for i := range boxes {
 		byPID[boxes[i].PID] = &boxes[i]
 	}
-	pidTeam := make(map[int]int, len(boxes))
-	for _, m := range visitor.players {
-		pidTeam[m.PID] = visitor.teamID
-	}
-	for _, m := range home.players {
-		pidTeam[m.PID] = home.teamID
+
+	// unlisted sums the stats of each team's undressed players. row returns where
+	// a player's stat goes when he is playing for teamID.
+	unlisted := map[int]*result.PlayerBox{visitor.teamID: {}, home.teamID: {}}
+	row := func(teamID, pid int) *result.PlayerBox {
+		if (teamID == visitor.teamID && visitor.undressed[pid]) || (teamID == home.teamID && home.undressed[pid]) {
+			return unlisted[teamID]
+		}
+		return byPID[pid]
 	}
 
 	for _, e := range events {
 		switch e.Kind {
 		case result.EventShotAttempt:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				if e.ShotType == result.ShotThree {
 					b.Game3GA++
 				} else {
@@ -65,18 +75,18 @@ func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.P
 				}
 			}
 		case result.EventShotMake:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				if e.ShotType == result.ShotThree {
 					b.Game3GM++
 				} else {
 					b.Game2GM++
 				}
 			}
-			if b := byPID[e.AssistID]; b != nil {
+			if b := row(e.TeamID, e.AssistID); b != nil {
 				b.GameAST++
 			}
 		case result.EventRebound:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				if e.OffensiveRebound {
 					b.GameORB++
 				} else {
@@ -84,23 +94,23 @@ func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.P
 				}
 			}
 		case result.EventTurnover:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				b.GameTOV++
 			}
 		case result.EventFoul:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				b.GamePF++
 			}
 		case result.EventSteal:
-			if b := byPID[e.DefenderID]; b != nil { // the stealer, on the defending team
+			if b := row(visitor.teamID+home.teamID-e.TeamID, e.DefenderID); b != nil { // the stealer, on the defending team
 				b.GameSTL++
 			}
 		case result.EventBlock:
-			if b := byPID[e.DefenderID]; b != nil { // the blocker, on the defending team
+			if b := row(visitor.teamID+home.teamID-e.TeamID, e.DefenderID); b != nil { // the blocker, on the defending team
 				b.GameBLK++
 			}
 		case result.EventFreeThrow:
-			if b := byPID[e.PlayerID]; b != nil {
+			if b := row(e.TeamID, e.PlayerID); b != nil {
 				b.GameFTA += e.FTAttempts
 				b.GameFTM += e.FTMade
 			}
@@ -108,8 +118,8 @@ func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.P
 	}
 
 	teams := []result.TeamBox{
-		rollupTeam(visitor, byPID, pidTeam, events),
-		rollupTeam(home, byPID, pidTeam, events),
+		rollupTeam(visitor, byPID, unlisted[visitor.teamID], events),
+		rollupTeam(home, byPID, unlisted[home.teamID], events),
 	}
 	return boxes, teams
 }
@@ -138,16 +148,20 @@ func aggregateInjuries(events []result.Event) []result.Injury {
 	return injuries
 }
 
-// rollupTeam sums the team's player rows into one TeamBox and lays its scoring
+// rollupTeam sums the team's player rows, plus the unlisted stats of its
+// undressed players, into one TeamBox and lays its scoring
 // out by period (Q1–Q4, then OT in order). Points bucket from EventShotMake (2
 // or 3 by ShotType) and EventFreeThrow (FTMade). A period is "reached" by any
 // EventShotMake OR EventFreeThrow for the team — mirroring the live path, which
 // calls addPeriodPoints on every made FG and every FT trip (even a 0-made trip),
 // so a 0-made free throw still extends the quarter slice.
-func rollupTeam(meta rosterMeta, byPID map[int]*result.PlayerBox, pidTeam map[int]int, events []result.Event) result.TeamBox {
+func rollupTeam(meta rosterMeta, byPID map[int]*result.PlayerBox, unlisted *result.PlayerBox, events []result.Event) result.TeamBox {
 	tb := result.TeamBox{TeamID: meta.teamID, IsHome: meta.isHome, OT: []int{}}
+	rows := []*result.PlayerBox{unlisted}
 	for _, m := range meta.players {
-		b := byPID[m.PID]
+		rows = append(rows, byPID[m.PID])
+	}
+	for _, b := range rows {
 		tb.Game2GM += b.Game2GM
 		tb.Game2GA += b.Game2GA
 		tb.GameFTM += b.GameFTM
@@ -179,7 +193,7 @@ func rollupTeam(meta rosterMeta, byPID map[int]*result.PlayerBox, pidTeam map[in
 		default:
 			continue
 		}
-		if pidTeam[e.PlayerID] != meta.teamID {
+		if e.TeamID != meta.teamID {
 			continue
 		}
 		periodPts[e.Period] += pts

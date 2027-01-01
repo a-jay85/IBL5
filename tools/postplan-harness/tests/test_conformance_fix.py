@@ -437,12 +437,13 @@ def test_crash_reverts_tree_and_records_crashed(tmp_path):
     assert git.commit_messages == []
 
 
-def test_usage_limit_crash_reverts_then_reraises(tmp_path):
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-refusal"])
+def test_usage_limit_crash_reverts_then_reraises(tmp_path, kind):
     wt, git, llm = _setup(tmp_path, writes={PROMISED: "<?php // partial\n"},
-                          raise_kind="llm-usage-limit")
+                          raise_kind=kind)
     with pytest.raises(HarnessError) as exc:
         _remediate(tmp_path, [ITEM_PATH], wt, git, llm)
-    assert exc.value.kind == "llm-usage-limit"
+    assert exc.value.kind == kind
     assert not (wt / PROMISED).exists()
     assert git.commit_messages == []
 
@@ -460,6 +461,24 @@ def test_rejected_commit_reverts_tree_and_returns_rejected(tmp_path):
     assert rec["detail"] == "commit-denied (local-gate)"
     assert not (wt / PROMISED).exists()
     assert git.unstaged == [[PROMISED]]
+    assert git.pushes == 0
+
+
+def test_secret_scan_stop_reverts_the_tree_and_ends_the_run(tmp_path):
+    wt, git, llm = _setup(tmp_path, writes={PROMISED: GOOD_PHP})
+    config = wt / ".gitleaks.toml"
+
+    def _reject(_msg):
+        config.write_text("[allowlist]\n")       # what the gate fixer left behind
+        raise HarnessError("secret-scan", "the fixer edited .gitleaks.toml")
+
+    with pytest.raises(HarnessError) as exc:
+        conformance_fix.remediate_missing(
+            llm, git, _plan(), str(wt), str(tmp_path / "out"), [ITEM_PATH],
+            commit=_reject, push=lambda: "", env={})
+    assert exc.value.kind == "secret-scan"
+    assert not (wt / PROMISED).exists()
+    assert git.unstaged
     assert git.pushes == 0
 
 

@@ -169,8 +169,8 @@ HUNT_MODELS="${BUG_PIPELINE_HUNT_MODELS:-claude-opus-5-6}"
 HUNTER_TIMEOUT_SECS="${BUG_PIPELINE_HUNTER_TIMEOUT:-1800}"
 HUNT_LOG="${BUG_PIPELINE_HUNT_LOG:-$HOME/.claude/logs/bug-pipeline-hunt.log}"
 # Liveness heartbeat: epoch of the last tick START (bin/bug-pipeline-check reads it).
-# Deliberately epoch-only — never a formatted timestamp — so the host-local `date -j`
-# skew in epoch_of()/future_ts() cannot leak into the recency comparison.
+# Deliberately epoch-only, never a formatted timestamp, so the recency check is plain
+# integer subtraction with no date parsing.
 TICK_HEARTBEAT="${BUG_PIPELINE_TICK_HEARTBEAT:-$HOME/.claude/logs/bug-pipeline-tick-heartbeat}"
 # Close-notice paging cursor: the last issue number the previous tick polled (see notify_closed_issues).
 NOTICE_CURSOR="${BUG_PIPELINE_NOTICE_CURSOR:-$HOME/.claude/logs/bug-pipeline-notice-cursor}"
@@ -345,7 +345,7 @@ run_structured_call() {
     # schema-constrained answers that need a few steps of reasoning (at lower effort the
     # model often answers with no thinking at all) and kept on 5.6, where the default
     # effort is also medium.
-    CJ_OUT="$(timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$1" \
+    CJ_OUT="$(timeout --foreground "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$1" \
         --model "$CLASSIFY_MODEL" \
         --effort high \
         --append-system-prompt "$STRUCTURED_THINK_LINE" \
@@ -765,7 +765,7 @@ run_under_starved_env() { # cwd cmd...
 # ship authority (no push/gh/PR reachable), matching automouse-run's own posture.
 run_hunter_agent() { # wt_appdir model prompt_file run_name run_log
     run_under_starved_env "$1" \
-        timeout "$HUNTER_TIMEOUT_SECS" \
+        timeout --foreground "$HUNTER_TIMEOUT_SECS" \
             "$CLAUDE_BIN" -p "$(cat "$3")" \
                 --dangerously-skip-permissions \
                 --model "$2" \

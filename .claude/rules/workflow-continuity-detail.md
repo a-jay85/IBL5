@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-25
+last_verified: 2026-12-28
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -39,7 +39,7 @@ branch; it survives you closing Claude Code. Engine selection:
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten
   on GitHub), a **folder that could not follow the remote head** (`uncommitted-edits` or
-  `sync-failed`), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
+  `sync-failed`), a push that landed during that sync (`unchecked-remote-head`), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
   refusal), a **usage limit** (`llm-usage-limit`),
   an **expired login** (`llm-auth-expired`), and a **hung step**: `subprocess-timeout` (a
   bounded step past its timeout, git calls included) or `precommit-hang`
@@ -85,9 +85,9 @@ gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is sti
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
 It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
 `cd` into the target worktree and re-run.
-Post-plan arms auto-merge unless the slim review seat (ADR-0328) holds the PR. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
+Post-plan arms auto-merge only when the slim review seat passes (ADR-0328) and the /pr-review done marker exists (ADR-0332). An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree (ADR-0332). Post-plan does not start that review. `bin/review-late-push-starter` starts it once CI is green and the run has ended (ADR-0332 addendum 2026-12-16). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
+Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree or the same PR diff (ADR-0332). Post-plan does not start that review. `bin/review-late-push-starter` starts it once CI is green and the run has ended (ADR-0332 addendum 2026-12-16). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
 
 **PR-cycle skips.** `bin/pr-cycle` skips human-only holds. A DIRTY one gets rebase-only,
 a BLOCKED-CHECK one a red-CI rescue, and a stale one a full run:
@@ -103,13 +103,13 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR unless the slim review seat holds it. An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
-`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile unless the slim review seat holds that PR. Once armed, the required checks decide each merge.
+the PR. Phase 6.5 then arms it by the rule in the section above.
+`bin/docfix-split` opens one PR per non-empty pile. The same arming rule covers each pile.
 
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. Post-plan arms the PR at Phase 6.5 unless the slim review seat holds it. A UI-touching diff still waits for human-signoff.
+not an error. The same arming rule applies.
 
 A plan-blind `bin/post-plan-now` fire runs `bin/capture-intent --auto` itself, before it
 detaches. It refuses with exit 11 only from a shell that has a session id. In any other shell
@@ -156,5 +156,5 @@ A plan with work in the private jsb-native repo lands that half first (ADR-0357)
 
 If `parity-tests` was pending or red when post-plan ran, fire post-plan again once it is green.
 A plan with jsb-native work carries the line from the start, as `**jsb-native commit:** pending`. That holds the PR as `malformed-marker` until step 5 fills in the commit.
-Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. It cannot see an edited jsb-native file that the plan marks as reference only.
+Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. `bin/check-plan` gate `[JCL]` looks at the same two places when the plan is written. The post-plan check also holds when a jsb-native entry sits beside a Proof test that IBL5 does not define, which the gate cannot know yet. Mark a file the plan only reads as `(read-only reference)`, and leave out wording that says the file is edited, added, new, changed, created, modified, updated, committed, extended, written or landed in jsb-native, or that it is `outside the IBL5 diff` or `not this diff`, because that wording counts as work even beside the mark.
 The harness copies the commit line, the Proof line and a `**jsb-native files:** changed|reference only` line into the PR body's outcome block. A run that cannot find the plan reads them there and gives the same answer.

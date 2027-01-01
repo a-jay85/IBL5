@@ -13,6 +13,8 @@ set_time_limit(0);
 $docRoot = dirname(__DIR__, 2);
 $_SERVER['DOCUMENT_ROOT'] = $docRoot;
 require $docRoot . '/ibl5/vendor/autoload.php';
+require_once $docRoot . '/ibl5/classes/Bootstrap/LocalClassLoader.php';
+\Bootstrap\LocalClassLoader::register($docRoot . '/ibl5/classes');
 require_once $docRoot . '/ibl5/classes/Cli/CliFlagGuard.php';
 try {
     \Cli\CliFlagGuard::assertKnown($argv ?? [], ['--status']);

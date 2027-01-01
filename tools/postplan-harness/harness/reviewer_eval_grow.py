@@ -13,10 +13,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .reviewer_eval import (
-    AFTER_LABEL, BASELINE_PATH, BEFORE_LABEL, DEFAULT_CORPUS, EvalUsageError, _repo_root,
-    case_blame_errors, commit_time, corpus_digest, dump_baseline, floor_errors,
+    AFTER_LABEL, BASELINE_PATH, BEFORE_LABEL, CASE_CACHE_PATH, DEFAULT_CORPUS, EvalUsageError,
+    _repo_root, case_blame_errors, commit_time, corpus_digest, dump_baseline, floor_errors,
     format_score_line, load_corpus, parse_baseline, parse_score_line, path_category,
-    validate_git, validate_schema,
+    validate_git, validate_schema, write_case_cache,
 )
 from .reviewer_eval_mine import mine_bugs
 
@@ -226,7 +226,10 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
     case in either list keeps its old baseline entry and never counts as lost. When no new
     case is left the corpus is restored and nothing is committed, but a recall drop on the
     already-baselined cases still exits 1. outcome.json lists every case not scored, so the
-    workflow can alert on errored ones."""
+    workflow can alert on errored ones.
+
+    Saved case results are written only next to the new baseline. Every other exit leaves that
+    file as it was."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     outcome = {"added": 0, "ran": False, "drop": False, "lost": []}
@@ -321,8 +324,14 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
             committed["cases"][cid] = baseline["cases"][cid]
     committed["cases"] = dict(sorted(committed["cases"].items()))
     baseline_path.write_text(dump_baseline(committed), encoding="utf-8")
+    if "case_results" in current:
+        write_case_cache(root / CASE_CACHE_PATH, current["case_results"])
+    score_lines = _score_lines(result, current)
+    reused_count = len(current.get("reused", []))
+    if reused_count:
+        score_lines += ["", f"Case results reused from earlier runs: {reused_count}"]
     _write_json(out_dir / "compare.json", result)
-    body_path.write_text(render_body(report, _score_lines(result, current)), encoding="utf-8")
+    body_path.write_text(render_body(report, score_lines), encoding="utf-8")
     outcome.update(added=len(report["added"]), ran=True, drop=result["drop"],
                    lost=result["lost"], not_scored=not_scored)
     save()

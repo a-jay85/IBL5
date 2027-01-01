@@ -109,13 +109,14 @@ case_occurrence_1() {
 case_occurrence_2() {
   run_case "occurrence 2 fails" 1 "$OCC2"
   h_contains "occurrence 2: baselines job drops a result" "$out" "job update-baselines: silent-exit"
-  h_not_contains "occurrence 2: map job is pinned" "$out" "job regen-codebase-map: silent-exit"
+  h_contains "occurrence 2: map job drops a result" "$out" "job regen-codebase-map: silent-exit"
 }
 
 case_current_jobs() {
-  run_case "master tests.yml passes" 0 "$MASTER"
-  h_contains "master: baselines note" "$out" "job update-baselines: pushes master"
-  h_contains "master: map note" "$out" "job regen-codebase-map: pushes master"
+  # PR 5084 rewrote the map job, so its old shape has no pin left.
+  run_case "tests.yml before PR 5084 fails" 1 "$MASTER"
+  h_contains "before 5084: baselines note" "$out" "job update-baselines: pushes master"
+  h_contains "before 5084: map job" "$out" "job regen-codebase-map: silent-exit"
   run_case "master migration-safety.yml passes" 0 "$SCHEMA"
   h_contains "master: schema note" "$out" "job regen-schema-dump: pushes master"
   run_case "PR 5084 tests.yml passes" 0 "$PR5084"
@@ -125,22 +126,22 @@ case_current_jobs() {
 
 case_pins() {
   local plain="if: github.event_name == 'push' && github.ref == 'refs/heads/master'"
-  mutate "$MASTER" "$TMP/pin-if/tests.yml" "$plain" "$plain && github.actor != 'x'"
-  run_case "a changed if: drops the map pin" 1 "$TMP/pin-if/tests.yml"
-  h_contains "changed if: silent exit" "$out" "job regen-codebase-map: silent-exit"
+  mutate "$SCHEMA" "$TMP/pin-if/migration-safety.yml" "$plain" "$plain && github.actor != 'x'"
+  run_case "a changed if: drops the schema pin" 1 "$TMP/pin-if/migration-safety.yml"
+  h_contains "changed if: silent exit" "$out" "job regen-schema-dump: silent-exit"
   mutate "$SCHEMA" "$TMP/pin-cancel/migration-safety.yml" "cancel-in-progress: true" "cancel-in-progress: false"
   run_case "no cancel drops the schema pin" 1 "$TMP/pin-cancel/migration-safety.yml"
   h_contains "no cancel: silent exit" "$out" "job regen-schema-dump: silent-exit"
-  cp "$MASTER" "$TMP/other.yml"
+  cp "$SCHEMA" "$TMP/other.yml"
   run_case "another file name has no pin" 1 "$TMP/other.yml"
-  h_contains "other name: silent exit" "$out" "job regen-codebase-map: silent-exit"
+  h_contains "other name: silent exit" "$out" "job regen-schema-dump: silent-exit"
 }
 
 case_ownership() {
-  mutate "$MASTER" "$TMP/own-eq/tests.yml" '"$newer" -gt 0' '"$newer" -eq 0'
+  mutate "$PR5084" "$TMP/own-eq/tests.yml" '"$newer" -gt 0' '"$newer" -eq 0'
   run_case "an inverted ownership test fails" 1 "$TMP/own-eq/tests.yml"
   h_contains "inverted: silent exit" "$out" "job update-baselines: silent-exit"
-  mutate "$MASTER" "$TMP/own-bot/tests.yml" "-cvx 'github-actions" "-cvx 'somebody"
+  mutate "$PR5084" "$TMP/own-bot/tests.yml" "-cvx 'github-actions" "-cvx 'somebody"
   run_case "a count that keeps bot commits fails" 1 "$TMP/own-bot/tests.yml"
   h_contains "bot count: silent exit" "$out" "job update-baselines: silent-exit"
 }
@@ -857,7 +858,7 @@ case_marker() {
   mutate "$TMP/mark/tests.yml" "$TMP/mark-short/tests.yml" "covered by a later full run" "later"
   run_case "a short reason fails" 1 "$TMP/mark-short/tests.yml"
   h_contains "short reason: rule id" "$out" ": marker:"
-  mutate "$MASTER" "$TMP/mark-idle/tests.yml" "$head" "$head
+  mutate "$PR5084" "$TMP/mark-idle/tests.yml" "$head" "$head
     # bot-push-race-ok: covered by a later full run"
   run_case "a marker with nothing to waive fails" 1 "$TMP/mark-idle/tests.yml"
   h_contains "idle marker: rule id" "$out" ": marker:"
@@ -1034,29 +1035,15 @@ exit 1" silent-exit
   reads_case "exit \$? after another command hides it" 1 'git push origin master || { echo bad; exit $?; }' swallowed
 
   # A pin covers the exit in its conflict block and no other.
-  mkdir -p "$TMP/pin-moved"
-  mutate "$MASTER" "$TMP/pin-moved/tests.yml" 'if ! git pull --rebase origin master; then
-              # Only' 'if [ -n "$SKIP" ]; then
-              # Only'
-  run_case "a pinned job with its exit outside a conflict" 1 "$TMP/pin-moved/tests.yml"
-  h_contains "pin: moved exit: rule id" "$out" "job regen-codebase-map: silent-exit"
-  # A pull can also fail on the network or auth, so the pin needs the conflict test too.
-  local test='if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then' other
-  python3 - "$MASTER" "$TMP/map-only.yml" "$test" <<'PY'
-import sys
-src, out, test = sys.argv[1:]
-text = open(src, encoding="utf-8").read()
-at = text.index("  regen-codebase-map:")
-assert text[at:].count(test) == 1
-open(out, "w", encoding="utf-8").write(text[:at] + text[at:].replace(test, "if CONFLICT_TEST; then"))
-PY
-  for other in 'true' '[ ! -d .git/rebase-merge ]' '[ -d .git/rebase-merge ] || true'; do
-    mutate "$TMP/map-only.yml" "$TMP/pin-moved/tests.yml" CONFLICT_TEST "$other"
-    run_case "a pinned job that exits 0 after a failed pull when $other" 1 "$TMP/pin-moved/tests.yml"
-    h_contains "pin: $other: rule id" "$out" "job regen-codebase-map: silent-exit"
+  # A rebase can also fail on a dirty tree, so the pin needs the conflict test too.
+  local test='[ -n "$(git ls-files --unmerged)" ]' other pinned="$TMP/pin-moved/migration-safety.yml"
+  for other in true '[ -n "$SKIP" ]' '[ ! -d .git/rebase-merge ]' '[ -d .git/rebase-merge ] || true'; do
+    mutate "$SCHEMA" "$pinned" "$test" "$other"
+    run_case "a pinned job that exits 0 after a failed rebase when $other" 1 "$pinned"
+    h_contains "pin: $other: rule id" "$out" "job regen-schema-dump: silent-exit"
   done
-  mutate "$TMP/map-only.yml" "$TMP/pin-moved/tests.yml" CONFLICT_TEST '[ -d .git/rebase-merge ]'
-  run_case "a pinned job that exits 0 only on a stopped rebase" 0 "$TMP/pin-moved/tests.yml"
+  mutate "$SCHEMA" "$pinned" "$test" '[ -d .git/rebase-merge ]'
+  run_case "a pinned job that exits 0 only on a stopped rebase" 0 "$pinned"
 }
 
 # A commit that never reaches master, though every push the step runs succeeds.
@@ -2555,6 +2542,67 @@ case_escaped_hash() {
   h_contains "escaped hash: rule id" "$out" ": no-retry:"
 }
 
+case_loop_end_guard() {
+  local after body="for attempt in 1 2 3; do
+  git pull --rebase origin master
+  if git push origin master; then exit 0; fi
+  sleep 5
+done"
+  # The loop's status is the sleep's, so neither operator sees that every push failed.
+  for after in ' || exit 1' ' || { echo lost; exit 1; }' ' && exit 1
+echo finished' ' || echo lost || exit 1' ' | tee log || exit 1'; do
+    run_case "an exit joined to done: ${after%%$'\n'*}" 1 "$(push_wf "$body$after")"
+    h_contains "names the rule: ${after%%$'\n'*}" "$out" ": no-retry:"
+  done
+  run_case "a braced loop with the exit joined to it" 1 "$(push_wf "{ $body; } || exit 1")"
+  run_case "a plain exit after a joined command" 0 "$(push_wf "$body || echo lost
+exit 1")"
+  run_case "a plain exit after a joined group" 0 "$(push_wf "$body || { echo lost; }
+exit 1")"
+  run_case "the push is the loop's last command" 0 "$(push_wf "for attempt in 1 2 3; do
+  git pull --rebase origin master
+  git push origin master && break
+done || exit 1")"
+}
+
+case_dry_run() {
+  local flags
+  for flags in '--dry-run' '-n' '-nq' '--no-dry-run --dry-run'; do
+    run_case "a push that sends nothing: $flags" 0 "$(push_wf "git push $flags origin master")"
+  done
+  for flags in '--dry-run --no-dry-run' '-on' '-o -n' '--no-verify'; do
+    run_case "a real push: $flags" 1 "$(push_wf "git push $flags origin master")"
+  done
+  run_case "a real push after a dry run" 1 "$(push_wf "git push --dry-run origin master
+git push origin master")"
+}
+
+# Text inside quotes assigns nothing, so the branch stays unknown or keeps its `env:` value.
+case_quoted_assignment() {
+  local line wf env_n=0 push='git push origin "HEAD:$TARGET"'
+  for line in 'echo "to override; TARGET=dev"' "printf '%s\n' 'use & TARGET=dev'" 'echo "
+TARGET=dev
+"' 'echo "for TARGET in a b"' 'TARGET=dev env' 'echo x # ; TARGET=dev'; do
+    run_case "quoted: $line" 1 "$(push_wf "$line
+$push")"
+    h_contains "quoted: $line: rule id" "$out" ": no-retry:"
+  done
+  env_case "a quoted line that looks like an assignment" 1 master "echo \"
+TARGET=bot/b
+\"
+$push" push
+  for line in TARGET=dev 'TARGET="dev"' 'export TARGET=dev' 'export "TARGET=dev"' 'echo hi; TARGET=dev' \
+    "eval 'TARGET=dev'" 'if [ -n "$A" ]; then TARGET=dev; else TARGET=bot/b; fi'; do
+    run_case "a real assignment: $line" 0 "$(push_wf "$line
+$push")"
+  done
+  for line in 'read -r TARGET < name' 'for TARGET in dev master; do :; done' 'TARGET=dev; TARGET+=x' \
+    'TARGET=dev; TARGET=master'; do
+    run_case "not a fixed branch: $line" 1 "$(push_wf "$line
+$push")"
+  done
+}
+
 GROUPS_ALL="occurrence_1 occurrence_2 current_jobs pins ownership sides group_key
 loop_shape swallowed force_push destination trigger near_miss unreadable marker cli reader
 compound lost_work skipped_push strategy ignored_sync negated_group guarded_exit yaml_comments
@@ -2562,7 +2610,8 @@ substitution case_arms empty_fields loud_break failed_rebase noted_failure delet
 early_rebase early_step retry_wait quoted_hash try_forms arithmetic_flag dead_guard
 nothing_to_commit empty_diff maybe_checkout pull_mode push_in_text plain_run
 checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift
-mentioned_push grouped_push other_tree tip_files escaped_hash"
+mentioned_push grouped_push other_tree tip_files escaped_hash loop_end_guard dry_run
+quoted_assignment"
 
 only="${1:-}"
 ran=0

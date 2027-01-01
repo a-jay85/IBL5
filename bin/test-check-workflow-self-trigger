@@ -142,6 +142,17 @@ case_if "guard near miss: negated" 1 "!$GUARD"
 case_if "guard near miss: nested" 1 "(a || b && $GUARD) && c"
 case_if "guard near miss: comment only" 1 "x # && $GUARD"
 
+# Text outside the braces turns the whole condition into an always-true string.
+case_if "guard: braces in a stripped block" 0 $'>-\n      ${{ x\n      && '"$GUARD }}"
+case_if "guard: plain text in an unstripped block" 0 $'|\n      '"$GUARD"
+case_if "guard: quoted braces" 0 "\"\${{ $GUARD }}\""
+case_if "guard near miss: braces before the guard" 1 "\${{ x }} && $GUARD"
+case_if "guard near miss: braces after the guard" 1 "$GUARD && \${{ x }}"
+case_if "guard near miss: braces around the guard only" 1 "x && \${{ $GUARD }}"
+case_if "guard near miss: two braced parts" 1 "\${{ x }} && \${{ $GUARD }}"
+case_if "guard near miss: space outside quoted braces" 1 "\"\${{ $GUARD }} \""
+case_if "guard near miss: braces in a folded block" 1 $'>\n      '"\${{ $GUARD }}"
+case_if "guard near miss: braces in a literal block" 1 $'|\n      '"\${{ $GUARD }}"
 case_if "guard near miss: hash inside a block" 1 $'>-\n      '"$GUARD && github.ref != ' #' || true"
 
 # --- guard: the job's own commit must match it -----------------------------------

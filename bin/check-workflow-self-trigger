@@ -132,13 +132,21 @@ function add_path(p,    c) {
 function overlaps(a, b) { return a == "" || b == "" || index(a, b) == 1 || index(b, a) == 1 }
 
 # True only when the canonical bot guard is a top-level && operand of the condition.
-function guarded(c,    g, i, k, ch, depth, before, after) {
-  gsub(/[[:space:]]/, "", c)
+# GitHub evaluates a condition as one expression when it holds no ${{ }} or is a single
+# ${{ }} from end to end. Any text outside the braces, even a space or the newline that
+# a | or > block without "-" keeps, makes it a non-empty string, which is always true.
+function guarded(c,    g, i, k, ch, depth, before, after, keepnl) {
+  c = trim(c)
   # A YAML scalar that opens with a quote is quoted as a whole: drop the outer pair.
   if (c ~ /^".*"$/) c = substr(c, 2, length(c) - 2)
   else if (c ~ /^'.*'$/) { c = substr(c, 2, length(c) - 2); gsub(/''/, "'", c) }
-  sub(/^[|>][+-]?/, "", c)
-  gsub(/\$\{\{|\}\}/, "", c)
+  else if (c ~ /^[|>]/) { keepnl = (c !~ /^[|>]-/); sub(/^[|>][+-]?/, "", c); c = trim(c) }
+  if (index(c, "${{")) {
+    if (keepnl || substr(c, 1, 3) != "${{" || substr(c, length(c) - 1) != "}}") return 0
+    c = substr(c, 4, length(c) - 5)
+    if (index(c, "${{") || index(c, "}}")) return 0
+  }
+  gsub(/[[:space:]]/, "", c)
   g = "!(github.event.head_commit.author.name=='github-actions[bot]'&&contains(github.event.head_commit.message,'[auto]'))"
   i = index(c, g)
   if (!i) return 0

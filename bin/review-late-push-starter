@@ -128,6 +128,7 @@ while read -r pr sha; do
         [ -z "$out" ] || printf '%s\n' "$out"
         # A review of an older head is still running. No stamp: a later tick starts this head.
         case "$out" in *"is already running — skipping"*) continue ;; esac
+        case "$out" in *"is review-exempt"*) echo "starter: PR $pr needs no review; the sweep settles it again"; continue ;; esac
         if [ "$rc" -ne 0 ]; then
             echo "starter: pr-review-now $pr exited $rc; the next tick retries"
             break

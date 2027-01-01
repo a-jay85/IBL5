@@ -216,6 +216,77 @@ def test_settle_cli_pass_wait_hold():
     assert got["description"].startswith("REVIEW-HOLD: /pr-review degraded")
 
 
+def test_settle_without_exempt_key_still_waits():
+    r = _settle_cli(json.dumps({"current_tree": T1, "current_fp": F1, "comments": []}), "settle")
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["state"] == "pending"
+    assert out["description"].startswith("REVIEW-WAIT: ")
+
+
+BORING = {"boring": True, "error": False, "reason": "patch-level dependency bump",
+          "tree": T1, "head": "9" * 40}
+
+
+def _settle_exempt(comments, exempt, tree=T1):
+    """The settle CLI's answer with the classifier's JSON under `exempt`."""
+    r = _settle_cli(json.dumps({"current_tree": tree, "current_fp": F1, "comments": comments,
+                                "exempt": exempt}), "settle")
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _waits(out):
+    assert out["state"] == "pending"
+    assert out["description"].startswith("REVIEW-WAIT: ")
+
+
+def test_exemption_turns_wait_into_visible_pass():
+    assert _settle_exempt([], BORING) == {
+        "state": "success",
+        "description": "REVIEW-EXEMPT: patch-level dependency bump, no /pr-review needed"}
+
+
+def test_exemption_never_changes_a_hold():
+    held = [_comment(T1, unanch=1)]
+    out = _settle_exempt(held, BORING)
+    assert out["state"] == "pending" and out["description"].startswith("REVIEW-HOLD: ")
+    assert out == _settle_exempt(held, None)
+    for verdict in ({"state": "hold", "why": "x"}, {"state": "pass", "why": "y"}):
+        assert review_done.with_exemption(verdict, [], [], T1, BORING) is verdict
+
+
+@pytest.mark.parametrize("kw", [{"imp": 1}, {"unanch": 1}, {"deg": True}])
+def test_exemption_refused_by_findings_marker_on_older_tree(kw):
+    _waits(_settle_exempt([_comment(T2, **kw)], BORING))
+    # A newer clean marker on any tree lifts the block.
+    assert _settle_exempt([_comment(T2, **kw), _comment(T2)], BORING)["state"] == "success"
+
+
+@pytest.mark.parametrize("slim", ["<!-- slim-review: v1 important=1 degraded=0 -->",
+                                  "<!-- slim-review: v1 important=0 degraded=1 -->",
+                                  "<!-- slim-review: v1 important=x degraded=0 -->"])
+def test_exemption_refused_by_slim_hold_on_any_tree(slim):
+    other = review_done.sticky_fp_line(T2, "8" * 40)
+    _waits(_settle_exempt([_sticky_comment(_sticky_body(slim, other))], BORING))
+    clean = "<!-- slim-review: v1 important=0 degraded=0 -->"
+    assert _settle_exempt([_sticky_comment(_sticky_body(clean, other))],
+                          BORING)["state"] == "success"
+
+
+def test_exemption_refused_for_another_tree():
+    _waits(_settle_exempt([], BORING, tree=T2))
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, False])
+def test_exemption_needs_literal_true(value):
+    _waits(_settle_exempt([], {**BORING, "boring": value}))
+
+
+def test_untrusted_marker_does_not_block():
+    assert _settle_exempt([_comment(T2, imp=3, assoc="NONE")], BORING)["state"] == "success"
+
+
 def test_settle_cli_bad_stdin_exits_2():
     good = {"current_tree": T1, "current_fp": None, "comments": []}
     for drop in good:

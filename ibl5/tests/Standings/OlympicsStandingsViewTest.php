@@ -46,6 +46,7 @@ class OlympicsStandingsViewTest extends TestCase
             'clinched_playoffs' => 0,
             'clinched_league' => 0,
             'wins' => 3,
+            'losses' => 1,
             'homeGames' => 2,
             'awayGames' => 2,
             'conference' => 'Group A',
@@ -165,5 +166,45 @@ class OlympicsStandingsViewTest extends TestCase
         $this->assertNotFalse($morePos);
         $this->assertNotFalse($fewerPos);
         $this->assertLessThan($fewerPos, $morePos);
+    }
+
+    public function testUnplayedTeamIsListedAheadOfWinlessTeam(): void
+    {
+        $html = $this->renderRows([
+            $this->makeBulkRow(['teamid' => 1, 'team_name' => 'WinlessTeam', 'pct' => '0.000', 'wins' => 0, 'losses' => 2]),
+            $this->makeBulkRow(['teamid' => 2, 'team_name' => 'UnplayedTeam', 'pct' => '0.000', 'wins' => 0, 'losses' => 0]),
+        ]);
+
+        $this->assertMatchesRegularExpression('/UnplayedTeam.*WinlessTeam/s', $html);
+    }
+
+    public function testFullTieIsListedByTeamid(): void
+    {
+        $html = $this->renderRows([
+            $this->makeBulkRow(['teamid' => 2, 'team_name' => 'HigherId']),
+            $this->makeBulkRow(['teamid' => 1, 'team_name' => 'LowerId']),
+        ]);
+
+        $this->assertMatchesRegularExpression('/LowerId.*HigherId/s', $html);
+    }
+
+    public function testTiedTeamsAlreadyInOrderAreNotSwapped(): void
+    {
+        $html = $this->renderRows([
+            $this->makeBulkRow(['teamid' => 1, 'team_name' => 'LowerId']),
+            $this->makeBulkRow(['teamid' => 2, 'team_name' => 'HigherId']),
+        ]);
+
+        $this->assertMatchesRegularExpression('/LowerId.*HigherId/s', $html);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     */
+    private function renderRows(array $rows): string
+    {
+        $this->stubRepository->method('getAllStandings')->willReturn($rows);
+
+        return (new OlympicsStandingsView($this->stubRepository, 2025, [1, 2]))->render();
     }
 }

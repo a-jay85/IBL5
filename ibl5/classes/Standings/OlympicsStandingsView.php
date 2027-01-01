@@ -47,7 +47,8 @@ class OlympicsStandingsView implements OlympicsStandingsViewInterface
             if ($pctCmp !== 0) {
                 return $pctCmp;
             }
-            return $b['wins'] <=> $a['wins'];
+            // Same tie order as OlympicsFlatStandingsUpdater, so the group leader is listed first.
+            return [$b['wins'], $a['losses'], $a['teamid']] <=> [$a['wins'], $b['losses'], $b['teamid']];
         });
 
         ob_start();

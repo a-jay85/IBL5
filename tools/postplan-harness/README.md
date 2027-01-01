@@ -72,6 +72,7 @@ harness/
   scope_conformance.py    shells out to bin/lib/plan-scope-conformance and drops a new ADR plus its decisions README edit as expected; classify.render_scope_notes renders the PR-body `## Unplanned changes` block riskiest first with +added/-deleted counts, folds edits of 4 lines or fewer, collapses the list when more than half the changed paths (and at least 5) are unplanned, and inlines each path's reason from the pr-copy `## Unplanned change reasons` section; holds on none
   armable.py              fifteen arming conditions (numbered 1-22, see the table above)
   reviewer_eval.py        reviewer eval: corpus validate, run, score line, surface hash, mine, compare, check-claim
+  pr_review_seats.py      reviewer eval for the /pr-review A and E seats: run, prompt, parse
   ciwatch.py              Phase 7 outcome interpretation
   llm_calls.py            prompt builders for the non-review retained calls
   schemas.py              typed validation for every LLM output
@@ -83,7 +84,8 @@ harness/
     verify.py             LiveVerify (phpstan/go; phpunit and shellcheck report ci because CI runs them) / ReplayVerify (recorded outputs)
 tests/                    27 tests (pure logic + live-git tempdir + full replay runs)
 fixtures/scenarios/<slug>/fixture.json   point-in-time inputs from 8 historical runs
-fixtures/reviewer-eval/corpus.json       confirmed bug cases + clean cases kept for harness/reviewer_eval.py (its CLI wrapper and CI steps were removed)
+fixtures/reviewer-eval/corpus.json       confirmed bug cases + clean cases kept for harness/reviewer_eval.py (CLI: bin/reviewer-eval)
+fixtures/reviewer-eval/seats/            saved seat replies and their expected findings
 bench/benchmark.py        Method-A replay benchmark + parity gates
 report/report.html        self-contained benchmark report
 out/                      per-run result.json, audit.log, actions.jsonl

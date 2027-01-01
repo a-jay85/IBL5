@@ -31,6 +31,12 @@ trait PlayerContractGetters
         return $this->playerData?->teamName;
     }
 
+    /** @see PlayerInterface::isOnWaivers() */
+    public function isOnWaivers(): bool
+    {
+        return $this->playerData?->isOnWaivers() ?? false;
+    }
+
     /** @see PlayerInterface::getTeamColor1() */
     public function getTeamColor1(): ?string
     {

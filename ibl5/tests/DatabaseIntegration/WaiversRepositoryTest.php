@@ -456,7 +456,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
         // The low ordinal makes a wrong in-season rule refuse the first sign.
         $pid = 200000008;
         $this->insertTestPlayer($pid, 'DB Test Offseason FA', [
-            'teamid' => 2, 'ordinal' => 100, 'cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 0,
+            'teamid' => 0, 'ordinal' => 100, 'cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 0,
         ]);
         $contract = ['hasExistingContract' => false, 'salary' => 35];
 

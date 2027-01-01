@@ -168,6 +168,42 @@ class DraftProcessorTest extends TestCase
         );
     }
 
+    public function testCreateDraftAnnouncementKeepsHtmlCharactersRawForDiscord(): void
+    {
+        $this->assertSame(
+            'With pick #5 in round 1 of the 2024 IBL Draft, the **A&B "Club"** select **<img src=x onerror=alert(1)>!**',
+            $this->processor->createDraftAnnouncement(5, 1, 2024, 'A&B "Club"', '<img src=x onerror=alert(1)>')
+        );
+    }
+
+    public function testGetSuccessMessageEscapesTeamAndPlayerNames(): void
+    {
+        $announcement = $this->processor->createDraftAnnouncement(
+            5,
+            1,
+            2024,
+            'A&B "Club"',
+            '<img src=x onerror=alert(1)>'
+        );
+
+        $this->assertSame(
+            'With pick #5 in round 1 of the 2024 IBL Draft, the **A&amp;B &quot;Club&quot;** select '
+            . '**&lt;img src=x onerror=alert(1)&gt;!**'
+            . "<p>\n        <a href=\"/ibl5/modules.php?name=Draft\">Go back to the Draft module</a>",
+            $this->processor->getSuccessMessage($announcement)
+        );
+    }
+
+    public function testGetSuccessMessageEscapesApostropheOnceAndKeepsAccents(): void
+    {
+        $message = "D'Angelo Muñoz";
+
+        $html = $this->processor->getSuccessMessage($message);
+
+        $this->assertStringStartsWith('D&apos;Angelo Muñoz<p>', $html);
+        $this->assertStringNotContainsString(htmlentities($message), $html, 'Accented letters must not become named entities');
+    }
+
     public function testGetDatabaseErrorMessageNamesAdministratorAndEndsWithLink(): void
     {
         $message = $this->processor->getDatabaseErrorMessage();

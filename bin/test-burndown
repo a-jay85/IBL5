@@ -3,13 +3,14 @@
 #
 # bin/test-burndown — offline harness for bin/backlog burndown* subcommands.
 # Pass --plan-refs to run only the plan-ref matcher cases (a few seconds).
+# Pass --repeat-skips to run only the repeat-skip count cases (about a second).
 # Pass --sweep-prs to run only the sweep PR-lookup cases (under 30 seconds).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
 case "${1:-}" in
-    ''|--plan-refs|--sweep-prs) ;;
-    *) printf 'test-burndown: unknown argument %s\n' "$1" >&2; exit 2 ;;
+    ''|--plan-refs|--sweep-prs|--repeat-skips) ;;
+    *) printf 'test-burndown: unknown argument: %s\n' "$1" >&2; exit 2 ;;
 esac
 
 # shellcheck source=bin/lib/harness.sh
@@ -32,6 +33,72 @@ SCRIPT="$(cd "$(dirname "$0")" && pwd)/backlog"
 
 h_tmp T
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+# ── RS helpers and the --repeat-skips cases (backlog#2108, backlog#2856) ──────
+RS_LIB="$(dirname "$SCRIPT")/lib/burndown.sh"
+RS_AT=1790596800   # 2026-09-28T12:00:00 UTC
+# rs_w <dir> <name> <issue> <created> <reason> <route> <skip_label>
+rs_w() {
+    jq -n --argjson n "$3" --arg c "$4" --arg r "$5" --arg ro "$6" --arg sl "$7" \
+        '{created:$c, items:[{issue_num:$n, status:"skipped", reason:$r, route:$ro, skip_label:$sl}]}' \
+        > "$1/burndown-batch-$2.json"
+}
+rs_dir() { RS_D="$(mktemp -d "$T/rs.XXXXXX")"; }
+# rs_two <reason> <route> <skip_label>: two skips of #7 on two days, in a fresh dir
+rs_two() {
+    rs_dir
+    rs_w "$RS_D" a 7 2026-09-26T10:00:00 "$1" "$2" "$3"
+    rs_w "$RS_D" b 7 2026-09-27T10:00:00 "$1" "$2" "$3"
+}
+# rs_scan <BURNDOWN_NOW value>: sets OUT and RC
+rs_scan() {
+    # shellcheck source=/dev/null
+    OUT="$( (. "$RS_LIB"; TZ=UTC BD_REPORTS_DIR="$RS_D" BURNDOWN_NOW="$1" bd_repeat_skips) 2>&1)"; RC=$?
+}
+rs_empty()  { if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
+rs_parked() { if [ "$RC" -eq 0 ] && [ -n "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
+# rs_same <reason>: two skips of #7 in two batches on one day, in a fresh dir
+rs_same() {
+    rs_dir
+    rs_w "$RS_D" a 7 2026-09-27T09:00:00 "$1" "" ""
+    rs_w "$RS_D" b 7 2026-09-27T18:00:00 "$1" "" ""
+}
+rs_repeat_cases() {
+    local r
+    rs_same "needs owner call"; rs_scan "$RS_AT"
+    if [ "$OUT" = "$(printf '7\t2\t2026-09-27T18:00:00\t2026-09-30T18:00:00')" ]; then ok "RS3: two skips in one day park"
+    else fail "RS3: two skips in one day park (rc=$RC out=$OUT)"; fi
+    printf '%s\n' "$OUT" > "$RS_D/parked.tsv"
+    # shellcheck source=/dev/null
+    OUT="$( (. "$RS_LIB"; bd_repeat_skip_reason 7 "$RS_D/parked.tsv") 2>&1)"
+    if [ "$OUT" = "repeat-skip: free-text skips in 2 batches, last 2026-09-27T18:00:00; parked until 2026-09-30T18:00:00" ]; then ok "RS16: same-day reason text"
+    else fail "RS16: same-day reason text (got: $OUT)"; fi
+    rs_scan 1790791200; rs_empty  "RS17: same-day park frees at the parked-until second"
+    rs_scan 1790791199; rs_parked "RS17: same-day park holds one second earlier"
+
+    rs_dir; rs_w "$RS_D" a 7 2026-09-27T09:00:00 "needs owner call" "" ""
+    rs_scan "$RS_AT"; rs_empty "RS18: one skip parks nothing"
+
+    rs_dir
+    jq -n '{issue_num:7, status:"skipped", reason:"needs owner call", route:"", skip_label:""} as $i
+        | {created:"2026-09-27T09:00:00", items:[$i, $i]}' > "$RS_D/burndown-batch-a.json"
+    rs_scan "$RS_AT"; rs_empty "RS19: two rows in one batch count once"
+
+    rs_same "burndown-fire exit 5"; rs_scan "$RS_AT"; rs_empty "RS20: fire failures never count"
+    rs_w "$RS_D" b 7 2026-09-27T18:00:00 "needs owner call" "" ""
+    rs_scan "$RS_AT"; rs_empty "RS20: a fire failure plus one real skip parks nothing"
+
+    for r in "burndown-fire exits early each time; owner call" \
+             "stopped after burndown-fire exit 4; owner call" \
+             "plan-now exit 4: owner picks the tier"; do
+        rs_same "$r"; rs_scan "$RS_AT"; rs_parked "RS21: still counts: $r"
+    done
+
+    OUT="$("$BASH" "${BASH_SOURCE[0]}" --no-such-flag 2>&1)"; RC=$?
+    if [ "$RC" -eq 2 ] && grep -qF -- "unknown argument: --no-such-flag" <<< "$OUT"; then ok "RS22: unknown argument rejected"
+    else fail "RS22: unknown argument rejected (rc=$RC out=$(head -c 200 <<< "$OUT"))"; fi
+}
+if [ "${1:-}" = "--repeat-skips" ]; then rs_repeat_cases; h_done; fi
 
 # Every real bin/plan-tier-hint call in this file goes through a stub judge
 # (PLAN_TIER_HINT_CLAUDE); no test spends tokens. The stubs live under the
@@ -1498,31 +1565,9 @@ JSON
 # ── RS: repeat-skip park (backlog#2108) ───────────────────────────────────────
 # Fixture state here is C22's: issues #50 and #51, no open PR.
 RS_REPORTS="$T/home/claude-plans/_reports"
-RS_LIB="$(dirname "$SCRIPT")/lib/burndown.sh"
-RS_AT=1790596800   # 2026-09-28T12:00:00 UTC
-# rs_w <dir> <name> <issue> <created> <reason> <route> <skip_label>
-rs_w() {
-    jq -n --argjson n "$3" --arg c "$4" --arg r "$5" --arg ro "$6" --arg sl "$7" \
-        '{created:$c, items:[{issue_num:$n, status:"skipped", reason:$r, route:$ro, skip_label:$sl}]}' \
-        > "$1/burndown-batch-$2.json"
-}
-rs_dir() { RS_D="$(mktemp -d "$T/rs.XXXXXX")"; }
-# rs_two <reason> <route> <skip_label>: two skips of #7 on two days, in a fresh dir
-rs_two() {
-    rs_dir
-    rs_w "$RS_D" a 7 2026-09-26T10:00:00 "$1" "$2" "$3"
-    rs_w "$RS_D" b 7 2026-09-27T10:00:00 "$1" "$2" "$3"
-}
-# rs_scan <BURNDOWN_NOW value>: sets OUT and RC
-rs_scan() {
-    # shellcheck source=/dev/null
-    OUT="$( (. "$RS_LIB"; TZ=UTC BD_REPORTS_DIR="$RS_D" BURNDOWN_NOW="$1" bd_repeat_skips) 2>&1)"; RC=$?
-}
-rs_empty()  { if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
-rs_parked() { if [ "$RC" -eq 0 ] && [ -n "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
 
 # RS1 / RS14: selection parks the primary, and a parked partner skips the pair
-for rs_case in "50|RS1|^SKIP +#50 .*repeat-skip: free-text skips on 2 days" \
+for rs_case in "50|RS1|^SKIP +#50 .*repeat-skip: free-text skips in 2 batches" \
                "51|RS14|^SKIP +#50 .*pair: #51 repeat-skip:"; do
     IFS='|' read -r rs_num rs_id rs_re <<< "$rs_case"
     rm -f "$RS_REPORTS"/burndown-batch-[0-9]*.json
@@ -1538,10 +1583,7 @@ rs_two "needs owner call" "" ""; rs_scan "$RS_AT"
 if [ "$OUT" = "$(printf '7\t2\t2026-09-27T10:00:00\t2026-09-30T10:00:00')" ]; then ok "RS2: park row"
 else fail "RS2: park row (rc=$RC out=$OUT)"; fi
 
-rs_dir
-rs_w "$RS_D" a 7 2026-09-27T09:00:00 "needs owner call" "" ""
-rs_w "$RS_D" b 7 2026-09-27T18:00:00 "needs owner call" "" ""
-rs_scan "$RS_AT"; rs_empty "RS3: same-day skips park nothing"
+rs_repeat_cases
 
 rs_two "needs owner call" "" ""
 rs_scan 1791158400; rs_empty "RS4: park expires after the cooldown (clock 2026-10-05T00:00:00 UTC)"
@@ -1579,7 +1621,7 @@ rs_dir
 printf '70\t2\t2026-09-27T10:00:00\t2026-09-30T10:00:00\n' > "$RS_D/parked.tsv"
 # shellcheck source=/dev/null
 OUT="$( (. "$RS_LIB"; bd_repeat_skip_reason 70 "$RS_D/parked.tsv") 2>&1)"
-if [ "$OUT" = "repeat-skip: free-text skips on 2 days, last 2026-09-27T10:00:00; parked until 2026-09-30T10:00:00" ]; then ok "RS15: reason text"
+if [ "$OUT" = "repeat-skip: free-text skips in 2 batches, last 2026-09-27T10:00:00; parked until 2026-09-30T10:00:00" ]; then ok "RS15: reason text"
 else fail "RS15: reason text (got: $OUT)"; fi
 # shellcheck source=/dev/null
 OUT="$( (. "$RS_LIB"; bd_repeat_skip_reason 7 "$RS_D/parked.tsv") 2>&1)"; RC=$?

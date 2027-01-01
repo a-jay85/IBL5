@@ -51,8 +51,9 @@ class CommonValidatorTest extends TestCase
 
         $result = CommonValidator::validatePlayerOwnership($player, 'Test Team');
 
-        $this->assertStringContainsString('C Big Center', $result->getError() ?? '');
-        $this->assertStringContainsString('not on your team', $result->getError() ?? '');
+        $error = $result->getError() ?? '';
+        $this->assertStringContainsString('C Big Center', $error);
+        $this->assertStringContainsString('not on your team', $error);
     }
 
     public function testValidatePlayerOwnershipHandlesMissingPositionAndName(): void
@@ -63,6 +64,20 @@ class CommonValidatorTest extends TestCase
 
         $this->assertFalse($result->isValid());
         $this->assertStringContainsString('This player', $result->getError() ?? '');
+    }
+
+    public function testValidatePlayerOwnershipUsesGenericDescriptionWhenOnlyPositionIsKnown(): void
+    {
+        $result = CommonValidator::validatePlayerOwnership($this->createPlayerStub('Other Team', 'PG'), 'Test Team');
+
+        $this->assertSame('Sorry, This player is not on your team.', $result->getError());
+    }
+
+    public function testValidatePlayerOwnershipUsesGenericDescriptionWhenOnlyNameIsKnown(): void
+    {
+        $result = CommonValidator::validatePlayerOwnership($this->createPlayerStub('Other Team', null, 'John Doe'), 'Test Team');
+
+        $this->assertSame('Sorry, This player is not on your team.', $result->getError());
     }
 
     public function testValidatePlayerOwnershipIsCaseSensitive(): void

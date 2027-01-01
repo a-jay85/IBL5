@@ -1,0 +1,6 @@
+bin/lib/critical-files.sh:165 — The check deletes backticked text before matching, so a note that goes on into code looks like a bare "read only". It then fails a good plan with a `[CR]` error. — A Critical Files line like ``- `bin/x` (read only `main`)`` turns into `(read only )` and matches. ``(read only `## Goal`)`` does the same.
+severity: nit · pre-existing: no · bug class: strip-before-match-false-positive · other instances: none
+↳ Deeper: `bin/lib/critical-files.sh:154-168`. Changed: no (the delete loop runs before the match, and neither example has an exempt word).
+Wrong if: the match runs on the line with its backticked text still there. Tested: `bin/lib/critical-files.sh:163-167` → it runs on the stripped line.
+
+I could not run anything, so I worked this out by reading the code. I did not run `bin/test-check-plan`. I did not check the Python copy of the parser in `tools/postplan-harness/`.

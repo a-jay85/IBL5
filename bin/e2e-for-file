@@ -26,8 +26,9 @@ FILE="${1:-}"
 [[ -z "$FILE" ]] && exit 0
 [[ "$FILE" != *.php ]] && exit 0
 
-# Resolve repo root (where bin/ lives)
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Resolve repo root (where bin/ lives). bin/e2e-for-pr sets E2E_FOR_FILE_ROOT so
+# the spec and class globs below read the PR worktree instead.
+REPO_ROOT="${E2E_FOR_FILE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 IBL5_DIR="$REPO_ROOT/ibl5"
 
 # Extract module name from classes/<ModuleName>/...

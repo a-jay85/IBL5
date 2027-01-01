@@ -72,10 +72,27 @@ type Team struct {
 	// coach record (1..5, 3 neutral; see backup.ReadStaffAdj). 0 means absent
 	// and maps to no adjust, so bundles without the key behave as before.
 	StrategyAdj int `json:"strategy_adj,omitempty"`
+	// Staff holds the raw staff values that shift ratings on each trip. nil
+	// means the league does not use its own staff, and no rating moves.
+	Staff *TeamStaff `json:"staff,omitempty"`
 	// Pace is what JSB's base-time routine reads from the team. nil when the
 	// builder had no league minutes per game (Bundle.LeagueGameMinutes), and
 	// the sim then runs its constant base time.
 	Pace *TeamPace `json:"pace,omitempty"`
+}
+
+// TeamStaff is the seven raw staff values JSB turns into rating shifts
+// (sim/staffshift.go), read from the team's coach record at +0x63d8. Each is
+// 1..5 with 3 neutral. 0 means a blank field and moves nothing. The JSON keys
+// match the Player rating each value moves.
+type TeamStaff struct {
+	OO       int `json:"oo"`          // +0x120
+	DriveOff int `json:"r_drive_off"` // +0x124
+	PO       int `json:"po"`          // +0x128
+	OD       int `json:"od"`          // +0x130
+	DD       int `json:"dd"`          // +0x134
+	PD       int `json:"pd"`          // +0x138
+	TD       int `json:"td"`          // +0x13c
 }
 
 // TeamPace is the part of a team's block that sets the game's base possession

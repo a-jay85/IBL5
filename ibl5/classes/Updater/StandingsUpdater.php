@@ -307,7 +307,7 @@ class StandingsUpdater {
      * @param array<string, list<TeamStanding>> $groups
      * @return array<string, float>
      */
-    private static function leaderGamesBackByGroup(array $groups): array
+    protected static function leaderGamesBackByGroup(array $groups): array
     {
         $pctSorter = self::pctSorter();
 

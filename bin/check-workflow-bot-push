@@ -66,7 +66,8 @@ OWNED = re.compile(r"(?m)^\s*([A-Za-z_]\w*)=.*\$\{?GITHUB_SHA\}?\.\..*github-act
 OWNER_TESTS = ("-gt 0", "-ne 0", "-ge 1")
 SILENT = ("exit", "return", "break")
 SIDES = ("--theirs", "--ours", "-X", "--strategy-option")   # matched with startswith
-EXCLUDES = ("clean", "ls-files")   # their `-X` picks ignored files
+# Their `-X` picks ignored files.
+EXCLUDES = ("clean", "ls-files")  # git-names-ok: names to compare, no git call here
 # Any commit SHA in the event counts, such as workflow_run.head_sha or pull_request.head.sha.
 PER_RUN = re.compile(r"github\.(?:sha|run_id|run_number|run_attempt|event\.head_commit|event\.after"
                      r"|event\.(?:\w+\.)*(?:\w+_)?sha|event\.(?:workflow_run|check_run|check_suite)\.(?:id|run_number|head_commit))\b"

@@ -11,6 +11,13 @@ use RookieOption\Contracts\RookieOptionRepositoryInterface;
  */
 class RookieOptionRepository extends \Database\BaseMysqliRepository implements RookieOptionRepositoryInterface
 {
+    protected function rewriteTableNames(string $query): string
+    {
+        // backlog#2688: Rookie options are IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     /**
      * @see RookieOptionRepositoryInterface::updatePlayerRookieOption()
      */

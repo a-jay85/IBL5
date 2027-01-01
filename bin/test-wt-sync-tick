@@ -664,7 +664,7 @@ assert_match "stale-lock: log written (tick proceeded)" "synced=" "$(cat "$LOG10
 
 # ── Test 11: cron-setup --print-schedule → Program under MAIN checkout ────────
 PLIST_OUT="$("$CRON_SETUP" --print-schedule 2>&1)"
-MAIN_WT_EXPECTED="$(git worktree list --porcelain | awk '/^worktree / && !f {print $2; f=1}')"
+MAIN_WT_EXPECTED="$(git worktree list --porcelain | awk '/^worktree / && !f {print $2; f=1}')"  # git-cwd-ok: expects the main checkout of the repo the test runs in
 assert_match "cron-setup: plist emitted" "<key>ProgramArguments</key>" "$PLIST_OUT"
 assert_match "cron-setup: argv is wrapped through /bin/bash -c" \
     '<string>/bin/bash</string>[[:space:]]*<string>-c</string>' "$(tr '\n' ' ' <<<"$PLIST_OUT")"

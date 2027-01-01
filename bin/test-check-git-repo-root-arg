@@ -1,0 +1,864 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# Test harness for bin/check-git-repo-root-arg (backlog#2403).
+# No -e: one failing case must never hide another.
+#
+# Usage: bin/test-check-git-repo-root-arg [--list] [CASE...]
+#
+# Every fixture lives under a mktemp dir outside the repo. Fixtures are written
+# with quoted heredocs, so the harness holds deliberate bad forms in text only.
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GATE="$ROOT/bin/check-git-repo-root-arg"
+TMPD="$(mktemp -d)" || exit 2
+# Physical path: macOS temp paths are symlinks, and git prints the resolved one.
+WORK="$(cd "$TMPD" && pwd -P)" || exit 2
+trap 'rm -rf "$WORK"' EXIT
+export GIT_CEILING_DIRECTORIES="${WORK%/*}"
+
+CASES=(
+    occ1_one_arg_call
+    occ1_live_outside_repo
+    occ2_worktree_remove_no_c
+    occ2_wt_down_or_true
+    fixed_forms_pass
+    empty_repo_arg
+    option_values
+    word_boundaries
+    prose_and_quotes_pass
+    command_positions
+    local_wrappers
+    git_words
+    wrapper_option_values
+    arithmetic_substitution
+    heredoc_bodies
+    heredoc_body_marker
+    heredoc_in_quoted_subst
+    call_after_long_program
+    long_statements
+    statement_without_end
+    opt_out
+    opt_out_inside_block
+    opt_out_after_open_operator
+    shift_is_no_heredoc
+    all_mode
+    no_files_scanned
+    usage_errors
+    sync_branches_worktree
+    sync_branches_other_repo
+)
+
+RC=0
+OUT=""
+ERR=""
+CASE_FAIL=0
+CUR=""
+
+bad() {
+    CASE_FAIL=1
+    echo "FAIL $CUR: $1"
+}
+
+# capture CMD...  -- run CMD, capture rc and both streams
+capture() {
+    "$@" >"$WORK/stdout" 2>"$WORK/stderr"
+    RC=$?
+    OUT="$(<"$WORK/stdout")"
+    ERR="$(<"$WORK/stderr")"
+}
+
+# run_gate ARGS...  -- run the gate in the current directory
+run_gate() {
+    capture "$GATE" "$@"
+}
+
+want_rc() {
+    [ "$RC" -eq "$1" ] || bad "exit $RC, want $1 (stdout: $OUT; stderr: $ERR)"
+}
+
+# want_hit FILE LINE KIND
+want_hit() {
+    grep -qF -- "$1:$2: $3: " <<<"$OUT" || bad "stdout lacks hit '$1:$2: $3' (stdout: $OUT)"
+}
+
+want_hit_count() {
+    local n=0 line
+    while IFS= read -r line; do
+        [ -n "$line" ] && n=$((n + 1))
+    done <<<"$OUT"
+    [ "$n" -eq "$1" ] || bad "$n hit(s), want $1 (stdout: $OUT)"
+}
+
+mkrepo() {
+    git init -q -b master "$1"
+    git -C "$1" config commit.gpgsign false
+}
+
+commit_all() {
+    git -C "$1" add -A
+    git -C "$1" commit -qm "$2"
+}
+
+# fixture dir for a case, created fresh
+casedir() {
+    local d="$WORK/$1"
+    mkdir -p "$d"
+    printf '%s' "$d"
+}
+
+# in_dir DIR CMD...  -- capture CMD with DIR as cwd
+in_dir() {
+    local dir="$1"
+    shift
+    cd "$dir" || { bad "cannot cd to $dir"; return 0; }
+    capture "$@"
+    cd "$ROOT" || true
+}
+
+# copy the gate and both libraries into a fixture repo, so --all scans that repo
+copy_gate() {
+    mkdir -p "$1/bin/lib"
+    cp "$GATE" "$1/bin/check-git-repo-root-arg"
+    cp "$ROOT/bin/lib/git-repo-root-arg.py" "$ROOT/bin/lib/git-name-only-quoting.py" "$1/bin/lib/"
+}
+
+# ---------------------------------------------------------------- file-mode cases
+
+case_occ1_one_arg_call() {
+    local d
+    d="$(casedir occ1_one_arg_call)"
+    cat >"$d/wt-remove.sh" <<'FIX'
+#!/usr/bin/env bash
+WT_PATH=$(get_worktree_path "$NAME")
+FIX
+    in_dir "$d" "$GATE" wt-remove.sh
+    want_rc 1
+    want_hit wt-remove.sh 2 get_worktree_path-no-repo
+    want_hit_count 1
+}
+
+# The real function, not a fixture: with no repo argument it asks the cwd.
+case_occ1_live_outside_repo() {
+    local d
+    d="$(casedir occ1_live_outside_repo)"
+    mkdir -p "$d/lib" "$d/plain"
+    cp "$ROOT/bin/lib/wt-guards.sh" "$ROOT/bin/lib/gh-pr.sh" "$d/lib/"
+    mkrepo "$d/repo"
+    git -C "$d/repo" commit -q --allow-empty -m base
+    git -C "$d/repo" worktree add -q -b b "$d/wt-b"
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    in_dir "$d/plain" env -u REPO_ROOT "$BASH" -c 'source "$1"; get_worktree_path b' _ "$d/lib/wt-guards.sh"
+    want_rc 0
+    [ -z "$OUT" ] || bad "no-repo call printed '$OUT', want nothing"
+    grep -qF 'not a git repository' <<<"$ERR" || bad "stderr lacks 'not a git repository' (stderr: $ERR)"
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    in_dir "$d/plain" env -u REPO_ROOT "$BASH" -c 'source "$1"; get_worktree_path b "$2"' _ "$d/lib/wt-guards.sh" "$d/repo"
+    want_rc 0
+    [ "$OUT" = "$d/wt-b" ] || bad "repo call printed '$OUT', want '$d/wt-b' (stderr: $ERR)"
+}
+
+case_occ2_worktree_remove_no_c() {
+    local d
+    d="$(casedir occ2_worktree_remove_no_c)"
+    cat >"$d/rm.sh" <<'FIX'
+#!/usr/bin/env bash
+git worktree remove --force "$WT_PATH"
+FIX
+    in_dir "$d" "$GATE" rm.sh
+    want_rc 1
+    want_hit rm.sh 2 git-worktree-no-C
+    want_hit_count 1
+}
+
+# The redirect is not counted as the repo argument.
+case_occ2_wt_down_or_true() {
+    local d
+    d="$(casedir occ2_wt_down_or_true)"
+    cat >"$d/down.sh" <<'FIX'
+#!/usr/bin/env bash
+WT_PATH=$(get_worktree_path "$WORKTREE_NAME" 2>/dev/null) || true
+FIX
+    in_dir "$d" "$GATE" down.sh
+    want_rc 1
+    want_hit down.sh 2 get_worktree_path-no-repo
+    want_hit_count 1
+}
+
+case_fixed_forms_pass() {
+    local d
+    d="$(casedir fixed_forms_pass)"
+    cat >"$d/fixed.sh" <<'FIX'
+#!/usr/bin/env bash
+git -C "$R" worktree list
+git --git-dir="$D" worktree list
+git --git-dir "$D" worktree list
+git -c a=b -C "$R" worktree prune
+get_worktree_path "$N" "$R"
+FIX
+    in_dir "$d" "$GATE" fixed.sh
+    want_rc 0
+    want_hit_count 0
+}
+
+case_empty_repo_arg() {
+    local d
+    d="$(casedir empty_repo_arg)"
+    cat >"$d/empty.sh" <<'FIX'
+#!/usr/bin/env bash
+get_worktree_path "$N" ""
+FIX
+    in_dir "$d" "$GATE" empty.sh
+    want_rc 1
+    want_hit empty.sh 2 get_worktree_path-no-repo
+    want_hit_count 1
+}
+
+case_option_values() {
+    local d
+    d="$(casedir option_values)"
+    cat >"$d/opts.sh" <<'FIX'
+#!/usr/bin/env bash
+git -c a=b worktree list
+git -c worktree status
+git -C worktree status
+git branch worktree
+FIX
+    in_dir "$d" "$GATE" opts.sh
+    want_rc 1
+    want_hit opts.sh 2 git-worktree-no-C
+    want_hit_count 1
+}
+
+case_word_boundaries() {
+    local d
+    d="$(casedir word_boundaries)"
+    cat >"$d/words.sh" <<'FIX'
+#!/usr/bin/env bash
+get_worktree_path_for x
+my_git worktree list
+git worktrees
+command -v get_worktree_path
+FIX
+    in_dir "$d" "$GATE" words.sh
+    want_rc 0
+    want_hit_count 0
+}
+
+case_prose_and_quotes_pass() {
+    local d
+    d="$(casedir prose_and_quotes_pass)"
+    cat >"$d/prose.sh" <<'FIX'
+#!/usr/bin/env bash
+PROMPT='git worktree list then stop'
+echo "git worktree list failed"
+# git worktree remove "$p"
+cat <<'EOF'
+git worktree move) a b
+EOF
+cat <<EOF
+git worktree move) a b
+EOF
+get_worktree_path() {
+    local branch="$1"
+}
+get_worktree_path () {
+    local branch="$1"
+}
+get_worktree_path ( )
+{ :; }
+function get_worktree_path {
+    local branch="$1"
+}
+function get_worktree_path () { :; }
+FIX
+    in_dir "$d" "$GATE" prose.sh
+    want_rc 0
+    want_hit_count 0
+}
+
+# Each hit is reported on the line that holds the word git.
+case_command_positions() {
+    local d line
+    d="$(casedir command_positions)"
+    cat >"$d/pos.sh" <<'FIX'
+#!/usr/bin/env bash
+if ! git worktree prune; then :; fi
+true && git worktree prune
+x="$(git worktree list)"
+timeout 5 git worktree list
+y=$(git worktree list |
+    awk '{print $1}')
+git \
+    worktree list
+FIX
+    in_dir "$d" "$GATE" pos.sh
+    want_rc 1
+    for line in 2 3 4 5 6 8; do
+        want_hit pos.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 6
+}
+
+# Lines 2-9 run git behind a wrapper. Lines 10-13 name the repo or only print the words.
+case_local_wrappers() {
+    local d line
+    d="$(casedir local_wrappers)"
+    cat >"$d/wrap.sh" <<'FIX'
+#!/usr/bin/env bash
+_gc_do git worktree remove "$path"
+if ! _gc_do git worktree remove "$path"; then :; fi
+env git worktree list
+env -u REPO_ROOT A=b git worktree list
+eval git worktree prune
+env timeout 5 git worktree list
+timeout 5 env git worktree list
+_gc_do get_worktree_path "$N"
+_gc_do git -C "$R" worktree remove "$path"
+env A=b git --git-dir="$D" worktree list
+echo env git worktree list
+printf '%s' eval git worktree prune
+FIX
+    in_dir "$d" "$GATE" wrap.sh
+    want_rc 1
+    for line in 2 3 4 5 6 7 8; do
+        want_hit wrap.sh "$line" git-worktree-no-C
+    done
+    want_hit wrap.sh 9 get_worktree_path-no-repo
+    want_hit_count 8
+}
+
+# Lines 2-9 run git by path or through a variable. Lines 10-14 name the repo, or run
+# something else.
+case_git_words() {
+    local d line
+    d="$(casedir git_words)"
+    cat >"$d/word.sh" <<'FIX'
+#!/usr/bin/env bash
+"$GIT" worktree list
+${GIT:-git} worktree list
+/usr/bin/git worktree list
+"$BD_GIT" worktree list
+"${GIT_CMD}" worktree list
+"${TOOL:-/usr/bin/git}" worktree list
+x="$("$GIT" worktree list)"
+timeout 5 "$GIT" worktree list
+"$GIT" -C "$R" worktree list
+${GIT:-git} --git-dir="$D" worktree list
+/usr/bin/git -C "$R" worktree list
+"$DIGIT" worktree list
+"${GIT[@]}" worktree list
+FIX
+    in_dir "$d" "$GATE" word.sh
+    want_rc 1
+    for line in 2 3 4 5 6 7 8 9; do
+        want_hit word.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 8
+}
+
+# Lines 2-9 put an option value or a variable duration before git. Lines 10-14 name the
+# repo, or do not run git.
+case_wrapper_option_values() {
+    local d line
+    d="$(casedir wrapper_option_values)"
+    cat >"$d/opt.sh" <<'FIX'
+#!/usr/bin/env bash
+printf '%s' "$p" | xargs -I {} git worktree remove {}
+timeout -s KILL 5 git worktree list
+timeout "$T" git worktree list
+_gc_do timeout -k 5 "$T" git worktree list
+command -p git worktree list
+sudo -u bob git worktree list
+xargs -P "$N" -n 1 git worktree remove
+stdbuf -o L git worktree list
+printf '%s' "$p" | xargs -I {} git -C "$R" worktree remove {}
+timeout 5 echo git worktree list
+sudo -n echo git worktree list
+command -v git worktree
+echo timeout -s KILL 5 git worktree list
+FIX
+    in_dir "$d" "$GATE" opt.sh
+    want_rc 1
+    for line in 2 3 4 5 6 7 8 9; do
+        want_hit opt.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 8
+}
+
+case_arithmetic_substitution() {
+    local d line
+    d="$(casedir arithmetic_substitution)"
+    cat >"$d/arith.sh" <<'FIX'
+#!/usr/bin/env bash
+n=$(( $(git worktree list | wc -l) - 1 ))
+echo "left: $(( $(git worktree list | wc -l) - 1 ))"
+n=$(( 1 + $(( `git worktree list | wc -l` )) ))
+n=$(( $(git -C "$R" worktree list | wc -l) - 1 ))
+n=$(( $(git worktree list | wc -l) - 1 )) # git-cwd-ok: fixture, the caller's repo is meant
+echo '$(( $(git worktree list | wc -l) ))'
+n=$(( (a + 1) << 2 ))
+n=$(( $(echo $(( $(git worktree list | wc -l) ))) ))
+get_worktree_path () { get_worktree_path; }
+FIX
+    in_dir "$d" "$GATE" arith.sh
+    want_rc 1
+    for line in 2 3 4 9; do
+        want_hit arith.sh "$line" git-worktree-no-C
+    done
+    want_hit arith.sh 10 get_worktree_path-no-repo
+    want_hit_count 5
+}
+
+# Bash runs a $(...) in an unquoted body only. Lines 4, 5 and 26 are hits.
+case_heredoc_bodies() {
+    local d line
+    d="$(casedir heredoc_bodies)"
+    cat >"$d/body.sh" <<'FIX'
+#!/usr/bin/env bash
+cat <<EOF
+don't stop here
+$(git worktree list)
+`git worktree list`
+\$(git worktree list) and \`git worktree list\`
+$(git -C "$R" worktree list)
+git worktree list
+EOF
+cat <<'EOF'
+$(git worktree list)
+EOF
+cat <<"EOF"
+$(git worktree list)
+EOF
+cat <<\EOF
+$(git worktree list)
+EOF
+cat <<EOF # git-cwd-ok: fixture, the caller's repo is meant
+$(git worktree list)
+EOF
+cat <<'ONE' - <<-TWO
+$(git worktree list)
+ONE
+	first
+	$(git worktree list)
+	TWO
+FIX
+    in_dir "$d" "$GATE" body.sh
+    want_rc 1
+    for line in 4 5 26; do
+        want_hit body.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 3
+}
+
+# A marker inside a body covers its own line, if it gives a reason. Lines 5, 8, 9 and 11 are hits.
+case_heredoc_body_marker() {
+    local d line
+    d="$(casedir heredoc_body_marker)"
+    cat >"$d/marker.sh" <<'FIX'
+#!/usr/bin/env bash
+cat <<EOF
+$(git worktree list # git-cwd-ok: the caller's repo is meant
+)
+$(git worktree prune)
+EOF
+cat <<ONE - <<TWO
+$(git worktree list # git-cwd-ok:
+) $(git worktree prune)
+ONE
+$(git worktree list)
+$(git worktree prune # git-cwd-ok: the caller's repo is meant
+)
+TWO
+FIX
+    in_dir "$d" "$GATE" marker.sh
+    want_rc 1
+    for line in 5 8 9 11; do
+        want_hit marker.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 4
+}
+
+# A heredoc inside an open "$(" does not end the statement, so the closing )" is not read as
+# the start of a string that hides the next call. Lines 5, 9, 12, 21 and 25 are hits.
+case_heredoc_in_quoted_subst() {
+    local d line
+    d="$(casedir heredoc_in_quoted_subst)"
+    cat >"$d/quoted.sh" <<'FIX'
+x="$(cat <<'E'
+hi, don't stop
+E
+)"
+git worktree remove "$p"
+NOTE="first line
+second line"
+y="$(git -C "$R" log <<E
+$(git worktree prune)
+E
+)"
+git worktree list
+NOTE="git worktree list
+second line"
+z="$(cat <<'A'; cat \
+  <<'B'
+git worktree list
+A
+git worktree list
+B
+git worktree list)" # the call after both bodies is code
+w="$(cat "$(cat <<'A'
+"
+A
+git worktree list)" <<'B'
+git worktree list
+B
+)"
+v="$(cat <<'E'
+git worktree list
+E
+git worktree list)" # git-cwd-ok: fixture, the caller's repo is meant
+FIX
+    in_dir "$d" "$GATE" quoted.sh
+    want_rc 1
+    for line in 5 9 12 21 25; do
+        want_hit quoted.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 5
+}
+
+# The quoted program is longer than the scanner's join limit, so the scanner loses
+# track of the quoting. The call on the line after it must still be reported.
+case_call_after_long_program() {
+    local d i
+    d="$(casedir call_after_long_program)"
+    {
+        printf '%s\n' '#!/usr/bin/env bash' "awk '"
+        for ((i = 0; i < 23; i++)); do
+            printf '%s\n' '    /x/ { print }'
+        done
+        printf '%s\n' "' \"\$FILE\"" 'git worktree list'
+    } >"$d/long.sh"
+    in_dir "$d" "$GATE" long.sh
+    want_rc 1
+    want_hit long.sh 27 git-worktree-no-C
+    want_hit_count 1
+}
+
+# A statement longer than the shared scanner's join limit still reads as one statement.
+case_long_statements() {
+    local d i
+    d="$(casedir long_statements)"
+    {
+        printf '%s\n' '#!/usr/bin/env bash' "p=\"\$(git worktree list --porcelain | awk '"
+        for ((i = 0; i < 22; i++)); do
+            printf '%s\n' '    /x/ { print }'
+        done
+        printf '%s\n' "')\" # git-cwd-ok: the caller's repo is meant" "PROMPT='"
+        for ((i = 0; i < 22; i++)); do
+            printf '%s\n' 'git worktree list shows the checkouts.'
+        done
+        printf '%s\n' "'"
+    } >"$d/pass.sh"
+    in_dir "$d" "$GATE" pass.sh
+    want_rc 0
+    want_hit_count 0
+
+    # The same awk call without the marker is still a hit.
+    sed 's/ # git-cwd-ok:.*//' "$d/pass.sh" >"$d/hit.sh"
+    in_dir "$d" "$GATE" hit.sh
+    want_rc 1
+    want_hit hit.sh 2 git-worktree-no-C
+    want_hit_count 1
+}
+
+# A quote that never closes: each line stands alone, and a marker covers its own line only.
+case_statement_without_end() {
+    local d i
+    d="$(casedir statement_without_end)"
+    {
+        printf '%s\n' '#!/usr/bin/env bash' 'x="$(' \
+            'git worktree list # git-cwd-ok: fixture' 'git worktree list'
+        for ((i = 0; i < 400; i++)); do
+            printf '%s\n' 'echo x'
+        done
+    } >"$d/open.sh"
+    in_dir "$d" "$GATE" open.sh
+    want_rc 1
+    want_hit open.sh 4 git-worktree-no-C
+    want_hit_count 1
+}
+
+# Lines 2 and 7-9 are opted out. Lines 3 (empty reason), 4 (marker on the next
+# line) and 6 (marker inside a string) are hits.
+case_opt_out() {
+    local d line
+    d="$(casedir opt_out)"
+    cat >"$d/opt.sh" <<'FIX'
+#!/usr/bin/env bash
+git worktree list # git-cwd-ok: fixture, the caller's repo is meant
+git worktree list # git-cwd-ok:
+git worktree list
+# git-cwd-ok: x
+echo "# git-cwd-ok: x"; git worktree list
+p="$(git worktree list --porcelain | awk '
+    /^worktree / { print $2 }
+')" # git-cwd-ok: fixture, multi-line statement
+FIX
+    in_dir "$d" "$GATE" opt.sh
+    want_rc 1
+    for line in 3 4 6; do
+        want_hit opt.sh "$line" git-worktree-no-C
+    done
+    want_hit_count 3
+}
+
+# A marker inside a block covers its own line. Only the marker that ends the block covers it all.
+case_opt_out_inside_block() {
+    local d
+    d="$(casedir opt_out_inside_block)"
+    cat >"$d/block.sh" <<'FIX'
+#!/usr/bin/env bash
+(
+  git worktree list  # git-cwd-ok: subshell cds first
+  cd /tmp
+  git worktree remove --force "$other"
+)
+out=$(
+  git worktree list  # git-cwd-ok: fixture
+  git worktree prune
+)
+(
+  git worktree list
+  git worktree prune
+)  # git-cwd-ok: fixture, the whole block
+FIX
+    in_dir "$d" "$GATE" block.sh
+    want_rc 1
+    want_hit block.sh 5 git-worktree-no-C
+    want_hit block.sh 9 git-worktree-no-C
+    want_hit_count 2
+}
+
+# A line that ends in |, |&, && or || goes on, so the marker at the real end covers it.
+# A marker after a finished statement still covers only its own.
+case_opt_out_after_open_operator() {
+    local d op
+    d="$(casedir opt_out_after_open_operator)"
+    for op in '|' '|&' '&&' '||'; do
+        printf '%s\n' '#!/usr/bin/env bash' "git worktree list --porcelain $op" '' '  # a note' \
+            '  cat  # git-cwd-ok: fixture' >"$d/open.sh"
+        in_dir "$d" "$GATE" open.sh
+        want_rc 0
+    done
+    printf '%s\n' '#!/usr/bin/env bash' 'git worktree list |' '  cat' 'git worktree prune &' \
+        'true  # git-cwd-ok: fixture' 'git worktree list "|"' 'true  # git-cwd-ok: fixture' >"$d/ends.sh"
+    in_dir "$d" "$GATE" ends.sh
+    want_rc 1
+    want_hit ends.sh 2 git-worktree-no-C
+    want_hit ends.sh 4 git-worktree-no-C
+    want_hit ends.sh 6 git-worktree-no-C
+    want_hit_count 3
+}
+
+# << inside (( )) shifts bits. It opens no heredoc, so the lines after it are code.
+case_shift_is_no_heredoc() {
+    local d
+    d="$(casedir shift_is_no_heredoc)"
+    cat >"$d/shift.sh" <<'FIX'
+#!/usr/bin/env bash
+if (( flags << shift )); then :; fi
+git worktree list
+shift
+for ((i = 1 << (n << two); i > 0; i--)); do
+  git worktree prune
+two
+done
+( (cat <<EOF) )
+git worktree list
+EOF
+((cat <<EOF) )
+git worktree list
+EOF
+FIX
+    in_dir "$d" "$GATE" shift.sh
+    want_rc 1
+    want_hit shift.sh 3 git-worktree-no-C
+    want_hit shift.sh 6 git-worktree-no-C
+    want_hit_count 2
+}
+
+case_no_files_scanned() {
+    local d
+    d="$(casedir no_files_scanned)"
+    printf '%s\n' 'git worktree list' >"$d/notes.txt"
+    in_dir "$d" "$GATE" notes.txt
+    want_rc 2
+    [ -z "$OUT" ] || bad "stdout '$OUT', want empty"
+}
+
+# ---------------------------------------------------------------- all-mode and usage
+
+case_all_mode() {
+    local d f
+    d="$(casedir all_mode)"
+    mkrepo "$d/repo"
+    mkdir -p "$d/plain" "$d/repo/bin/x/fixtures"
+    copy_gate "$d/repo"
+    for f in bin/foo bin/test-foo bin/lib/test-foo bin/x/fixtures/y; do
+        cat >"$d/repo/$f" <<'FIX'
+#!/usr/bin/env bash
+git worktree list
+FIX
+    done
+    printf '%s\n' 'git worktree list' >"$d/repo/bin/notes.md"
+    printf '%s\n' '# shellcheck shell=bash' 'git worktree list' >"$d/repo/bin/lib-sourced"
+    commit_all "$d/repo" base
+    cp "$d/repo/bin/foo" "$d/repo/bin/loose"
+    in_dir "$d/plain" "$d/repo/bin/check-git-repo-root-arg" --all
+    want_rc 1
+    want_hit bin/foo 2 git-worktree-no-C
+    want_hit bin/lib-sourced 2 git-worktree-no-C
+    want_hit_count 2
+}
+
+case_usage_errors() {
+    local d
+    d="$(casedir usage_errors)"
+    mkrepo "$d/repo"
+    copy_gate "$d/repo"
+    commit_all "$d/repo" base
+    printf '%s\n' '#!/usr/bin/env bash' 'echo ok' >"$d/x.sh"
+    in_dir "$d" "$GATE"
+    want_rc 2
+    in_dir "$d" "$GATE" --stats
+    want_rc 2
+    in_dir "$d" "$GATE" --all x.sh
+    want_rc 2
+    in_dir "$d" "$GATE" missing.sh
+    want_rc 2
+    in_dir "$d/repo" "$d/repo/bin/check-git-repo-root-arg" --all
+    want_rc 0
+    in_dir "$d/repo" "$d/repo/bin/check-git-repo-root-arg" --since=HEAD --all
+    want_rc 2
+}
+
+# ---------------------------------------------------------------- sync-branches
+
+# Characterizes bin/sync-branches: a worktree branch one published commit behind
+# is brought up to date without rewriting published history.
+case_sync_branches_worktree() {
+    local d main old
+    d="$(casedir sync_branches_worktree)"
+    main="$d/main"
+    git init -q --bare -b master "$d/origin.git"
+    mkrepo "$main"
+    git -C "$main" remote add origin "$d/origin.git"
+    mkdir -p "$main/bin"
+    cp "$ROOT/bin/sync-branches" "$main/bin/"
+    cp -R "$ROOT/bin/lib" "$main/bin/lib"
+    commit_all "$main" base
+    git -C "$main" push -q origin master
+    git -C "$main" branch feat
+    git -C "$main" push -q origin feat
+    git -C "$main" worktree add -q "$d/feat-wt" feat
+    old="$(git -C "$main" rev-parse feat)"
+
+    git clone -q "$d/origin.git" "$d/other"
+    git -C "$d/other" config commit.gpgsign false
+    git -C "$d/other" checkout -q feat
+    git -C "$d/other" commit -q --allow-empty -m ahead
+    git -C "$d/other" push -q origin feat
+
+    # LAUNCHCTL_CMD=true: no live post-plan run, so the worktree is not in use.
+    in_dir "$main" env LAUNCHCTL_CMD=true "$main/bin/sync-branches"
+    # ((SYNCED++)) under set -e exits 1 when the counter is 0. That pre-existing bug is left
+    # alone: fixed, the script would reset every diverged branch in one run.
+    [ "$RC" -le 1 ] || bad "exit $RC, want 0 or 1 (output: $OUT)"
+    grep -qF 'reset   feat (worktree)' <<<"$OUT" || bad "stdout lacks 'reset   feat (worktree)' (stdout: $OUT; stderr: $ERR)"
+    [ "$(git -C "$main" rev-parse feat)" != "$old" ] || bad "feat did not move off $old (stdout: $OUT)"
+    git -C "$main" merge-base --is-ancestor origin/feat feat || bad "feat lacks origin/feat (stdout: $OUT)"
+    git -C "$main" merge-base --is-ancestor "$old" feat || bad "old published feat $old is no ancestor of feat"
+}
+
+# Run from another repo, the script would read that repo's branches and reset the
+# worktrees of its own repo, dropping unpushed commits there. It must refuse.
+case_sync_branches_other_repo() {
+    local d main other before
+    d="$(casedir sync_branches_other_repo)"
+    main="$d/main"
+    other="$d/other"
+    git init -q --bare -b master "$d/origin.git"
+    mkrepo "$main"
+    git -C "$main" remote add origin "$d/origin.git"
+    mkdir -p "$main/bin"
+    cp "$ROOT/bin/sync-branches" "$main/bin/"
+    cp -R "$ROOT/bin/lib" "$main/bin/lib"
+    commit_all "$main" base
+    git -C "$main" push -q origin master
+    git -C "$main" commit -q --allow-empty -m unpushed
+    before="$(git -C "$main" rev-parse master)"
+
+    git init -q --bare -b master "$d/other-origin.git"
+    mkrepo "$other"
+    git -C "$other" remote add origin "$d/other-origin.git"
+    git -C "$other" commit -q --allow-empty -m base
+    git -C "$other" push -q origin master
+    git -C "$other" commit -q --allow-empty -m local
+    git -C "$other" checkout -q -b side
+
+    in_dir "$other" env LAUNCHCTL_CMD=true "$main/bin/sync-branches"
+    want_rc 2
+    grep -qF 'run this from inside' <<<"$ERR" || bad "stderr lacks 'run this from inside' (stderr: $ERR)"
+    [ "$(git -C "$main" rev-parse master)" = "$before" ] || bad "main master moved off $before (stdout: $OUT)"
+}
+
+# ---------------------------------------------------------------- driver
+
+if [ "${1:-}" = "--list" ]; then
+    printf '%s\n' "${CASES[@]}"
+    exit 0
+fi
+
+SELECTED=("$@")
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+    SELECTED=("${CASES[@]}")
+fi
+
+for c in "${SELECTED[@]}"; do
+    found=0
+    for known in "${CASES[@]}"; do
+        [ "$known" = "$c" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "unknown case: $c" >&2
+        exit 2
+    fi
+done
+
+FAILED=0
+for c in "${SELECTED[@]}"; do
+    CUR="$c"
+    CASE_FAIL=0
+    if [ ! -x "$GATE" ]; then
+        bad "gate missing"
+    else
+        "case_$c"
+    fi
+    if [ "$CASE_FAIL" -eq 0 ]; then
+        echo "ok $c"
+    else
+        FAILED=$((FAILED + 1))
+    fi
+done
+
+if [ "$FAILED" -gt 0 ]; then
+    echo "$FAILED case(s) failed" >&2
+    exit 1
+fi
+exit 0

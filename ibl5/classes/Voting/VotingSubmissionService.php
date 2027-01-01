@@ -27,6 +27,10 @@ class VotingSubmissionService implements VotingSubmissionServiceInterface
      */
     private \Psr\Log\LoggerInterface $logger;
 
+    private readonly \League\LeagueContext $leagueContext;
+
+    private const OLYMPICS_REFUSAL = 'Voting is not available in the Olympics.';
+
     /** @var array<string, string> EOY category code => display label (with article) */
     private const EOY_CATEGORIES = [
         'MVP' => 'an MVP',
@@ -54,8 +58,10 @@ class VotingSubmissionService implements VotingSubmissionServiceInterface
     public function __construct(
         private readonly VotingRepositoryInterface $repository,
         ?\Psr\Log\LoggerInterface $logger = null,
+        ?\League\LeagueContext $leagueContext = null,
     ) {
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('audit');
+        $this->leagueContext = $leagueContext ?? new \League\LeagueContext();
     }
 
     /**
@@ -65,6 +71,11 @@ class VotingSubmissionService implements VotingSubmissionServiceInterface
      */
     public function submitEoyVote(string $teamName, array $ballot): SubmissionResult
     {
+        // backlog#2688: voting is IBL-only. Refuse before any write.
+        if ($this->leagueContext->isOlympics()) {
+            return SubmissionResult::withErrors([self::OLYMPICS_REFUSAL]);
+        }
+
         $errors = [];
 
         $this->validateEoySelfVotes($teamName, $ballot, $errors);
@@ -94,6 +105,11 @@ class VotingSubmissionService implements VotingSubmissionServiceInterface
      */
     public function submitAsgVote(string $teamName, array $ballot, array $rawPostCategories): SubmissionResult
     {
+        // backlog#2688: voting is IBL-only. Refuse before any write.
+        if ($this->leagueContext->isOlympics()) {
+            return SubmissionResult::withErrors([self::OLYMPICS_REFUSAL]);
+        }
+
         $errors = [];
 
         $this->validateAsgSelfVotes($teamName, $ballot, $errors);

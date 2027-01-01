@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+#
+# bin/check-git-repo-root-arg: keep cwd-dependent worktree lookups out of bin/ (backlog#2403).
+#
+# Any script under bin/ can be started by absolute path from any directory. A git worktree
+# call that names no repo then asks whatever repo the caller happens to stand in, or fails
+# outside a repo. The gate flags two shapes:
+#   - a git call whose subcommand is "worktree" and that passes neither -C nor --git-dir
+#     (kind git-worktree-no-C);
+#   - a get_worktree_path call with no repo argument, or an empty one, so the function
+#     uses the caller's $REPO_ROOT, or the cwd when that is unset (kind get_worktree_path-no-repo).
+#
+# Opt-out: when a script means the caller's cwd, end the statement with
+# "# git-cwd-ok: <reason>". A marker on an earlier line of the statement covers that line
+# only. An empty reason is a hit. CI runs --all, which reads no test harness and no workflow.
+# A marker there is a note for readers, and is checked only when you name that file.
+#
+# Scope: --all scans every tracked shell script under bin/, with test harnesses (bin/test-*),
+# fixtures/ and tests/ paths left out: they hold deliberate bad forms. FILE mode scans the
+# given shell files whole.
+#
+# A $(...) inside $((...)) or inside an unquoted heredoc body is live code and is read.
+# So is a git call by path or through a variable named for git ("$GIT", "$BD_GIT",
+# "${GIT:-git}"), and a call behind _gc_do, env, eval, timeout, xargs and the like.
+#
+# Known misses: Python argv lists, bash -c '...', trap '...' and eval '...' strings,
+# git "$OPTS" worktree, git held in an array or in a variable with another name, any -C value, even ".", which counts as naming the repo, a
+# call in a long statement that the scanner misreads as balanced, a call behind any other
+# wrapper function, a call after a leading redirect (2>/dev/null git worktree list), a call after
+# a wrapper argument held in a variable (env "${ENVS[@]}" git worktree list), and the text of a script written out by a heredoc (such as the
+# RUNNER_EOF blocks in bin/plan-now), which looks the same as prose.
+#
+# gate-backtest-argv: --all
+# gate-backtest-reads: bin/*
+#
+# Bash 4+ (see .claude/rules/shell-portability.md). The matcher is bin/lib/git-repo-root-arg.py.
+#
+# Exit codes: 0 = pass, 1 = hit found, 2 = usage or git error, or no shell file scanned.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LIB="$ROOT/bin/lib/git-repo-root-arg.py"
+
+USAGE="usage: bin/check-git-repo-root-arg [--stats] (--all | FILE...)"
+
+usage() {
+    echo "$USAGE"
+}
+
+usage_error() {
+    echo "$1" >&2
+    exit 2
+}
+
+ALL=0
+STATS=0
+FILES=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --all) ALL=1 ;;
+        --stats) STATS=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) usage_error "unknown option: $1" ;;
+        *) FILES+=("$1") ;;
+    esac
+    shift
+done
+
+if [ "$ALL" -eq 1 ] && [ "${#FILES[@]}" -gt 0 ]; then
+    usage_error "--all and FILE arguments are exclusive"
+fi
+if [ "$ALL" -eq 0 ] && [ "${#FILES[@]}" -eq 0 ]; then
+    usage_error "$USAGE"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+: >"$TMP/manifest"
+
+if [ "$ALL" -eq 1 ]; then
+    git -C "$ROOT" ls-files -z -- bin ':(exclude)bin/test-*' ':(exclude)bin/*/test-*' \
+        ':(exclude)*/fixtures/*' ':(exclude)*/tests/*' >"$TMP/names" || usage_error "git ls-files failed"
+    while IFS= read -r -d '' f; do
+        [ ! -L "$ROOT/$f" ] || continue
+        [ -f "$ROOT/$f" ] || continue
+        printf '%s\0%s\0' "$f" "$ROOT/$f" >>"$TMP/manifest"
+    done <"$TMP/names"
+else
+    for f in "${FILES[@]}"; do
+        [ -f "$f" ] || usage_error "no such file: $f"
+        printf '%s\0%s\0' "$f" "$f" >>"$TMP/manifest"
+    done
+fi
+
+PYARGS=()
+if [ "$STATS" -eq 1 ]; then
+    PYARGS+=(--stats)
+fi
+rc=0
+python3 -I "$LIB" --manifest "$TMP/manifest" ${PYARGS[@]+"${PYARGS[@]}"} || rc=$?
+exit "$rc"

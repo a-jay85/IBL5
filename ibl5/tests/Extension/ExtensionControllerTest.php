@@ -7,6 +7,7 @@ namespace Tests\Extension;
 use Extension\Contracts\ExtensionProcessorInterface;
 use Extension\ExtensionController;
 use League\League;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -282,5 +283,54 @@ final class ExtensionControllerTest extends TestCase
             'discordNotificationSent' => false,
             'discordChannel' => '',
         ];
+    }
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
+    }
+
+    /**
+     * The team lookups must not run: the Olympics team table has no gm_username, and
+     * its ids do not match the Team page. So the refusal comes first, for any posted team.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function postedTeams(): array
+    {
+        return ['own team' => ['Boston'], 'foreign team' => ['Chicago']];
+    }
+
+    #[DataProvider('postedTeams')]
+    public function testOlympicsContextRefusesBeforeAnyLookup(string $postedTeam): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::never())->method('processExtension');
+        $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
+        $teams->expects(self::never())->method('getTeamnameFromUsername');
+        $teams->expects(self::never())->method('getTidFromTeamname');
+        $controller = new ExtensionController($teams, $processor, $this->leagueContextStub(true));
+
+        $result = $this->submit($controller, ['teamName' => $postedTeam]);
+
+        self::assertSame(
+            '/ibl5/modules.php?name=Player&pa=negotiate&result=extension_error&msg='
+                . rawurlencode('Contract extensions are not available in the Olympics.'),
+            $result,
+        );
+    }
+
+    public function testIblContextReachesProcessor(): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::once())
+            ->method('processExtension')
+            ->willReturn(['success' => false, 'error' => 'x']);
+        $controller = new ExtensionController($this->teams('Boston'), $processor, $this->leagueContextStub(false));
+
+        $this->submit($controller, ['teamName' => 'Boston']);
     }
 }

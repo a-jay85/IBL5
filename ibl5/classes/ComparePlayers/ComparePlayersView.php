@@ -40,14 +40,14 @@ class ComparePlayersView implements ComparePlayersViewInterface
         $output .= '<form action="modules.php?name=ComparePlayers" method="POST" class="d-card d-card-border bg-base-200 p-4 mb-6">';
         $output .= '<div class="flex flex-wrap items-center justify-center gap-4">';
 
-        $output .= '<div class="flex items-center gap-2">';
+        $output .= '<div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">';
         $output .= '<label class="d-label" for="Player1">Player 1</label>';
-        $output .= '<input type="text" name="Player1" id="Player1" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off">';
+        $output .= '<input type="text" name="Player1" id="Player1" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off">';
         $output .= '</div>';
 
-        $output .= '<div class="flex items-center gap-2">';
+        $output .= '<div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">';
         $output .= '<label class="d-label" for="Player2">Player 2</label>';
-        $output .= '<input type="text" name="Player2" id="Player2" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off">';
+        $output .= '<input type="text" name="Player2" id="Player2" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off">';
         $output .= '</div>';
 
         $output .= '<button type="submit" class="d-btn d-btn-primary">Compare</button>';

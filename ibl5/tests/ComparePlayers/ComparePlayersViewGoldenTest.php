@@ -56,7 +56,7 @@ class ComparePlayersViewGoldenTest extends TestCase
     /**
      * Pins the daisyUI form classes byte for byte.
      *
-     * Mutation: change `w-40` to `w-48` on the Player2 input.
+     * Mutation: change `md:w-80` to `md:w-40` on the Player2 input.
      */
     public function testRenderSearchFormMatchesGoldenMarkup(): void
     {
@@ -64,11 +64,11 @@ class ComparePlayersViewGoldenTest extends TestCase
 
         $this->assertSame(self::flat(<<<'HTML'
 <h1 class="ibl-title">Compare Players</h1>
-<form action="modules.php?name=ComparePlayers" method="POST" class="d-card d-card-border bg-base-200 p-4 mb-6"><div class="flex flex-wrap items-center justify-center gap-4"><div class="flex items-center gap-2">
+<form action="modules.php?name=ComparePlayers" method="POST" class="d-card d-card-border bg-base-200 p-4 mb-6"><div class="flex flex-wrap items-center justify-center gap-4"><div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">
 <label class="d-label" for="Player1">Player 1</label>
-<input type="text" name="Player1" id="Player1" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off"></div><div class="flex items-center gap-2">
+<input type="text" name="Player1" id="Player1" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off"></div><div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">
 <label class="d-label" for="Player2">Player 2</label>
-<input type="text" name="Player2" id="Player2" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off"></div>
+<input type="text" name="Player2" id="Player2" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off"></div>
 <button type="submit" class="d-btn d-btn-primary">Compare</button></div>
 </form>
 <datalist id="player-names">
@@ -85,11 +85,11 @@ HTML), $html);
 
         $this->assertSame(self::flat(<<<'HTML'
 <h1 class="ibl-title">Compare Players</h1>
-<form action="modules.php?name=ComparePlayers" method="POST" class="d-card d-card-border bg-base-200 p-4 mb-6"><div class="flex flex-wrap items-center justify-center gap-4"><div class="flex items-center gap-2">
+<form action="modules.php?name=ComparePlayers" method="POST" class="d-card d-card-border bg-base-200 p-4 mb-6"><div class="flex flex-wrap items-center justify-center gap-4"><div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">
 <label class="d-label" for="Player1">Player 1</label>
-<input type="text" name="Player1" id="Player1" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off"></div><div class="flex items-center gap-2">
+<input type="text" name="Player1" id="Player1" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off"></div><div class="flex w-full flex-col gap-2 md:w-auto md:flex-row md:items-center">
 <label class="d-label" for="Player2">Player 2</label>
-<input type="text" name="Player2" id="Player2" class="d-input w-40" list="player-names" placeholder="Search player..." autocomplete="off"></div>
+<input type="text" name="Player2" id="Player2" class="d-input w-full md:w-80" list="player-names" placeholder="Search player..." autocomplete="off"></div>
 <button type="submit" class="d-btn d-btn-primary">Compare</button></div>
 </form>
 <datalist id="player-names">

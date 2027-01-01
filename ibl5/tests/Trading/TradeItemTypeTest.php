@@ -4,24 +4,28 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Trading\TradeItemType;
 
 class TradeItemTypeTest extends TestCase
 {
-    public function testDraftPickValue(): void
+    #[DataProvider('backedValueProvider')]
+    public function testBackedValue(string $expected, TradeItemType $type): void
     {
-        $this->assertSame('0', TradeItemType::DraftPick->value);
+        $this->assertSame($expected, $type->value);
     }
 
-    public function testPlayerValue(): void
+    /**
+     * @return array<string, array{string, TradeItemType}>
+     */
+    public static function backedValueProvider(): array
     {
-        $this->assertSame('1', TradeItemType::Player->value);
-    }
-
-    public function testCashValue(): void
-    {
-        $this->assertSame('cash', TradeItemType::Cash->value);
+        return [
+            'draft pick' => ['0', TradeItemType::DraftPick],
+            'player' => ['1', TradeItemType::Player],
+            'cash' => ['cash', TradeItemType::Cash],
+        ];
     }
 
     public function testFromFormIntPick(): void

@@ -184,7 +184,8 @@ final class CheckMasterCiGreenCliTest extends TestCase
         $script .= "if [[ \"\$1\" == \"auth\" && \"\$2\" == \"status\" ]]; then\n";
         $script .= "    exit $authExitCode\n";
         $script .= "fi\n";
-        $script .= "exit 1\n";
+        // gh exits 4 on any other command when nobody is logged in.
+        $script .= "exit 4\n";
         file_put_contents($this->shimDir . '/gh', $script);
         chmod($this->shimDir . '/gh', 0755);
     }

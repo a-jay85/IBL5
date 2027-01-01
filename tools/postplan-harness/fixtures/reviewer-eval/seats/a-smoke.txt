@@ -1,0 +1,47 @@
+I reviewed the PR. The fix works on reading the code. I found 2 problems with the words on the page. I ran no tests and changed no files.
+
+## 1. Architectural fitness (does the code sit in the right place)
+No issues. The query is in the Repository, the text is in the View, and the new save step takes the season phase through its constructor.
+
+## 2. Bug detection
+
+**2a. The page can say "playoffs ratings" when the numbers are something else.**
+`ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php:90`
+
+The page compares against old ratings. If there is no playoffs save, it uses the `end-of-season` or `mid-season` save. The text still says "last playoffs ratings from {year}".
+
+It breaks for a year that only has an `end-of-season` or `mid-season` row. The View is never told which save was used. Fix: pass the save's name to the View and word the text from it.
+
+severity: important · pre-existing: no · bug class: ui-label-contradicts-data-source · other instances: none
+
+↳ Deeper: `TrainingCampRatingsDiffRepository.php:29-54` and the `render()` signature in the View. Changed: no (the fallbacks are real and `render()` gets no save name).
+
+Wrong if: the View already gets the save name. Tested: `TrainingCampRatingsDiffView::render(?int $baselineYear, array $rows, string $filterStatus)` → it does not.
+
+**2b. The "no data" message leaves out `mid-season`.**
+`ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php:62`
+
+It says a playoffs or end-of-season save is needed. A `mid-season` save also works. No input breaks the page. The message is just incomplete. Fix: add `mid-season` to the sentence.
+
+severity: nit · pre-existing: no · bug class: ui-label-contradicts-data-source · other instances: ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php:90
+
+↳ Deeper: `TrainingCampRatingsDiffRepository.php:29-54`. Changed: no (`mid-season` is in the accepted list).
+
+Wrong if: `mid-season` is not accepted as a fallback. Tested: `TrainingCampRatingsDiffRepository.php:29-54` → it is accepted.
+
+## 3. Database performance
+No issues. The queries use the `season_year` index, and the join matches the unique key, so players don't show up twice. The "which save" query runs twice per page load from lines this PR did not change. The cost is tiny.
+
+## 5. Code comments
+No conflicts found. The Service and Repository comments list the same fallback order as the query. The new comment in `SnapshotPlrStep.php` matches the code, and the preseason cleanup only deletes `mid-season` rows.
+
+## What I could not confirm
+- **Tests.** I ran none. This copy is read-only.
+- **Line 62.** I'm not sure this PR changed it. If it didn't, 2b is `pre-existing: yes`.
+- **Test seed data.** I saw snapshot inserts in `ci-seed.sql`. I did not check that they are `finals` rows for 2025.
+- **History refresh.** `RefreshIblHistStep.php:152` seems to rank `playoffs` last (`ELSE 99`). I expect no harm, because the same run saves matching data under a higher-ranked name. I did not test it.
+- **Timing.** The `playoffs` save only happens if the updater runs during the Playoffs phase, after the last game. The code can't show whether admins do that.
+- **Bulk imports and player ID lookup.** I did not check the save names bulk imports use. I did not read the queries in `PlayerIdResolver.php`.
+- **Bug class list.** I did not read `ibl5/docs/retrospective-class-registry.md`, so the bug class name is my own.
+
+**What you do now:** fix 2a before merging. 2b is a one-line extra.

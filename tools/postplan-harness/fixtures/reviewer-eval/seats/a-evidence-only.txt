@@ -1,0 +1,30 @@
+Agent A review of PR 1276 at `c178f35e1b`: no findings in any section. The `perf:` title means the root-cause check does not apply.
+
+1. **Architectural fitness: no issues.**
+   - The change stays inside `ibl5/classes/RecordHolders/RecordHoldersRepository.php` and its integration test, so the query stays in the Repository layer. The result shape is unchanged.
+   - `id`, `game_type`, `game_ast`, `game_stl` and `game_blk` match the schema after migration 121. The baseline's camelCase names are superseded by that migration.
+   - The scope is clean at two files.
+
+2. **Bug detection: no issues.**
+   - **Candidate set is complete.** A row needs 4 of 5 categories at 10 or more, and only points and rebounds fall outside {ast, stl, blk}. So every qualifying row has at least 2 of those three and appears in the UNION.
+   - **`game_type` filter drops nothing.** The generated expression yields only 0, 1, 2 or 3 (`ibl5/migrations/121_snake_case_boxscore_and_schedule_columns.sql`).
+   - **No duplicate rows.** UNION dedups the ids, and the join is on `id`.
+   - **Olympics context works.** `rewriteTableNames` replaces every occurrence of a backticked table name, so all three CTE legs are rewritten.
+   - **Tests match their comments.** The stated point and rebound totals are correct, and the named arguments match the `insertPlayerBoxscoreRow` signature. Team id 40 is above `MAX_REAL_TEAMID` (28).
+
+3. **Database performance: no issues.**
+   - `idx_gt_ast`, `idx_gt_stl` and `idx_gt_blk` on `(game_type, <stat>)` are recreated by migration 121. My grep of the other migrations (excluding 000, 008, 043 and 045, which predate it) found no later drop.
+   - Each CTE leg selects only `id`, which InnoDB carries in secondary indexes, so the legs can be index-only.
+   - The method adds no N+1 pattern or new unbounded fetch.
+
+4. **Git history: no issues.**
+   - I checked `git log --oneline -10` for both changed PHP files.
+   - Recent commits include the table-name rewrite change (#894), backtick enforcement (#737), the column renames (#643, #642) and SQL interpolation cleanup (#1203). The diff is consistent with those subjects. I compared subjects only and did not read their diffs.
+
+5. **Code comments: no issues.**
+   - The new SQL comment's completeness, tautology and dedup claims hold, as checked in Section 2.
+   - The `SEASON_YEAR_EXPRESSION` usage next to the change is untouched.
+
+**Not confirmed**
+- I ran no tests, so I have not seen the new integration tests pass.
+- I ran no `EXPLAIN`, so the comment's claim that each leg gets an index range scan, and the actual speed-up, are unmeasured.

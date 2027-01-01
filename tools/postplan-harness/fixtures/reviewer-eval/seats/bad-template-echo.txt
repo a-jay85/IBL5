@@ -1,0 +1,1 @@
+severity: important|nit · pre-existing: yes|no · bug class: <kebab-case> · other instances: <file:line, ...|none>

@@ -564,14 +564,17 @@ else
   # P3: must use secrets.CI_PAT and must not fall back to GITHUB_TOKEN or
   # github.token. A GITHUB_TOKEN push does not start downstream workflows —
   # the ref says shipped while the site is unchanged.
+  # One exact line is allowed: `GH_TOKEN: ${{ github.token }}`, which only reads
+  # check-runs on the job token's own API quota (backlog#2552). The push uses the
+  # checkout step's `token:`, so that line must still be CI_PAT.
   if ! grep -q 'secrets\.CI_PAT' "$pp_file"; then
     echo "composite-contracts: promote-to-production (P3) — secrets.CI_PAT absent; a GITHUB_TOKEN push would update the ref but start no Build and Deploy, marking the site deployed while nothing deployed ($pp_file)" >&2
     fail=1
-  elif grep -qE 'secrets\.GITHUB_TOKEN|github\.token' "$pp_file"; then
+  elif grep -vE '^[[:space:]]*GH_TOKEN: \$\{\{ github\.token \}\}$' "$pp_file" | grep -E 'secrets\.GITHUB_TOKEN|github\.token' >/dev/null; then
     echo "composite-contracts: promote-to-production (P3) — secrets.GITHUB_TOKEN or github.token present; this credential cannot trigger Build and Deploy, causing a silent no-deploy ($pp_file)" >&2
     fail=1
   else
-    echo "composite-contracts: promote-to-production uses secrets.CI_PAT only (P3)"
+    echo "composite-contracts: promote-to-production pushes with secrets.CI_PAT; job token only on the GH_TOKEN read line (P3)"
   fi
 
   # P4: kill switch — vars.AUTO_PROMOTE_PAUSED != '1' must appear exactly once
@@ -715,7 +718,10 @@ else
   # `reviewer-eval-grow` (reviewer-eval-grow.yml, weekly cron on master, tests no code) too.
   # `deploy` (pages-deploy.yml, dispatched with --ref master by e2e-tests.yml and vr-refresh.yml, tests no code) too.
   # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml, cron and dispatch on master, test no code) too.
-  p10_val="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"
+  # The five human-signoff.yml job names (workflow_run, lands on master HEAD, tests no code) too.
+  # The names after them are helper jobs that test no code. Part V of
+  # bin/test-promote-master-to-production names each one's workflow file.
+  p10_val="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master"
   p10_bad=""
   for var in IGNORE_PENDING_CHECKS IGNORE_FAILED_CHECKS; do
     wf_val="$(sed -n "s/^ *${var}: *//p" "$pp_file" | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//')"

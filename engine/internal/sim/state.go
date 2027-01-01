@@ -58,6 +58,13 @@ type teamState struct {
 	roster      []bundle.Player
 	playerByPID map[int]bundle.Player
 
+	// refillPool is the players the closing refill can pick, in .plr record
+	// order (buildRefillPool). Empty on a bundle without real record numbers.
+	refillPool []bundle.Player
+	// undressed holds the refillPool players who are not on roster. JSB lists no
+	// box line for them, and their stats count only in the team total.
+	undressed map[int]bool
+
 	// sweeps counts the substitution sweeps that set this team's lineup.
 	sweeps int
 	// staleGuards holds the players JSB still has guarding each slot after the
@@ -201,6 +208,9 @@ type gameState struct {
 	// EVERY possession() call so a stale true never leaks into a later iteration
 	// or a non-steal-armed possession.
 	stealPushFired bool
+	// openingCoin is the rand_int(2) this possession's opening drew, 1 or 2.
+	// The staff shifts read it on every trip of the possession.
+	openingCoin int
 
 	// lateLeadRedraw is JSB's clock flag +0x30: this possession's offense leads
 	// late (lateLead), so the next clock step is redrawn by lateLeadStep.

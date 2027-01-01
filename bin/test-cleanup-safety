@@ -1915,6 +1915,30 @@ else
 fi
 unset LAUNCHCTL_CMD
 
+# A `post-plan-now --foreground` run has no label: only <git dir>/post-plan-now.lock marks it.
+# The launchctl list is empty here, so the label check alone would say "not live".
+git init -q "$TMP/ppl/pp-lock"
+ppl_wt="$(cd "$TMP/ppl/pp-lock" && pwd -P)"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUBBIN/launchctl-empty"
+chmod +x "$STUBBIN/launchctl-empty"
+export LAUNCHCTL_CMD="$STUBBIN/launchctl-empty"
+mkdir -p "$ppl_wt/.git/post-plan-now.lock"
+printf '%s\n' "$$" > "$ppl_wt/.git/post-plan-now.lock/pid"
+if has_live_postplan_run "$ppl_wt" && is_worktree_in_use "$ppl_wt"; then
+    pass "postplan-lock-marks-worktree-in-use"
+else
+    failcase "postplan-lock-marks-worktree-in-use"
+fi
+sleep 0 & ppl_dead=$!
+wait "$ppl_dead"
+printf '%s\n' "$ppl_dead" > "$ppl_wt/.git/post-plan-now.lock/pid"
+if has_live_postplan_run "$ppl_wt"; then
+    failcase "postplan-stale-lock-is-not-live"
+else
+    pass "postplan-stale-lock-is-not-live"
+fi
+unset LAUNCHCTL_CMD
+
 # get_worktree_path must not SIGPIPE git under pipefail. The match is the
 # first entry, so an early-exit awk leaves a long list unread.
 gwp_bin="$(mktemp -d)"

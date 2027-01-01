@@ -1,6 +1,6 @@
 ---
 description: CI checks each engine/trace-evidence entry a PR adds or edits against its test and capture, and fails a PR that replaces a pinned capture without keeping the old bytes under a hex-named copy.
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 ---
 
 # ADR-0368: Trace evidence pins
@@ -55,3 +55,11 @@ A push run passes `--base=<old head> --push`. It runs check 4 and skips checks 1
 - `.github/workflows/tests.yml`
 - `ibl5/docs/decisions/0292-jsb-parity-lane.md`
 - `engine/internal/jsbtrace/jsbtrace.go`
+
+## Addendum 2026-12-31: the parity loop keeps the copy itself
+
+The parity loop in jsb-native used to overwrite a pinned capture without a copy, so check 4 failed the next pull request that carried the capture. The loop now saves the old bytes as `<row>-<sha7>.jsonl` and commits that file with the new capture. It does this in two places: when it records a row again, and when it restores a row's capture from the last green head.
+
+The loop looks for the old bytes' sha256 in the entries on `jsb-parity-integration` and on `origin/master`. It reads master too because check 4 compares a pull request with master. When it cannot read an entry, it keeps a copy.
+
+A person who replaces a pinned capture by hand still adds the copy. The failure message prints the command.

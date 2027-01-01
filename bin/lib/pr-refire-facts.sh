@@ -6,16 +6,32 @@
 #   N            PR number
 #   SLUG         ljob_safe_slug of the PR branch
 #   HARNESS_DIR  tools/postplan-harness
+# and for run_live_lock, one of:
+#   WT           the PR's worktree (the waiter)
+#   PRF_BRANCH, ROOT  the PR branch and a checkout of the repo, with WT empty (pr-next-step)
 # Tests: bin/test-pr-refire-after-job, bin/test-pr-next-step.
+
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-lock.sh"
 
 run_live_label() { # <launchctl list output>: prints the label of a live post-plan run on SLUG or N, else returns 1
   ljob_postplan_now_live "$SLUG" "$1" \
     || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l && !f {print l; f=1} END {exit !f}' <<< "$1"
 }
+run_live_lock() { # prints the holder pid when a post-plan-now run holds the PR's worktree lock
+  local rc=0
+  if [ -n "${WT:-}" ]; then
+    wtlock_wt_live "$WT" || rc=$?
+    [ "$rc" -ne 2 ] || { echo unknown; return 0; }
+    return "$rc"
+  fi
+  [ -n "${PRF_BRANCH:-}" ] || return 1
+  wtlock_branch_live "$PRF_BRANCH" "$ROOT"
+}
 run_live() { # true when a post-plan run on this branch or a fleet run on this PR is live right now
   local snap
   snap=$(ljob_snapshot)
-  run_live_label "$snap" >/dev/null
+  run_live_label "$snap" >/dev/null || run_live_lock >/dev/null
 }
 MD_PY='import sys
 sys.path.insert(0, sys.argv[1])

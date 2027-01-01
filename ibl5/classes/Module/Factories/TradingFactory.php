@@ -30,11 +30,11 @@ final class TradingFactory implements ModuleFactoryInterface
         $futureSalaryCalc = new \Trading\FutureSalaryCalculator();
         $service = new \Trading\TradingService($offerRepo, $formRepo, $teamIdentityRepo, $db, $offerGrouper, $futureSalaryCalc);
         $processor = new \Trading\TradeProcessor($db, $teamIdentityRepo, $serverName, $offerRepo, $assetRepo);
-        $tradeOffer = new \Trading\TradeOffer($db, $teamIdentityRepo);
+        $salaryCapRepo = $this->services->salaryCap();
+        $tradeOffer = new \Trading\TradeOffer($db, $teamIdentityRepo, salaryCapRepository: $salaryCapRepo);
         $view = new \Trading\TradingView();
         $nukeCompat = $this->services->nukeCompat();
         $validator = new \Trading\TradeValidator($db);
-        $salaryCapRepo = $this->services->salaryCap();
         $season = $this->services->season();
         $executionService = new \Trading\TradeExecutionService(
             $offerRepo,

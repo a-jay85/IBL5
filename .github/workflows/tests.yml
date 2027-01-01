@@ -785,6 +785,15 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+      # manual-testing-gate-corpus: the three Manual Testing readers must give every
+      # adversarial PR body its recorded verdict (backlog#2404). Offline, no path filter.
+      - name: Check the Manual Testing readers against the adversarial corpus
+        if: ${{ !cancelled() }}
+        run: bin/check-manual-testing-gate-corpus
+      # The shell gates below read scripts through shfmt and exit 2 without it.
+      - name: Install pinned shfmt
+        if: ${{ !cancelled() }}
+        run: bin/install-shfmt
       # pipe-without-pipefail: a run step with no `shell:` key has no pipefail,
       # so a pipeline ending in tail or head hides an upstream failure
       # (backlog#1720). Whole-tree, no path filter.
@@ -1057,9 +1066,6 @@ jobs:
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run
       # (backlog#1613). The harness runs first so a broken matcher fails loudly.
-      - name: Install pinned shfmt
-        if: ${{ !cancelled() }}
-        run: bin/install-shfmt
       - name: Run the shell-words walker harness
         if: ${{ !cancelled() }}
         run: bin/test-shell-words
@@ -1171,6 +1177,14 @@ jobs:
         run: |
           bin/test-check-workflow-cron-collision
           bin/check-workflow-cron-collision
+      # label-job gate: a workflow that runs on pull_request type labeled starts every
+      # ungated job each time any label is added (backlog#2413, PR #4643). The harness
+      # runs first so a broken matcher fails loudly.
+      - name: Check jobs in label-triggered workflows are gated
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-workflow-label-job-gate
+          bin/check-workflow-label-job-gate
       - name: Composite behavior contracts
         if: ${{ !cancelled() }}
         run: bin/check-composite-contracts
@@ -1184,6 +1198,13 @@ jobs:
         run: |
           bin/test-check-ambient-env-fallback
           bin/check-ambient-env-fallback
+      # bin-test-ambient-env: a harness case that inherits an env var passes or fails
+      # by who runs it (backlog#2400, PRs #4463 and #4601).
+      - name: Check bin/ harness cases clear the env vars they depend on
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-bin-test-ambient-env
+          bin/check-bin-test-ambient-env
       # rules-byte-budget: a path-unscoped .claude/rules/*.md file (always loaded
       # into every session's context) can grow past its token budget via an edit
       # that no path filter covers. bin/check-rules-byte-budget (NEW,
@@ -1386,6 +1407,10 @@ jobs:
         run: |
           bin/check-workflow-wiring-match --self-test
           bin/check-workflow-wiring-match
+      - name: Pinned test counts match their scripts
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-pinned-test-count
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

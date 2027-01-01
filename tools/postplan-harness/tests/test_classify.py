@@ -14,8 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from md_window import _manual_section
 from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
-from harness.classify import (_manual_testing_span, classify, files_from_diff, filter_diff,
-                               is_gm_visible_path,
+from harness import body_edits
+from harness.classify import (_manual_testing_span, _top_level_lines, classify, files_from_diff, filter_diff,
+                               indent_example_manual_headings, is_gm_visible_path,
                                FILES_CHANGED_BEGIN, FILES_CHANGED_END, MANUAL_TESTING_SENTINEL,
                                MANUAL_TESTING_SENTINEL_STATIC,
                                name_status_from_diff, numstat_text, qualify_backlog_refs, rename_sources_from_diff,
@@ -30,7 +31,7 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
                                SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
                                render_close_calls, upsert_after_merge, upsert_close_calls,
-                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
+                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END, _cc_join)
 from tests.arming_scenarios import php_review_fixture
 from harness.manual_testing import upsert_ticked_sentinel
 from harness.planfile import parse_close_calls
@@ -516,6 +517,19 @@ def test_strip_manual_testing_section_strips_section():
     assert "## Other Section" in new_body
 
 
+@pytest.mark.parametrize("opener,closer", [("```markdown", "```"), ("<!--", "-->")])
+def test_a_kept_example_is_not_taken_for_the_real_section(opener, closer):
+    """Later readers match a heading in column 0, line by line."""
+    example = f"## Summary\n\n{opener}\n## Manual Testing\n- [ ] **Row 9** — example\n{closer}\n\n"
+    body, stripped = strip_manual_testing_section(example)
+    assert (body, stripped) == (example, False)
+    body = indent_example_manual_headings(body)
+    assert body == example.replace("\n## Manual", "\n ## Manual")
+    real = body + "## Manual Testing\n\n- [ ] **Row 1** — real\n"
+    assert indent_example_manual_headings(real) == real
+    assert [m.start() for m in body_edits._MANUAL_RE.finditer(real)] == [len(body)]
+
+
 def test_strip_manual_testing_section_absent_returns_byte_identical():
     body = "## Summary\n\nNo manual section here.\n\n## Foo\n\nBar.\n"
     new_body, stripped = strip_manual_testing_section(body)
@@ -533,6 +547,102 @@ def test_strip_manual_testing_subsection_strips_only_up_to_next_heading():
     assert stripped is True
     assert "some steps" not in new_body
     assert "Conclusion" in new_body
+
+
+_STRIP_HEAD = "## Summary\n\nA.\n\n"
+_STRIP_MT = "## Manual Testing\n\n- [ ] x\n\n"
+
+
+@pytest.mark.parametrize("tail", [
+    "## Other\n\nB.\n",
+    "# Title\n\nB.\n",
+    "### Notes\n\nB.\n",
+    "##\n\nB.\n",
+    "## Manual Testing\n\n- [ ] second\n",
+    "",
+], ids=["h2", "h1", "h3", "bare-hashes", "second-section", "eof"])
+def test_strip_unfenced_section_ends_at_next_heading(tail):
+    assert strip_manual_testing_section(_STRIP_HEAD + _STRIP_MT + tail) == (
+        _STRIP_HEAD + tail, True)
+
+
+# The scanner keeps line endings, so only a `##` that ends the body needs `$`.
+@pytest.mark.parametrize("tail", ["##"], ids=["bare-hashes-no-newline"])
+def test_strip_unfenced_section_ends_at_final_bare_heading(tail):
+    assert strip_manual_testing_section(_STRIP_HEAD + _STRIP_MT + tail) == (
+        _STRIP_HEAD + tail, True)
+
+
+@pytest.mark.parametrize("line", ["#2738 is fixed", "####### seven", " ## indented"])
+def test_strip_near_miss_line_does_not_end_section(line):
+    body = f"{_STRIP_HEAD}{_STRIP_MT}{line}\n\n## Other\n"
+    assert strip_manual_testing_section(body) == (_STRIP_HEAD + "## Other\n", True)
+
+
+def test_strip_unfenced_crlf_body():
+    body = (_STRIP_HEAD + _STRIP_MT + "## Other\n").replace("\n", "\r\n")
+    assert strip_manual_testing_section(body) == (
+        (_STRIP_HEAD + "## Other\n").replace("\n", "\r\n"), True)
+
+
+_STRIP_HIDDEN = [
+    "```md\n## Manual Testing\n- [ ] x\n## After\nkept\n```\n",
+    "```\n## Manual Testing\n- [ ] x\n```\n",
+    "~~~\n## Manual Testing\n- [ ] x\n~~~\n",
+    "````\n```\n## Manual Testing\n```\n````\n",
+    "```\n```text\n## Manual Testing\n```\n",  # an info string closes no fence
+    "<!--\n## Manual Testing\n-->\n",
+]
+_STRIP_HIDDEN_IDS = ["fence-heading-inside", "fence", "tilde", "nested",
+                     "info-string", "comment"]
+
+
+@pytest.mark.parametrize("example", _STRIP_HIDDEN, ids=_STRIP_HIDDEN_IDS)
+def test_strip_leaves_hidden_example_untouched(example):
+    body = f"{_STRIP_HEAD}{example}\ntail\n"
+    assert strip_manual_testing_section(body) == (body, False)
+
+
+@pytest.mark.parametrize("example", _STRIP_HIDDEN, ids=_STRIP_HIDDEN_IDS)
+def test_strip_removes_real_section_after_hidden_example(example):
+    head = f"{_STRIP_HEAD}{example}\n"
+    assert strip_manual_testing_section(head + _STRIP_MT + "## Other\n") == (
+        head + "## Other\n", True)
+
+
+@pytest.mark.parametrize("inner", [
+    "```bash\n# comment\nbin/x\n```\n",
+    "~~~\n## Fenced\n~~~\n",
+    "<!--\n## Hidden\n-->\n",
+], ids=["bash-comment", "tilde-heading", "html-comment"])
+def test_strip_section_does_not_end_inside_fence_or_comment(inner):
+    body = f"{_STRIP_HEAD}{_STRIP_MT}{inner}\n- [ ] y\n\n## Other\n"
+    assert strip_manual_testing_section(body) == (_STRIP_HEAD + "## Other\n", True)
+
+
+def test_strip_unclosed_fence_hides_heading_to_eof():
+    body = f"{_STRIP_HEAD}```\ncode\n\n{_STRIP_MT}"
+    assert strip_manual_testing_section(body) == (body, False)
+
+
+def test_strip_unknown_fence_state_still_keeps_a_known_fenced_example():
+    # The fence is certain, the indented one after it is not. Only the real section goes.
+    example = "```markdown\n## Manual Testing\n\n- [ ] **Row 9** example\n```\n\n"
+    unknown = "Text\n2. a\n\n  ```\n  b\n  ```\n\n"
+    real = "## Manual Testing\n\n- [ ] **Row 1** real\n\n"
+    body = example + unknown + real + "## Notes\n\nkeep\n"
+    assert any(visible is None for _, visible in _top_level_lines(body))
+    assert strip_manual_testing_section(body) == (example + unknown + "## Notes\n\nkeep\n", True)
+    assert strip_manual_testing_section(example + unknown) == (example + unknown, False)
+
+
+# `_top_level_lines` gives up on a fence indented under a list-like line. The strip
+# must still cut: a section left in the body can clear the manual-testing hold.
+@pytest.mark.parametrize("tail", ["## Other\n", ""], ids=["next-heading", "eof"])
+def test_strip_cuts_section_when_fence_state_is_unknown(tail):
+    head = _STRIP_HEAD + "Text\n2. a\n\n  ```\n  b\n  ```\n\n"
+    assert any(seen is None for _, seen in _top_level_lines(head))
+    assert strip_manual_testing_section(head + _STRIP_MT + tail) == (head + tail, True)
 
 
 # ---------------------------------------------------------------------------
@@ -1469,6 +1579,10 @@ def test_render_close_calls_links_nothing_from_an_escaped_code_span():
     ("awww.x.co @who", "awww.x.co @\u200bwho"),
     ("_@who_", "_@\u200bwho_"),
     ("(@who)", "(@\u200bwho)"),
+    # GitHub links no `ftp://` URL, so a ref inside one is live
+    ("ftp://user@host.com/a#1", "ftp://user@host.com/a#\u200b1"),
+    ("FTP://host.com/@me/#12", "FTP://host.com/@\u200bme/#\u200b12"),
+    ("sftp://x.co/@octocat", "sftp://x.co/@\u200boctocat"),
 ])
 def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown):
     assert f"\\`&lt;b>\\` {shown} **Other" in render_close_calls([(f"`<b>` {ref}", "b", "c")])
@@ -1620,6 +1734,52 @@ def test_upsert_close_calls_leaves_orphan_marker():
     twice = upsert_close_calls(once, block)
     assert "tail text" in twice
     assert twice == once
+
+
+def _heading_renders(out: str, heading: str) -> bool:
+    """True when `heading` is outside every code fence. A run indented 4+ columns opens none."""
+    fence = ""
+    for raw in out.splitlines():
+        line = raw.expandtabs(4)
+        m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+        elif m and not (m[1][0] == "`" and "`" in m[2]):
+            fence = m[1]
+        elif line == heading:
+            return True
+    return False
+
+
+_INDENTED_FIRST_LINE = ["    ```\n    code\n\n", "\t~~~\n\tcode\n\n", "\n \t\n    ```\n    code\n\n"]
+
+
+@pytest.mark.parametrize("before", _INDENTED_FIRST_LINE)
+def test_upsert_close_calls_keeps_first_line_indent(before):
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(before + "## Manual Testing\n- x\n", block)
+    assert _heading_renders(out, "## Close calls")
+    assert _heading_renders(out, "## Manual Testing")
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("before", _INDENTED_FIRST_LINE)
+def test_upsert_close_calls_with_indented_first_line_is_idempotent(before):
+    block = render_close_calls(_CC_ITEMS)
+    once = upsert_close_calls(before + "## Manual Testing\n- x\n", block)
+    assert upsert_close_calls(once, block) == once
+
+
+def test_cc_join_strips_only_edge_blank_lines():
+    assert _cc_join("\n \t\n  a\n\n", "", " \n", "b\n") == "  a\n\nb\n"
+    assert _cc_join("\r\n  a\r\n") == "  a\n"
+    assert _cc_join("", " \n") == ""
+
+
+def test_heading_renders_rejects_a_fenced_heading():
+    assert not _heading_renders("```\ncode\n\n## Manual Testing\n", "## Manual Testing")
+    assert _heading_renders("```\ncode\n```\n\n## Manual Testing\n", "## Manual Testing")
 
 
 def test_close_calls_plan_with_one_close_call_yields_section():

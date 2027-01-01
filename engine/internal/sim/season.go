@@ -550,6 +550,7 @@ func withStandInOrdinals(players []bundle.Player) []bundle.Player {
 		}
 		used[team]++
 		out[i].Ordinal = (team-1)*teamSlots + used[team]
+		out[i].StandInOrdinal = true
 	}
 	return out
 }

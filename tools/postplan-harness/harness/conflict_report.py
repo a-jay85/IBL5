@@ -27,6 +27,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import public_cut
 from .armable import FLAG_STALE, conflict_flag_path, conflict_verdict_for
 from .conflict import VERDICT_CLEAN, VERDICT_FOUND_PROBLEM
 from .fidelity import MERGE_DIGEST_HEADING, STICKY_MARKER
@@ -108,7 +109,7 @@ def _read_review(verdict_path) -> dict:
     for line in lines[1:]:
         stripped = line.strip()
         if stripped and stripped not in tokens:
-            review["excerpt"] = stripped[:EXCERPT_CHARS]
+            review["excerpt"] = public_cut.cut(stripped, EXCERPT_CHARS)
             break
     return review
 
@@ -308,6 +309,19 @@ def _other_lines(repo: str, base_sha: str, onto_sha: str, branch_sha: str, head:
     return mapping
 
 
+def _masked_in_place(side: str, lost: list[str], moved: list[tuple[str, str]]) -> tuple[list[str], list[tuple[str, str]]]:
+    """`lost` and `moved` with secrets masked as they stand in the whole file `side`. A key
+    whose first line was kept shows no sign of a key in its lost lines alone."""
+    if not lost and not moved:
+        return lost, moved
+    raw = side.splitlines()
+    masked: dict[str, str] = {}
+    for line, safe in zip(raw, public_cut.mask_lines(raw)):
+        if safe != line or line.rstrip() not in masked:
+            masked[line.rstrip()] = safe.rstrip()
+    return [masked[x] for x in lost], [(masked[x], to) for x, to in moved]
+
+
 def file_loss(repo: str, record: dict, path: str, head: str, resolving: str | None = None) -> FileLoss:
     """Lines unique to master or to the branch that the resolved file at `head` lacks.
 
@@ -315,6 +329,7 @@ def file_loss(repo: str, record: dict, path: str, head: str, resolving: str | No
     When `resolving` is given, a line also has to be missing at the resolving commit, so a
     later commit's own deletion is not blamed on the resolution. Each side is read at the
     path it gave the file, so a rename on either side does not hide that side's lines.
+    The lines come back masked, since only this function sees each side's whole file.
     """
     paths = _side_paths(repo, record, path)
     if paths is None:
@@ -346,6 +361,7 @@ def file_loss(repo: str, record: dict, path: str, head: str, resolving: str | No
                     allowed[n] -= 1
                     kept.append(line)
             lost = kept
+        lost, moved = _masked_in_place(side, lost, moved)
         setattr(out, lost_attr, lost)
         out.moved += moved
     return out
@@ -358,7 +374,12 @@ def neutralize(text: str, limit: int) -> str:
     """Make untrusted text inert inside a sticky: no control characters, no newlines, and
     no `<!--`, `-->`, `#`, `*` or backtick, so it cannot form STICKY_MARKER, SECTION_BEGIN
     or SECTION_END, a heading, or a bold verdict line."""
-    text = str(text).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    return _inert(public_cut.mask(str(text)), limit)   # before the flatten: the rules are line-based
+
+
+def _inert(text: str, limit: int) -> str:
+    """`neutralize` for text that is masked already."""
+    text = text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
     text = "".join(ch for ch in text if ch.isprintable())
     clipped = text if len(text) <= limit else text[:limit] + "..."
     escaped = html.escape(clipped, quote=False)
@@ -421,9 +442,9 @@ def _loss_words(losses: list[FileLoss]) -> str:
 
 def _detail_block(fl: FileLoss, budget: int) -> tuple[list[str], int]:
     """One <details> block for a file, plus the number of lines it used from the total budget."""
-    entries = [f"- (master) {neutralize(x, LINE_CHARS)}" for x in fl.master_lost]
-    entries += [f"- (branch) {neutralize(x, LINE_CHARS)}" for x in fl.branch_lost]
-    entries += [f"- (moved to {neutralize(to, LINE_CHARS)}) {neutralize(x, LINE_CHARS)}" for x, to in fl.moved]
+    entries = [("master", x, None) for x in fl.master_lost]
+    entries += [("branch", x, None) for x in fl.branch_lost]
+    entries += [("moved to", x, to) for x, to in fl.moved]
     count_bits = []
     if fl.master_lost:
         count_bits.append(f"{len(fl.master_lost)} master lines")
@@ -432,7 +453,12 @@ def _detail_block(fl: FileLoss, budget: int) -> tuple[list[str], int]:
     if fl.moved:
         count_bits.append(f"{len(fl.moved)} moved lines")
     allowed = max(0, min(PER_FILE_LINES, budget))
-    shown = entries[:allowed]
+    # All lines as one text, also those past the cut: a key can start or end among them.
+    masked = public_cut.mask_lines([x for _side, x, _to in entries]) if allowed else []
+    shown = [
+        f"- ({side}{'' if to is None else ' ' + neutralize(to, LINE_CHARS)}) {_inert(x, LINE_CHARS)}"
+        for (side, _x, to), x in zip(entries[:allowed], masked)
+    ]
     out = [
         f"<details><summary><code>{neutralize(fl.path, LINE_CHARS)}</code>: "
         f"{' and '.join(count_bits)} not in the resolved file</summary>",

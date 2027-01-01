@@ -119,12 +119,28 @@ STAGE=start
 WORK=""
 ENTRY=""
 HELD_LOCK=""
+STATE_LOCKED=0
 SENT=""
 WAIT_ID=""
 
 refuse_now() {
     printf 'refuse: %s\n' "$1"
     exit 3
+}
+
+# bin/automouse/queue deletes the marker and the claim under this lock. Every step here that
+# reads one of them and then writes holds it too, so neither script acts on an old look.
+lock_state() {
+    [ "$STATE_LOCKED" -eq 0 ] || return 0
+    # dry-run-ok: a dry run exits before park, and --wait and --poll refuse --dry-run
+    queue_lock "$QUEUE_DIR" || return 1
+    STATE_LOCKED=1
+}
+
+unlock_state() {
+    [ "$STATE_LOCKED" -eq 1 ] || return 0
+    STATE_LOCKED=0
+    queue_unlock "$QUEUE_DIR"
 }
 
 marker_get() {  # <key>: its value in the marker file, empty when absent
@@ -270,7 +286,7 @@ needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and
 check_matrix() {
     local num cmd
     if ! PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN"); then
-        REFUSALS+=('has no Verification Matrix, so post-plan would stop on its PR')
+        REFUSALS+=('has no Verification Matrix, or a code fence hides its rows, so post-plan would stop on its PR')
         return 0
     fi
     while IFS=$'\t' read -r num cmd; do
@@ -353,26 +369,147 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
     # A command ends at the line break inside a code fence. In prose it can wrap, so
     # there it ends at a backtick, a shell separator, a blank line or a new list item. Quoted text
     # loses its spaces and keeps a leading ", so no word in a title or body reads as a flag.
-    awk "$FENCE_AWK"'
-        fence_line() { printf " ; "; next }
-        !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { printf " ; " }
-        /\\$/ { sub(/\\$/, ""); printf "%s ", $0; next }
-        { printf "%s%s ", $0, (fence ? " ;" : "") }' "$PLAN" \
-        | tr -s '[:space:]' ' ' \
-        | awk '{ gsub(/gh pr (list|view|create)/, "\n&"); print }' \
-        | awk '/^gh pr / {
-            out = ""; quote = ""; depth = 0
-            for (i = 7; i <= length($0); i++) {
-                c = substr($0, i, 1)
-                if (quote != "") { if (c == quote) quote = ""; else if (c != " ") out = out c; continue }
+    # A command inside a quoted string, such as bash -c "gh pr list", ends at the closing quote.
+    # \001 marks a fenced block and \002 the end of a line in it.
+    LC_ALL=C awk "$FENCE_AWK"'
+        function flush() { if (have) printf "\n"; have = 0 }
+        { was = (fence != "") }
+        fence_line() { flush(); if (fence != "") { printf "\001"; have = 1 } next }
+        was && !fence { flush() }  # a quoted fence can end without a closing line
+        !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { flush() }
+        { more = sub(/\\$/, ""); printf "%s%s", $0, (fence && !more ? "\002" : " "); have = 1 }
+        END { flush() }' "$PLAN" \
+        | LC_ALL=C tr -s '[:blank:]' ' ' \
+        | LC_ALL=C awk '
+        function at_gh(i) {  # is there a gh pr call at character i
+            return ch[i] == "g" && ch[i+1] == "h" && (ch[i] ch[i+1] ch[i+2] ch[i+3] ch[i+4] ch[i+5] ch[i+6] ch[i+7] ch[i+8] ch[i+9] ch[i+10] ch[i+11]) ~ GH
+        }
+        function heredoc(i,    word, line, last) {  # if << at i opens a here-document, sets body_from and body_to
+            for (i += 2; index("- \047\042\\", ch[i]); i++) if (i > n) return
+            for (; i <= n && ch[i] ~ /[A-Za-z0-9_]/; i++) word = word ch[i]
+            if (word == "") return
+            for (; i <= n && ch[i] != "\002"; i++) { }
+            for (last = i++; i <= n; i++) {
+                if (ch[i] != "\002") { line = line ch[i]; continue }
+                gsub(/ /, "", line)
+                if (line == word) { body_from = last; body_to = i; return }
+                line = ""
+            }
+        }
+        # A single-quoted string holds a quote mark of its own as four or five characters: it closes,
+        # adds an escaped or double-quoted mark, and opens again. Returns how many follow the first.
+        function held_mark(i, outer) {
+            if (outer != "\047" || ch[i] != outer) return 0
+            if (ch[i+1] == "\\" && ch[i+2] == outer && ch[i+3] == outer) return 3
+            if (ch[i+1] == "\042" && ch[i+2] == outer && ch[i+3] == "\042" && ch[i+4] == outer) return 4
+            return 0
+        }
+        # "$( )" starts a fresh quoting context. This walks one from just after its "(", prints each
+        # gh pr call in it, and returns where its ")" is, or n + 1 when it has none.
+        function inner(i, outer,    start, c, quote, depth, hash, text, k, held) {
+            start = i
+            if (start in dead) return n + 1
+            for (; i <= n; i++) {
+                c = ch[i]
+                text = (hash || (i > body_from && i < body_to))
+                if (at_gh(i)) {
+                    k = text ? "" : (quote != "" ? quote : (outer == "\047" ? outer : ""))
+                    i = command(i + 6, k, text) - 1
+                    if (!text) quote = (quote == "" && q == k) ? "" : q
+                    continue
+                }
+                if (c == "\002") { hash = 0; continue }
+                if (text) continue
+                if (held = held_mark(i, outer)) {
+                    i += held
+                    if (quote != "\042") quote = (quote == "") ? c : ""
+                    continue
+                }
+                if (c == "\047" && outer == c) break  # the string around the whole call ends here
+                if (c == "`" && code == 1) break
+                if (quote == "\047") { if (c == quote) quote = ""; continue }
+                if (c == "\\") { i++; continue }
+                if (c == "$" && ch[i+1] == "(") { i = inner(i + 2, outer); continue }
+                if (c == "\042") { quote = (quote == "") ? c : ""; continue }
+                if (quote != "") continue
+                if (c == "\047") quote = c
+                else if (c == "#" && index(" \001\002", ch[i-1])) hash = 1
+                else if (code == 2 && c == "<" && ch[i+1] == "<" && ch[i+2] != "<" && ch[i-1] != "<") heredoc(i)
+                else if (c == "(") depth++
+                else if (c == ")") { if (!depth) return i; depth-- }
+            }
+            dead[start] = 1
+            return n + 1
+        }
+        # text: the call sits in a comment or a here-document, so it ends with its line.
+        function command(i, outer, text,    out, quote, depth, c, esc, close_at, held) {  # prints one command; returns where it ended
+            for (; i <= n; i++) {
+                c = ch[i]
+                if (at_gh(i)) break
+                if (text && c == "\002") break
+                if (text && c == "\047" && ch[i-1] ~ /[A-Za-z]/ && quote == "") continue  # as in: does not
+                esc = (c == "\\" && outer != "" && ch[i+1] == outer)
+                if (esc) { i++; c = outer }
+                else if (held = held_mark(i, outer)) { i += held; esc = 1 }
+                if (outer != "" && c == outer && !esc) break
+                if (c == "$" && ch[i+1] == "(" && quote != "\047" && code && !text) {
+                    close_at = inner(i + 2, outer)
+                    if (close_at <= n) { out = out "$()"; i = close_at; continue }
+                }
+                if (quote != "") { if (c == quote) quote = ""; else if (c != " " && c != "\002") out = out c; continue }
                 if (c == "\047" || c == "\042") { quote = c; out = out "\042"; continue }
                 if (c == "`") break
+                if (code == 2 && !text && c == "<" && ch[i+1] == "<" && ch[i+2] != "<" && ch[i-1] != "<") heredoc(i)
+                # A # that starts a word opens a comment, so a quote mark after it is plain text.
+                if (code && c == "#" && index(" \001\002", ch[i-1])) {
+                    if (!depth) break
+                    while (i < n && ch[i+1] != "\002" && ch[i+1] != "`") i++
+                    continue
+                }
                 if (c == "(") depth++
-                if (index("|;&)", c) && !depth) break
+                if (index("|;&)\002", c) && !depth) break
+                if (c == "\002" && i == body_from) i = body_to
                 if (c == ")") depth--
-                out = out c
+                out = out (c == "\002" ? " " : c)
             }
-            print out
+            if (!(out in seen)) print out
+            seen[out] = 1
+            q = text ? "" : (quote != "" ? quote : outer)
+            return i
+        }
+        BEGIN { GH = "^gh pr (list|view|create)" }
+        # Quote state past a line end is a guess: a string can go on, or a stray apostrophe can
+        # sit in the line. A wrong guess only cuts a call short, so this walks the block both ways.
+        function walk(carry,    i, c, p, text) {
+            q = ""; hash = 0; top = 0; i = 1; body_from = body_to = 0
+            code = (ch[1] == "\001") ? 2 : 0  # 0 prose, 1 code span, 2 fence
+            while (i <= n) {
+                c = ch[i]; p = (i > 1) ? ch[i-1] : " "
+                text = (hash || (i > body_from && i < body_to))
+                if (at_gh(i)) {
+                    # An apostrophe in prose is no quote, so there only one right before gh counts.
+                    i = command(i + 6, (code && !text) ? (p == "`" ? "" : q) : ((p == "\047" || p == "\042") ? p : ""), text)
+                    continue
+                }
+                if (c == "`" && code != 2) { code = !code; q = ""; hash = 0; top = 0 }
+                else if (c == "\002") { hash = 0; if (!carry && !(i >= body_from && i <= body_to)) { q = ""; top = 0 } }
+                else if (!code || text) { }
+                else if (code == 2 && q == "" && c == "<" && ch[i+1] == "<" && ch[i+2] != "<" && p != "<") heredoc(i)
+                # "$( )" starts a fresh quoting context, so a command inside it is not inside the outer quote.
+                else if (c == "$" && q != "\047" && ch[i+1] == "(") { sq[++top] = q; par[top] = 0; q = ""; i++ }
+                else if (top && q == "" && c == "(") par[top]++
+                else if (top && q == "" && c == ")") { if (par[top]) par[top]--; else q = sq[top--] }
+                else if (c == "\\" && q != "\047" && index("\047\042\\", ch[i+1])) i++
+                else if (q != "") { if (c == q) q = "" }
+                else if (c == "\047" || c == "\042") q = c
+                else if (c == "#" && index(" \001\002", p)) hash = 1
+                i++
+            }
+        }
+        {
+            if ($0 !~ /gh pr (list|view|create)/) next
+            split("", ch); n = split($0, ch, ""); split("", seen); split("", dead)
+            walk(0); walk(1)
         }'
 }
 
@@ -615,7 +752,7 @@ plan_units() {
             u = u (cont ? " " : " `") $0 (more ? "" : "` ;"); cont = more; next
         }
         /^ *$/ { blank = 1; next }
-        /^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
+        /^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }  # fence-aware: the fence rule above ends with next for every fenced line
         /^# / { top = $0 }
         /^##? / { flush(); s++; if (top != "" && top != $0) print s "\tp\t" top }
         /^#+ / { flush(); print (s + 0) "\tp\t" $0; blank = 0; next }
@@ -832,7 +969,8 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         return 1
     fi
     # check_matrix and check_mutations miss these start commands, so a row or check keeps the refusal.
-    rows=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
+    rows=$(awk "$FENCE_AWK"'{ raw = $0; fence_line(); $0 = raw }
+        /^## / { m = (/^## Verification Matrix/ || (m && fence != "")); x = (/^## Executable Mutations/ || (x && fence != "")) }  # fence-blind-ok: a fenced heading starts a section but never ends one, so a fence only adds a refusal
         (m && /^\|/) || (x && /^[ \t-]*check:/)' "$PLAN") || { STACK_WHY=$UNREADABLE; return 1; }
     # A whole cell or check that is only `bin/wt-up` starts it too, with no "run" in front.
     ! matches "$STACK_START_RE|(\\||check:) *[\"'\`]?bin/wt-(up|preview)[\"'\`]? *(\\||\$)" "$rows" || { STACK_WHY="a matrix row or mutation check starts it"; return 1; }
@@ -932,6 +1070,7 @@ check_text() {
     check_rule 'starts a local stack' "$STACK_START_RE"
     # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
     whole=$FLAT
+    # fence-blind-ok: drops table lines from the prose scan only; plan_matrix_rows reads the runnable rows
     FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' <<<"$PLAN_TEXT" | tr -s '[:space:]' ' ') \
         || FLAT=$whole
     check_rule 'runs a local-stack test' "$STACK_TEST_RE"
@@ -1024,10 +1163,52 @@ check_remote() {
     fi
 }
 
+stack_instructions() {  # <file>: each place that tells the reader to start a local stack; 1 when a tool failed
+    local -a codes
+    local start='(bin/wt-stack start|bin/wt-up)([.,;)]?( |`|$))' set='([A-Z_][A-Z0-9_]*=[^ `]* )*'
+    # A command can carry NAME=value settings, a cd and a shell name before the script.
+    local lead="$set(cd [^&;\`]+ && )?$set((ba|z)?sh )?(\./)?"
+    local verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute|[Bb]ring up|[Ss]pin up|[Ll]aunch|[Bb]oot)' re
+    # \001 marks a line from a code fence, where the command itself is the instruction.
+    # Every tool here runs in the C locale. grep cuts its match by bytes, which can split a
+    # character, and BSD tr stops at a split character in a UTF-8 locale.
+    re="^"$'\001'"$lead$start.{0,60}"
+    re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Yy]ou (will )?(need|have) to |[Aa]nd )[*]{0,2}"
+    re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?$lead$start.{0,60}"
+    LC_ALL=C awk -v lead="^${lead//\\/\\\\}bin/(wt-up|wt-stack start)" "$FENCE_AWK"'
+        # Quoted text is background: a "..." string, or a code span that does not start with a command.
+        function flush(    part, k, i, s, c) {
+            k = split(seg, part, "`")
+            for (i = 1; i <= k; i++) {
+                if (i % 2 == 0 && i < k && part[i] !~ lead) part[i] = ""
+                s = s (i > 1 ? "`" : "") part[i]
+            }
+            gsub(/"[^"]*"/, "\"\"", s)
+            # A list item that is only the command is marked like a fence line. A longer
+            # regex for this makes BSD grep crash.
+            if (match(s, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ x]\][ \t]+)?`/)) {
+                c = substr(s, RLENGTH + 1)
+                sub(/[.;,]?[ \t]*$/, "", c)
+                if (c ~ lead && c ~ /^[^`]*`$/) { sub(/`$/, "", c); s = "\001" c }
+            }
+            if (seg != "") print s
+            seg = ""
+        }
+        fence_line() { flush(); next }
+        fence { sub(/^[ \t]*(\$ )?/, ""); print "\001" $0; next }
+        /^[ \t]*($|#|\||[-*+] |[0-9]+[.)] )/ { flush() }
+        { seg = seg $0 " " }
+        /^[ \t]*#+[ \t]/ { flush() }  # a heading ends with its line
+        END { flush() }' "$1" | LC_ALL=C tr -s '[:blank:]' ' ' | LC_ALL=C grep -aoE -- "$re" | LC_ALL=C tr -d '\001'
+    codes=("${PIPESTATUS[@]}")
+    # grep exits 1 when it finds nothing, which is the good answer here.
+    [ "${codes[0]}${codes[1]}${codes[3]}" = 000 ] && [ "${codes[2]}" -le 1 ]
+}
+
 # One unit of a split plan names its program's file, <program>-shared-context.md, so
 # this sends every shared context file the plan names, plus the plan's own.
 gather_context() {  # writes $WORK/context
-    local names name own="$SLUG-shared-context.md"
+    local names name hit own="$SLUG-shared-context.md"
     names=$(all_hits '[a-z0-9][a-z0-9._-]*-shared-context\.md' "$FLAT") || REFUSALS+=("$UNREADABLE")
     [ ! -f "$PLANS_DIR/$own" ] || names=$(printf '%s\n%s\n' "$names" "$own" | sort -u)
     : > "$WORK/context"
@@ -1037,6 +1218,8 @@ gather_context() {  # writes $WORK/context
             REFUSALS+=("names a shared context file that is missing: $name")
             continue
         fi
+        hit=$(stack_instructions "$PLANS_DIR/$name" | LC_ALL=C sed -n 1p) || REFUSALS+=("$UNREADABLE")
+        [ -z "$hit" ] || REFUSALS+=("a shared context file starts a local stack: $name: ${hit:0:60}")
         [ ! -s "$WORK/context" ] || printf '\n\n' >> "$WORK/context"  # dry-run-ok: this run's temp dir
         # dry-run-ok: writes only to this run's temp dir, which on_exit removes
         cat "$PLANS_DIR/$name" >> "$WORK/context" || usage_error "cannot read $PLANS_DIR/$name"
@@ -1142,12 +1325,17 @@ park() {
     # The first check is a few gh calls old by now. A run may have tried the plan since.
     if queue_entry_tried "$QUEUE_DIR" "$SLUG.md"; then refuse_now 'automouse already started it'; fi
     mkdir -p "$SKIPPED_DIR"
+    if ! lock_state; then
+        release_plan_lock
+        refuse_now "another queue change holds $QUEUE_DIR/.normalize.lock; try again"
+    fi
     if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\npid=%s\n' \
             "$ENTRY" "$(date -u +%FT%TZ)" "$$"; then
         release_plan_lock
         refuse_now 'already sent to the cloud'
     fi
     STAGE=parked
+    unlock_state
     if ! "$ROOT/bin/automouse/queue" dispose "$SLUG" skipped; then
         put_back
         echo 'cloud-build: could not take the plan out of the queue. Nothing was sent.' >&2
@@ -1267,7 +1455,7 @@ submit_or_exit() {
 }
 
 require_sent() {
-    local state pid
+    local state run
     [ -f "$MARKER" ] || refuse_now "no cloud session is recorded for $SLUG"
     state=$(marker_get state)
     # A wait taken over mid-send would drop the pid that keeps the plan out of the queue.
@@ -1280,26 +1468,48 @@ require_sent() {
         merged) refuse_now 'its PR already merged; there is nothing to wait for' ;;
         *) refuse_now "the plan was not sent (state ${state:-unknown}); bin/automouse/queue $SLUG queues it again" ;;
     esac
-    [ -e "$SHIPPED" ] || return 0
-    if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
-    pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
-    if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
-        refuse_now 'another wait job is starting post-plan now'
+    run=$(cloud_claim_state "$SKIPPED_DIR" "$SLUG.md")
+    if [ "$MODE" != wait ]; then  # the wait job itself claims the PR later, so any claim ends it here
+        case "$run" in
+            none) return 0 ;;
+            ended) refuse_now 'post-plan already ran for this plan' ;;
+            *) refuse_now 'post-plan is running on its PR now' ;;
+        esac
     fi
-    # The job that claimed the PR died before post-plan started, so its claim is void.
-    rm -f "$SHIPPED"
+    # The owner may have started post-plan on the PR by hand, which leaves no claim.
+    [ "$run" != none ] || run=$(cloud_run_state "$SLUG.md")
+    case "$run" in
+        none) ;;
+        stopped) rm -f "$SHIPPED" ;;  # its run ended before it finished, so the claim is void
+        ended) refuse_now 'post-plan already ran for this plan' ;;
+        running) refuse_now 'post-plan is running on its PR now' ;;
+        paused) refuse_now 'post-plan is paused for the usage limit on its PR and resumes by itself' ;;
+        *) refuse_now "$RUN_UNKNOWN" ;;
+    esac
 }
+
+RUN_UNKNOWN="cannot tell whether post-plan still runs or is paused on its PR, so nothing was started. Check that launchctl list, git worktree list and the files in ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/usage-gate can be read, then try again"
 
 end_wait() {  # <state>: record how the wait ended, unless the plan was queued or sent again
-    [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] || return 0
-    ENTRY=$(marker_get entry)
-    write_marker "$1" "$(marker_get url)"
+    lock_state || true  # after 65 tries, a late record beats none
+    if [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ]; then
+        ENTRY=$(marker_get entry)
+        write_marker "$1" "$(marker_get url)"
+        # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        [ "$1" != failed ] || rm -f "$SHIPPED"
+    fi
+    unlock_state
 }
 
-mark_started() {  # post-plan has the PR; an owner who queued the plan again already cleared the claim
-    [ -e "$SHIPPED" ] || return 0
-    # dry-run-ok: only --poll gets here, and it refuses --dry-run
-    printf 'started=1\n' >> "$SHIPPED"
+note_claim() {  # <line>: add it to the claim; an owner who queued the plan again already cleared that
+    lock_state || true
+    if [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] && [ -e "$SHIPPED" ]; then
+        case "$1" in
+            paused) printf 'paused=1\n' >> "$SHIPPED" ;;  # dry-run-ok: only --poll gets here, and it refuses --dry-run
+            started) printf 'started=1\n' >> "$SHIPPED" ;;  # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        esac
+    fi
+    unlock_state
 }
 
 reopen_wait() {  # hand the wait to a new job; an older job sees the new id and stops
@@ -1336,7 +1546,7 @@ stop_if_replaced() {  # <marker text at the start>: end the wait when the send w
 }
 
 poll_and_ship() {
-    local deadline json prs merged late_fails=0 rc=0
+    local deadline json prs merged run late_fails=0 rc=0
     SENT=$(cat "$MARKER")
     deadline=$(( $(date +%s) + WAIT_SECS ))
     while :; do
@@ -1370,25 +1580,53 @@ poll_and_ship() {
         end_wait failed
         exit 8
     fi
+    if ! lock_state; then
+        notify "cloud-build: could not lock the queue, so post-plan did not run on PR $prs for $SLUG. Run: bin/cloud-build --wait $SLUG"
+        end_wait failed
+        exit 8
+    fi
     stop_if_replaced "$SENT"
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
+    # A run that somebody else started may already have the PR. The claim then stays without a
+    # pid, and that run records its own end in it.
+    run=$(cloud_run_state "$SLUG.md")
+    case "$run" in
+        none) ;;
+        running|paused) echo "post-plan is already $run on PR $prs. Nothing was run."; exit 0 ;;
+        *)
+            end_wait failed
+            notify "cloud-build: PR $prs for $SLUG is open, but $RUN_UNKNOWN: bin/cloud-build --wait $SLUG"
+            exit 8 ;;
+    esac
     # dry-run-ok: only --poll gets here, and it refuses --dry-run
     printf 'pid=%s\n' "$$" >> "$SHIPPED"
+    unlock_state
     echo "PR $prs found. Running post-plan."
     # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
-    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --auto --pr "$prs" ) || rc=$?
+    # --foreground: this job stays until post-plan ends, so its claim holds for the whole
+    # run and a crash comes back as a non-zero status.
+    # POSTPLAN_NOT_FLEET=1: refuse, with exit 6, while a fleet rescue holds this PR.
+    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS POSTPLAN_NOT_FLEET=1 "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --foreground --auto --pr "$prs" ) || rc=$?
     if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
-        mark_started
+        note_claim paused
         echo "post-plan is paused for the usage limit and resumes by itself."
         exit 0
+    fi
+    if [ "$rc" -eq 6 ]; then  # post-plan-now refused a second run
+        # A paused run can resume, or somebody can start one, after the look above. That run
+        # records its own end in the claim, so leave the claim to it.
+        run=$(cloud_run_state "$SLUG.md")
+        if grep -qs '^started=1$' "$SHIPPED"; then run='done'; fi
+        case "$run" in
+            running|paused|done) echo "another post-plan run has PR $prs ($run). Nothing more to do here."; exit 0 ;;
+        esac
     fi
     if [ "$rc" -ne 0 ]; then
         notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG. Commit a code fix in the PR's worktree on this laptop, or pull it there first, because the checks run on that copy."
         end_wait failed
-        rm -f "$SHIPPED"
         exit 8
     fi
-    mark_started
+    note_claim started
     exit 0
 }
 
@@ -1397,6 +1635,7 @@ poll_and_ship() {
 on_exit() {
     local rc=$?
     trap '' INT TERM
+    unlock_state
     case "$STAGE" in
         parked) put_back || true; rc=4 ;;
         sending) unknown_message; rc=5 ;;
@@ -1410,7 +1649,12 @@ trap 'exit 143' TERM
 trap on_exit EXIT
 
 case "$MODE" in
-    wait) require_sent; reopen_wait; submit_or_exit ;;
+    wait)
+        lock_state || refuse_now "another queue change holds $QUEUE_DIR/.normalize.lock; try again"
+        require_sent
+        reopen_wait
+        unlock_state
+        submit_or_exit ;;
     poll) require_sent; poll_and_ship ;;
 esac
 

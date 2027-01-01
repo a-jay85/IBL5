@@ -15,21 +15,23 @@ Supported grammar (lowest precedence first):
     unary   := '!' unary | primary
     primary := '(' or ')' | string | number | 'null' | 'true' | 'false'
              | call | context
-    call    := ident '(' [or (',' or)*] ')'   # contains/format/join/toJSON/always
-    context := dotted path starting at `github` or `needs`; `*` allowed as a segment
+    call    := ident '(' [or (',' or)*] ')'   # contains/format/join/toJSON/always/cancelled
+    context := dotted path starting at `github`, `needs` or `steps`; `*` allowed as a segment
 
 Only the stdlib modules json, re, and sys are used.
 
-The event file is the `github.event` payload, plus two optional extra top-level
+The event file is the `github.event` payload, plus five optional extra top-level
 keys read by this tool only: `event_name` (becomes `github.event_name`, default
-`pull_request`) and `needs` (becomes the `needs` context).
+`pull_request`), `github_ref` (becomes `github.ref`, default null), `needs` and
+`steps` (become those contexts), and `run_cancelled` (what `cancelled()` returns,
+default false).
 """
 
 import json
 import re
 import sys
 
-FUNCS = {"contains", "format", "join", "toJSON", "always"}
+FUNCS = {"contains", "format", "join", "toJSON", "always", "cancelled"}
 
 TOKEN_RE = re.compile(
     r"""\s*(?:
@@ -142,12 +144,12 @@ class Parser:
         if text == "false":
             return ("lit", False)
         segs = text.split(".")
-        if segs[0] not in ("github", "needs"):
+        if segs[0] not in ("github", "needs", "steps"):
             raise Unsupported(text)
         if segs[0] == "github":
             if segs[1:2] == ["event"]:
                 pass
-            elif segs[1:] in (["event_name"], ["run_id"]):
+            elif segs[1:] in (["event_name"], ["run_id"], ["ref"]):
                 pass
             else:
                 raise Unsupported(text)
@@ -172,6 +174,7 @@ class Parser:
             "join": (1, 2),
             "toJSON": (1, 1),
             "always": (0, 0),
+            "cancelled": (0, 0),
         }[name]
         if not arity[0] <= len(args) <= arity[1]:
             raise Unsupported(name + "(" + str(len(args)) + " args)")
@@ -322,8 +325,10 @@ class Evaluator:
         raise Unsupported(str(t))
 
     def ctx(self, segs):
-        if segs[0] == "needs":
-            return resolve(get_key(self.event, "needs") or {}, segs[1:])
+        if segs[0] in ("needs", "steps"):
+            return resolve(get_key(self.event, segs[0]) or {}, segs[1:])
+        if segs[1:] == ["ref"]:
+            return get_key(self.event, "github_ref")
         if segs[1:] == ["event_name"]:
             name = get_key(self.event, "event_name")
             return name if name is not None else "pull_request"
@@ -334,6 +339,8 @@ class Evaluator:
     def call(self, name, args):
         if name == "always":
             return True
+        if name == "cancelled":
+            return truthy(get_key(self.event, "run_cancelled"))
         if name == "contains":
             a, b = args
             # Docs: "contains(search, item)... If search is an array, true if

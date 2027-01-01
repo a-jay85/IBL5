@@ -118,6 +118,7 @@ _common_dir="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-commo
 AUTOMOUSE_DIR="${FLEET_STATUS_AUTOMOUSE_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
 HARNESS_OUT="${FLEET_STATUS_HARNESS_OUT:-$MAIN_CHECKOUT/tools/postplan-harness/out}"
 LOG_DIR="${FLEET_STATUS_LOG_DIR:-/tmp}"
+WORKTREE_REPO="${FLEET_STATUS_WORKTREE_REPO:-$MAIN_CHECKOUT}"
 TRANSCRIPT_ROOT="${FLEET_STATUS_TRANSCRIPT_ROOT:-$HOME/.claude/projects}"
 JQ_BIN="${FLEET_STATUS_JQ:-jq}"
 GH_BIN="${FLEET_STATUS_GH:-gh}"
@@ -137,6 +138,8 @@ USAGE_STATE_DIR="${IBL5_USAGE_GATE_STATE_DIR:-$HOME/.claude/projects/-Users-ajay
 . "$SCRIPT_DIR/lib/session-id.sh"
 # shellcheck source=bin/automouse/lib-queue-order
 source "$SCRIPT_DIR/automouse/lib-queue-order"
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 
 WATCH=0
 WATCH_SECS=15
@@ -586,7 +589,7 @@ pid_is_accounted_for() {
 render_launchd() {
     local count=0 line label pid status suffix producer log outdir progress
     local ident ident_note slug audit progress_tool tf ph tl tool_name tool_tgt
-    local pr_key pr_mode log_gate
+    local pr_key pr_mode log_gate lock_pid safe f
 
     section "LAUNCHD JOBS  (com.ibl5.*)"
 
@@ -635,6 +638,28 @@ render_launchd() {
                     [ -n "$slug" ] && ident_note="  ${B}${slug}${R}"
                 fi
                 pr_key="$slug"
+                ;;
+            cloud-build-*)
+                # The label is cloud-build-<branch>-<YYYYmmddHHMMSS>. Once the PR exists the
+                # job runs post-plan with --foreground, which has no label of its own. The
+                # worktree lock names that run's pid, and the pid ends its log's name.
+                producer="cloud"
+                pr_key="$(sed -E 's/-[0-9]{14}$//' <<< "${suffix#cloud-build-}")"
+                # Count the lock only when this job started the holder. A run somebody else
+                # started on the branch has its own row.
+                if lock_pid="$(wtlock_branch_live "$pr_key" "$WORKTREE_REPO")" \
+                    && TRACKED_PIDS=" $pid " pid_is_accounted_for "$lock_pid"; then
+                    producer="post-plan"
+                    safe="$(printf '%s' "$pr_key" | tr -cs 'A-Za-z0-9._-' '-')"
+                    # Names sort by time, so the last match is the newest run with this pid.
+                    for f in "$LOG_DIR/post-plan-now-$safe-"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-"$lock_pid.log"; do
+                        [ -f "$f" ] && log="$f"
+                    done
+                    if [ -n "$log" ]; then
+                        f="${log##*/post-plan-now-}"
+                        outdir="$HARNESS_OUT/live-${f%.log}"
+                    fi
+                fi
                 ;;
             post-plan-fleet-*) producer="fleet"; log="$LOG_DIR/${suffix}.log" ;;
             docfix-*)       producer="docfix";   log="$LOG_DIR/${suffix}.log" ;;

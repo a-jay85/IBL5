@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-27
+last_verified: 2026-12-29
 ---
 
 # IBL5 Architecture Decision Records
@@ -29,7 +29,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0079](0079-sha-pin-github-actions.md) | SHA-pin all external GitHub Actions + drift-guard | Accepted | Pin every external `uses:` ref to a full commit SHA via pinact; `pinact --check` guard in the `gate` enforces it; local `./` composite refs exempt. |
 | [0085](0085-just-in-time-opus-escalation-on-final-automouse-retry.md) | Just-in-time Opus escalation on the final automouse retry | Accepted | Non-Opus plans escalate only their final retry to Opus with the prior attempt's capped failure report; env-stops never escalate. |
 | [0092](0092-postplan-harness-in-repo-with-python-ci.md) | Post-plan harness in-repo with dedicated Python CI | Accepted | Harness ships under `tools/postplan-harness/` gated by a path-scoped `python-tests.yml`; real-data dirs gitignored; `bin/post-plan-now` pinned to the main checkout. |
-| [0095](0095-retire-ibl6-svelte-frontend.md) | Retire the IBL6 SvelteKit frontend; site stays PHP+HTMX | Accepted | Ported IBL6's one page (boxscore) into IBL5 as a PHP module; deleted the second stack + all its CI/Docker/deploy/smoke surface. |
+| [0095](0095-retire-ibl6-svelte-frontend.md) | Retire the IBL6 SvelteKit frontend; site stays PHP+HTMX | Accepted | Ported IBL6's one page (boxscore) into IBL5 as a PHP module; deleted the second stack + all its CI/Docker/deploy/smoke surface. The redirect-only subdomain was removed on 2026-12-28 (see Addendum). |
 | [0096](0096-headless-plan-autofire.md) | `/plan-prompt` auto-fires the planning run headlessly | Accepted | `bin/plan-now` runs the drafted prompt as a detached Sonnet 4.6 `/plan`; user-facing forks pre-resolved in-session, `bin/check-plan` verdict logged; the runner auto-queues for automouse by default, `--implement` opts out. |
 | [0097](0097-single-retrying-host-notification-transport.md) | A single retrying host-side notification transport | Accepted | All host-side Discord sends go through `bin/discord-dm` — retries past a pm2 restart window, spools + exits non-zero rather than dropping a message silently. |
 | [0098](0098-attachment-ingest-trust-boundary.md) | The attachment-ingest trust boundary | Accepted | The pipeline's first attacker-controlled binary ingest path: untrusted bytes/metadata, filenames never form paths, snowflakes stay strings, capped downloads against an https allowlist, cache pruned outside the repo, only a sanitized text reference reaches the model, `--allowedTools ''` untouched. |
@@ -170,6 +170,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0367](0367-nested-jsb-native-worktrees-skip-recordings.md) | Nested jsb-native worktrees skip recordings | Accepted | New nested jsb-native worktrees leave `parity/recordings` off disk through a sparse checkout; `bin/jsb-native-wt` makes them with the pattern file T3 also reads, and `--with-recordings` gives a full copy. |
 | [0368](0368-trace-evidence-pins.md) | Trace evidence pins | Accepted | `bin/check-trace-evidence-pins` checks each evidence entry a PR adds or edits against its test and capture, and fails a PR that replaces a pinned capture without a hex-named copy of the old bytes. |
 | [0369](0369-prefire-static-guards-stage.md) | Run CI's static guards in prefire-verify before a PR opens | Accepted | `bin/lib/prefire-verify` runs the guards of CI's `static-guards` job on the Mac, read from `tests.yml`, in a throwaway clone; a red guard only warns when it fails on the merge-base with the same exit code and output, or when the branch has an open PR at the fire point. |
+| [0370](0370-master-red-auto-fix.md) | Start one automatic fix session when master is confirmed red | Accepted | The `bin/errors-watch` tick reads `bin/master-red-watch --state`, starts at most 2 sessions per red period, and adds `hotfix` only after a script checks the PR's diff. |
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
 

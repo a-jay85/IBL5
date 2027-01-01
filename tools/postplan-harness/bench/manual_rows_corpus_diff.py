@@ -42,7 +42,7 @@ def _old_rows(planfile, content: str) -> list[tuple[str, bool]]:
             in_matrix = False
             continue
         cells = _cells(line)
-        if any(planfile._norm_cell(c).lower() == "what to verify" for c in cells):
+        if any(planfile._norm_cell(c).lower() == "what to verify" for c in cells):  # fence-aware: _strip_fenced drops fenced lines above
             in_matrix = True
         raw = " | ".join(cells)
         if OLD_RE.search(raw):

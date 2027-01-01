@@ -18,6 +18,26 @@ async function submitComparison(page: Page): Promise<void> {
   await expect(page.locator('.ibl-data-table').first()).toBeVisible();
 }
 
+/** Submit two typed values and return the Age cell of both rows in the ratings table. */
+async function comparedAges(page: Page, first: string, second: string): Promise<string[]> {
+  await page.locator('#Player1').fill(first);
+  await page.locator('#Player2').fill(second);
+  await page.locator('form[action*="ComparePlayers"]').getByRole('button', { name: 'Compare', exact: true }).click();
+
+  const ratings = page.locator('.ibl-data-table').first();
+  const rows = ratings.locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  const headers = (await ratings.locator('thead th').allTextContents()).map((text) => text.trim().toLowerCase());
+  expect(headers).toContain('age');
+  const ageColumn = headers.indexOf('age');
+
+  const ages: string[] = [];
+  for (const row of [0, 1]) {
+    ages.push((await rows.nth(row).locator('td').nth(ageColumn).innerText()).trim());
+  }
+  return ages;
+}
+
 test.describe('Compare Players flow', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('modules.php?name=ComparePlayers');
@@ -133,4 +153,59 @@ test.describe('Compare Players flow', () => {
 
     await assertNoPhpErrors(page, 'on Compare Players results page');
   });
+
+  // CI seed: Mavericks Guard is pid 38 (active, age 27) and pid 2650 (retired, age 36).
+  test('players who share a name get distinct entries', async ({ page }) => {
+    const values = await page
+      .locator('datalist#player-names option')
+      .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+
+    expect(values.filter((value) => value.startsWith('Mavericks Guard'))).toEqual([
+      'Mavericks Guard (active, age 27)',
+      'Mavericks Guard (retired, age 36)',
+    ]);
+    expect(values.filter((value) => value.includes('#'))).toEqual([]);
+    expect(values).toContain('Nuggets Center');
+  });
+
+  test('Compare reaches the retired player who shares a name', async ({ page }) => {
+    const ages = await comparedAges(
+      page,
+      'Mavericks Guard (retired, age 36)',
+      'Mavericks Guard (active, age 27)',
+    );
+    expect(ages).toEqual(['36', '27']);
+  });
+
+  test('a plain shared name still compares the active player', async ({ page }) => {
+    expect(await comparedAges(page, 'Mavericks Guard', 'Nuggets Center')).toEqual(['27', '29']);
+  });
+
+  test('an incomplete label shows the not-found message', async ({ page }) => {
+    await page.locator('#Player1').fill('Mavericks Guard (retired)');
+    await page.locator('#Player2').fill('Nuggets Center');
+    await page.locator('form[action*="ComparePlayers"]').getByRole('button', { name: 'Compare', exact: true }).click();
+
+    await expect(page.locator('.ibl-empty-state')).toContainText('not found');
+  });
+
+  // At the old w-40 width the box showed only "Mavericks Guard (retire".
+  for (const width of [1280, 390]) {
+    test(`a picked namesake label fits its box at ${width} wide`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const player1 = page.locator('#Player1');
+      const player2 = page.locator('#Player2');
+      await player1.fill('Mavericks Guard (retired, age 36)');
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      const box1 = await player1.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      expect(box1.scroll).toBeLessThanOrEqual(box1.client);
+      expect(await player2.evaluate((el) => el.clientWidth)).toBe(box1.client);
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    });
+  }
 });

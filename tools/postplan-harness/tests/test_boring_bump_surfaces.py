@@ -361,6 +361,16 @@ def test_surfaces_agree(tmp_path, held, case):
     assert ("DRY(submit)" in out) is (starter == "starts"), out
 
 
+def test_held_head_marker_is_not_exempt_under_a_newer_clean_marker(tmp_path):
+    """The gate holds this tree on its degraded marker, so the starter must not call the
+    PR exempt just because a later review of another tree came back clean."""
+    routes = boring(pr=START_PR, comments=[marker(bf.HEAD_ROOT, deg=True), marker(OLD_TREE)])
+    state, desc = settle(tmp_path, routes, pr=START_PR)
+    assert state == "pending" and desc.startswith("REVIEW-HOLD: "), desc
+    out = start_review(tmp_path, routes)
+    assert "is review-exempt" not in out and "DRY(submit)" in out, out
+
+
 def test_resettle_after_read_error_posts_success(tmp_path):
     broken = boring(pr=START_PR, drop=[COMPARE_ROUTE])
     state, desc = settle(tmp_path, broken, pr=START_PR)

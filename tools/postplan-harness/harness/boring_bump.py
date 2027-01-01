@@ -337,8 +337,12 @@ def _with_comments(found, repo, pr) -> dict:
                      _retry_delays())
         comments = [c for page in pages for c in page]
         rd = _review_done()
-        verdict = rd.with_exemption({"state": "wait", "why": ""}, rd.trusted_markers(comments),
-                                    comments, found["tree"], found)
+        markers = rd.trusted_markers(comments)
+        verdict = rd.marker_verdict(found["tree"], markers)
+        if verdict["state"] != "hold":
+            # A clean marker on this tree must not read as "blocked", so ask as a wait.
+            verdict = rd.with_exemption({"state": "wait", "why": ""}, markers, comments,
+                                        found["tree"], found)
     except Exception as exc:  # noqa: BLE001 - unread comments may hold a finding
         return {**out, "error": True, "reason": f"comments unreadable ({type(exc).__name__})"}
     if verdict.get("exempt") is True:

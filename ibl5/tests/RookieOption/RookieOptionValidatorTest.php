@@ -56,6 +56,41 @@ class RookieOptionValidatorTest extends TestCase
         $this->assertStringContainsString('not on your team', $result->getError());
     }
 
+    public function testOwnTeamWaivedPlayerIsRefused(): void
+    {
+        $result = $this->validator->validatePlayerOwnership($this->ownedPlayer('Test Team', true), 'Test Team');
+
+        self::assertFalse($result->isValid());
+        self::assertSame('Sorry, PG Test Player is on waivers.', $result->getError());
+    }
+
+    public function testOwnTeamRosteredPlayerPasses(): void
+    {
+        $result = $this->validator->validatePlayerOwnership($this->ownedPlayer('Test Team', false), 'Test Team');
+
+        self::assertTrue($result->isValid());
+        self::assertNull($result->getError());
+    }
+
+    public function testOtherTeamWaivedPlayerIsReportedAsNotOnTeam(): void
+    {
+        $result = $this->validator->validatePlayerOwnership($this->ownedPlayer('Other Team', true), 'Test Team');
+
+        self::assertFalse($result->isValid());
+        self::assertSame('Sorry, PG Test Player is not on your team.', $result->getError());
+    }
+
+    private function ownedPlayer(string $teamName, bool $onWaivers): Player
+    {
+        $player = self::createStub(Player::class);
+        $player->method('getTeamName')->willReturn($teamName);
+        $player->method('getPosition')->willReturn('PG');
+        $player->method('getName')->willReturn('Test Player');
+        $player->method('isOnWaivers')->willReturn($onWaivers);
+
+        return $player;
+    }
+
     /**
      * Test validating eligibility - player not eligible
      */

@@ -1481,8 +1481,12 @@ h_pass "row44f — queue remove waits for the queue lock"
 # The sweep block is taken from bin/automouse/run by its anchors and run as is.
 # ---------------------------------------------------------------------------
 SWEEP_SH="$TMP/sweeps.sh"
+# The handoff sweep is a function that the block calls, so it comes first.
+awk '/^reap_orphan_handoffs\(\)/,/^}/' "$RUN_SRC" > "$SWEEP_SH"
 awk '/^# Clean up any leftover attempt files/,/^echo "=== Automouse session complete/' \
-    "$RUN_SRC" | sed '$d' > "$SWEEP_SH"
+    "$RUN_SRC" | sed '$d' >> "$SWEEP_SH"
+grep -qx 'reap_orphan_handoffs' "$SWEEP_SH" \
+    || h_fail "row44d sweep block calls the handoff sweep" "missing from $SWEEP_SH"
 h_eq "row44d sweep anchor is unique" "1" \
      "$(grep -c '^# Clean up any leftover attempt files' "$RUN_SRC")"
 for loop in '*.attempts' '*.failure' '*.cap-refunds' '*.json' '*.md.lock'; do
@@ -1506,6 +1510,8 @@ sidecar_paths() {
 run_sweeps() {
     (
         # shellcheck disable=SC2034  # read by the sourced sweep block
+        NIGHTLY_DIR="$NDIR"
+        # shellcheck disable=SC2034
         QUEUE_DIR="$NDIR/queue"
         # shellcheck disable=SC2034
         HANDOFF_DIR="$NDIR/handoff"

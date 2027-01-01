@@ -90,8 +90,7 @@ class AllStarAppearancesRepositoryTest extends DatabaseTestCase
     {
         $pid = 200130001;
         $this->insertTestPlayer($pid, 'ASA HistPlyr');
-        $this->insertAwardRow('ASA HistPlyr', 'Eastern Conference All-Star', 2020);
-        $this->insertHistRow($pid, 'ASA HistPlyr', 2020);
+        $this->insertAwardRow('ASA HistPlyr', 'Eastern Conference All-Star', 2020, $pid);
 
         $results = $this->repo->getAllStarAppearances();
 
@@ -144,12 +143,11 @@ class AllStarAppearancesRepositoryTest extends DatabaseTestCase
     {
         $pid = 200130010;
         $this->insertTestPlayer($pid, 'ASA TieName');
-        $this->insertHistRow($pid, 'ASA TieName', 2020);
 
-        $this->insertAwardRow('ASA TieName', 'Eastern Conference All-Star', 2020);
-        $this->insertAwardRow('ASA TieName', 'Eastern Conference All-Star', 2021);
+        $this->insertAwardRow('ASA TieName', 'Eastern Conference All-Star', 2020, $pid);
+        $this->insertAwardRow('ASA TieName', 'Eastern Conference All-Star', 2021, $pid);
 
-        // Second player with same name length pattern but no hist row → NULL pid
+        // Second player whose award rows hold no pid
         $this->insertAwardRow('ASA TieNamf', 'Eastern Conference All-Star', 2020);
         $this->insertAwardRow('ASA TieNamf', 'Eastern Conference All-Star', 2021);
 
@@ -163,6 +161,48 @@ class AllStarAppearancesRepositoryTest extends DatabaseTestCase
         self::assertSame(2, $withoutPid['appearances']);
         self::assertNull($withoutPid['pid']);
         self::assertSame($pid, $withPid['pid']);
+    }
+
+    public function testSharedNameCountsSplitByPid(): void
+    {
+        $this->insertTestPlayer(200130020, 'ASA Twin');
+        $this->insertTestPlayer(200130021, 'ASA Twin');
+        $this->insertAwardRow('ASA Twin', 'Eastern Conference All-Star', 2020, 200130020);
+        $this->insertAwardRow('ASA Twin', 'Eastern Conference All-Star', 2021, 200130020);
+        $this->insertAwardRow('ASA Twin', 'Eastern Conference All-Star', 2022, 200130021);
+
+        self::assertSame(
+            [[200130020, 2], [200130021, 1]],
+            $this->pidCountPairs(['ASA Twin'])
+        );
+    }
+
+    public function testUnresolvedNamesStaySeparate(): void
+    {
+        $this->insertAwardRow('ASA Unknown One', 'Eastern Conference All-Star', 2020);
+        $this->insertAwardRow('ASA Unknown One', 'Eastern Conference All-Star', 2021);
+        $this->insertAwardRow('ASA Unknown Two', 'Eastern Conference All-Star', 2020);
+
+        self::assertSame(
+            [[null, 2], [null, 1]],
+            $this->pidCountPairs(['ASA Unknown One', 'ASA Unknown Two'])
+        );
+    }
+
+    /**
+     * @param list<string> $names
+     * @return list<array{int|null, int}>
+     */
+    private function pidCountPairs(array $names): array
+    {
+        $pairs = [];
+        foreach ($this->repo->getAllStarAppearances() as $row) {
+            if (in_array($row['name'], $names, true)) {
+                $pairs[] = [$row['pid'], $row['appearances']];
+            }
+        }
+
+        return $pairs;
     }
 
     public function testReturnsArrayOfResults(): void

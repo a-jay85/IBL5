@@ -28,7 +28,7 @@ class NavigationConfigTest extends TestCase
             seasonPhase: 'Draft',
             allowWaivers: 'Yes',
             showDraftLink: 'On',
-            serverName: 'localhost',
+            isDevelopment: true,
             requestUri: '/ibl5/index.php',
             isAdmin: true,
         );
@@ -41,7 +41,7 @@ class NavigationConfigTest extends TestCase
         $this->assertSame('Draft', $config->seasonPhase);
         $this->assertSame('Yes', $config->allowWaivers);
         $this->assertSame('On', $config->showDraftLink);
-        $this->assertSame('localhost', $config->serverName);
+        $this->assertTrue($config->isDevelopment);
         $this->assertSame('/ibl5/index.php', $config->requestUri);
         $this->assertTrue($config->isAdmin);
     }
@@ -62,7 +62,7 @@ class NavigationConfigTest extends TestCase
         $this->assertSame('', $config->seasonPhase);
         $this->assertSame('', $config->allowWaivers);
         $this->assertSame('', $config->showDraftLink);
-        $this->assertNull($config->serverName);
+        $this->assertFalse($config->isDevelopment);
         $this->assertNull($config->requestUri);
         $this->assertFalse($config->isAdmin);
     }

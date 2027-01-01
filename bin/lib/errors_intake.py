@@ -29,7 +29,8 @@ SLUG_RE = re.compile(
     r"|post-plan-now: run FAILED on branch ([A-Za-z0-9][A-Za-z0-9._/-]{2,80}) \(exit "
     r"|([A-Za-z0-9][A-Za-z0-9._/-]{2,80}) did not ship\.)"
 )
-OWNER_DIRECT_RE = re.compile(r"\Ausage-gate: ")
+# No session can fix these: a usage cap, or a promotion that waits for a green push run.
+OWNER_DIRECT_RE = re.compile(r"\A(?:usage-gate|IBL5 promotion held 4h): ")
 OWN_PREFIX = "errors-watch: "
 JOIN_WINDOW_S = 5
 # bin/discord-dm --chunk marks the second and later parts of a split message.

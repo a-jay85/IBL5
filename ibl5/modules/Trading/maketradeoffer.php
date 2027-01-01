@@ -23,8 +23,6 @@ try {
 }
 
 $httpRequest = \Http\HttpRequest::fromGlobals();
-$serverNameRaw = $httpRequest->server('SERVER_NAME');
-$serverName = is_string($serverNameRaw) ? $serverNameRaw : '';
-$controller = $services->factory(\Module\Factories\TradingFactory::class)->controller($serverName);
+$controller = $services->factory(\Module\Factories\TradingFactory::class)->controller();
 
 $controller->submitTradeOffer($user, $httpRequest->allPost());

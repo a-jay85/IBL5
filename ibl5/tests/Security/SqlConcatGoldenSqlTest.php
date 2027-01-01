@@ -1126,9 +1126,8 @@ final class SqlConcatGoldenSqlTest extends TestCase
             },
             null,
             [
-                'SELECT a.year, a.award, a.name, a.table_id, p.pid FROM (SELECT MIN(table_id) AS table_id, year, '
-                    . 'award, name FROM `ibl_awards` GROUP BY year, award, name) a LEFT JOIN '
-                    . '`ibl_plr` p ON a.name = p.name WHERE 1=1 ORDER BY a.name ASC',
+                'SELECT a.year, a.award, a.name, a.table_id, a.pid FROM `ibl_awards` a '
+                    . 'WHERE 1=1 ORDER BY a.name ASC',
             ],
             [],
         ];
@@ -1138,9 +1137,8 @@ final class SqlConcatGoldenSqlTest extends TestCase
             },
             null,
             [
-                'SELECT a.year, a.award, a.name, a.table_id, p.pid FROM (SELECT MIN(table_id) AS table_id, year, '
-                    . 'award, name FROM `ibl_awards` GROUP BY year, award, name) a LEFT JOIN '
-                    . '`ibl_plr` p ON a.name = p.name WHERE 1=1 AND a.year = ? AND a.name LIKE ? ORDER BY '
+                'SELECT a.year, a.award, a.name, a.table_id, a.pid FROM `ibl_awards` a '
+                    . 'WHERE 1=1 AND a.year = ? AND a.name LIKE ? ORDER BY '
                     . 'a.year ASC',
             ],
             [2026, '%Smith%'],

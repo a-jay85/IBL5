@@ -49,7 +49,7 @@ The other writers find the `pid` this way:
 
 - Positive: two players who share a name each keep a title or an All-Star award.
 - Positive: the new key is wider than the old one, so no stored row can clash and none is removed or changed.
-- Neutral: a page that reads awards by name sees two rows for such a pair. Those queries keep one row per year, award and name, so the page shows the award once, as before.
+- Neutral: the pages that show awards read them by `pid`, so each player of such a pair sees only his own row.
 - Negative: the old key can return only while no two rows share a year, award and name.
 - Negative: a rule now lives in the database, where a reader of the PHP will not see it.
 

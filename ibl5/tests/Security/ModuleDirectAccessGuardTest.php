@@ -19,12 +19,13 @@ final class ModuleDirectAccessGuardTest extends TestCase
         'modules/index.php',
     ];
 
-    /** Files where $_SERVER['SERVER_NAME'] was replaced by HttpRequest::server() (Phase 3). */
+    /** Files that must not read the client-supplied server name (backlog#2603). */
     private const SERVER_NAME_FILES = [
         'modules/Trading/maketradeoffer.php',
         'modules/Trading/accepttradeoffer.php',
         'modules/Trading/rejecttradeoffer.php',
         'modules/Player/extension.php',
+        'modules/Trading/index.php',
     ];
 
     /** Standalone POST handlers that pass the request body to the controller. */
@@ -88,18 +89,12 @@ final class ModuleDirectAccessGuardTest extends TestCase
         }
     }
 
-    public function testServerNameIsReadThroughHttpRequestWithStringFallback(): void
+    public function testTradeAndExtensionHandlersNeverReadTheServerName(): void
     {
         foreach (self::SERVER_NAME_FILES as $relPath) {
             // phpunit-hygiene-allow: page script sits behind mainfile.php and cannot be executed in-process
             $src = (string) file_get_contents(dirname(__DIR__, 2) . '/' . $relPath);
-            self::assertStringNotContainsString("\$_SERVER['SERVER_NAME']", $src, $relPath);
-            self::assertStringContainsString("->server('SERVER_NAME')", $src, $relPath);
-            self::assertStringContainsString(
-                "is_string(\$serverNameRaw) ? \$serverNameRaw : ''",
-                $src,
-                $relPath
-            );
+            self::assertStringNotContainsString('SERVER_NAME', $src, $relPath);
         }
     }
 

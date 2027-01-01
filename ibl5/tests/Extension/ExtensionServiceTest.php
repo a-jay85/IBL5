@@ -298,7 +298,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             null,
             null,
             null,
@@ -381,7 +380,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             null,
             null,
             $evaluator,
@@ -504,7 +502,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             evaluator: $evaluator,
             negotiationService: $this->negotiation($total, $years),
@@ -541,7 +538,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             negotiationService: $this->negotiation(6000, 3),
         );
@@ -564,7 +560,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             evaluator: $evaluator,
             negotiationService: $this->negotiation(2805, 3),
@@ -603,7 +598,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             negotiationService: $this->negotiation(2805, 3),
         );
@@ -632,7 +626,6 @@ class ExtensionServiceTest extends TestCase
 
         $service = new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             negotiationService: $this->negotiation(2805, 3),
         );
@@ -671,7 +664,6 @@ class ExtensionServiceTest extends TestCase
 
         return new ExtensionService(
             $this->mockDb,
-            'localhost',
             $repository,
             dbLogger: $dbLogger ?? self::createStub(LoggerInterface::class),
             negotiationService: $negotiation,

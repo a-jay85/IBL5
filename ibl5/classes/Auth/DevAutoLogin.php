@@ -5,23 +5,24 @@ declare(strict_types=1);
 namespace Auth;
 
 use Logging\LoggerFactory;
+use Utilities\ServerEnvironment;
 
 /**
  * Transparent dev-only auto-login for local development.
  *
- * When DEV_AUTO_LOGIN=<username> is set in .env.test, the request originates
- * from localhost, AND the request carries an _auto_login=1 opt-in cookie,
+ * When DEV_AUTO_LOGIN=<username> is set in .env.test, the server is a
+ * development stack, AND the request carries an _auto_login=1 opt-in cookie,
  * automatically authenticates as that user without requiring login form
  * interaction. This is especially useful for browser-based verification via
  * Chrome DevTools MCP and Playwright.
  *
  * Manual browsing is logged-out by default: absent the _auto_login cookie no
- * auto-login occurs, so a developer can stay signed out on localhost.
+ * auto-login occurs, so a developer can stay signed out on a development stack.
  *
  * Safety: four independent guards must ALL pass:
  * 1. Session is not already authenticated
  * 2. The _auto_login=1 opt-in cookie is present
- * 3. SERVER_NAME is localhost/127.0.0.1/*.localhost
+ * 3. The server is a development stack (ServerEnvironment::isDevelopment())
  * 4. DEV_AUTO_LOGIN env var or .env.test entry is set to a non-empty username
  */
 final class DevAutoLogin
@@ -30,9 +31,12 @@ final class DevAutoLogin
 
     private \Psr\Log\LoggerInterface $logger;
 
-    public function __construct(?\Psr\Log\LoggerInterface $logger = null)
+    private ServerEnvironment $environment;
+
+    public function __construct(?\Psr\Log\LoggerInterface $logger = null, ?ServerEnvironment $environment = null)
     {
         $this->logger = $logger ?? LoggerFactory::getChannel('auth');
+        $this->environment = $environment ?? ServerEnvironment::detect();
     }
 
     public function tryAutoLogin(\mysqli $db): void
@@ -48,9 +52,8 @@ final class DevAutoLogin
             return;
         }
 
-        // Guard 3: only on localhost (exact match or *.localhost subdomains for worktrees)
-        $serverName = $_SERVER['SERVER_NAME'] ?? null;
-        if (!is_string($serverName) || !$this->isLocalhost($serverName)) {
+        // Guard 3: only on a development server, decided from server-side facts (backlog#2603)
+        if (!$this->environment->isDevelopment()) {
             return;
         }
 
@@ -124,15 +127,5 @@ final class DevAutoLogin
         }
 
         return null;
-    }
-
-    private function isLocalhost(string $serverName): bool
-    {
-        if ($serverName === 'localhost' || $serverName === '127.0.0.1') {
-            return true;
-        }
-
-        // Accept *.localhost subdomains (e.g., main.localhost, dev-auto-login.localhost)
-        return str_ends_with($serverName, '.localhost');
     }
 }

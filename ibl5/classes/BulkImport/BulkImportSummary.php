@@ -15,6 +15,7 @@ final class BulkImportSummary
     public int $totalInserted = 0;
     public int $totalUpdated = 0;
     public int $totalSkipped = 0;
+    public int $totalRemoved = 0;
     public int $totalErrors = 0;
 
     /** @var list<string> */
@@ -26,6 +27,7 @@ final class BulkImportSummary
         $this->totalInserted += $result->inserted;
         $this->totalUpdated += $result->updated;
         $this->totalSkipped += $result->skipped;
+        $this->totalRemoved += $result->removed;
         $this->totalErrors += $result->errors;
 
         foreach ($result->messages as $msg) {
@@ -58,6 +60,9 @@ final class BulkImportSummary
         echo sprintf("Records inserted:  %d\n", $this->totalInserted);
         echo sprintf("Records updated:   %d\n", $this->totalUpdated);
         echo sprintf("Records skipped:   %d\n", $this->totalSkipped);
+        if ($this->totalRemoved > 0) {
+            echo sprintf("Records removed:   %d\n", $this->totalRemoved);
+        }
         if ($this->totalErrors > 0) {
             echo sprintf("Errors:            %d\n", $this->totalErrors);
         }

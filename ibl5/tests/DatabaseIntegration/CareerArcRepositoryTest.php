@@ -100,22 +100,23 @@ class CareerArcRepositoryTest extends DatabaseTestCase
         self::assertSame('Arcs', $facts['draftedby']);
     }
 
-    public function testAwardsNullWhenNameSharedByTwoPlayers(): void
+    public function testAwardsForSharedNameReturnOnlyThisPid(): void
     {
         $this->insertTestPlayer(200000084, 'Arc Test Twin');
         $this->insertTestPlayer(200000085, 'Arc Test Twin');
-        $this->insertAwardRow('Arc Test Twin', 'MVP', 2021);
+        $this->insertAwardRow('Arc Test Twin', 'MVP', 2021, 200000084);
+        $this->insertAwardRow('Arc Test Twin', 'All-Star', 2022, 200000085);
 
-        self::assertNull($this->repo->getAwardsForUniqueName('Arc Test Twin'));
+        self::assertSame([['year' => 2021, 'award' => 'MVP']], $this->repo->getAwards(200000084));
     }
 
     public function testAwardsReturnedWhenNameUnique(): void
     {
         $this->insertTestPlayer(200000086, 'Arc Test Solo');
-        $this->insertAwardRow('Arc Test Solo', 'All-Star', 2022);
-        $this->insertAwardRow('Arc Test Solo', 'MVP', 2021);
+        $this->insertAwardRow('Arc Test Solo', 'All-Star', 2022, 200000086);
+        $this->insertAwardRow('Arc Test Solo', 'MVP', 2021, 200000086);
 
-        $awards = $this->repo->getAwardsForUniqueName('Arc Test Solo');
+        $awards = $this->repo->getAwards(200000086);
 
         self::assertSame(
             [['year' => 2021, 'award' => 'MVP'], ['year' => 2022, 'award' => 'All-Star']],
@@ -126,12 +127,19 @@ class CareerArcRepositoryTest extends DatabaseTestCase
     public function testAwardsNameWithApostropheBindsSafely(): void
     {
         $this->insertTestPlayer(200000087, "D'Angelo Arc Test");
-        $this->insertAwardRow("D'Angelo Arc Test", 'Rookie of the Year', 2020);
+        $this->insertAwardRow("D'Angelo Arc Test", 'Rookie of the Year', 2020, 200000087);
 
-        $awards = $this->repo->getAwardsForUniqueName("D'Angelo Arc Test");
+        $awards = $this->repo->getAwards(200000087);
 
-        self::assertNotNull($awards);
         self::assertCount(1, $awards);
         self::assertSame('Rookie of the Year', $awards[0]['award']);
+    }
+
+    public function testAwardsReturnEmptyForPidZero(): void
+    {
+        $this->insertAwardRow('Arc Test Nobody', 'MVP', 2021);
+        $this->insertAwardRow('Arc Test Zero', 'MVP', 2021, 0);
+
+        self::assertSame([], $this->repo->getAwards(0));
     }
 }

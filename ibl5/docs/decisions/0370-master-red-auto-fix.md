@@ -1,6 +1,6 @@
 ---
 description: The errors-watch tick starts one capped headless session when master is confirmed red, and a script judges its diff before the shell adds the hotfix label.
-last_verified: 2026-12-26
+last_verified: 2026-12-29
 ---
 
 # ADR-0370: Start one automatic fix session when master is confirmed red
@@ -44,3 +44,7 @@ The diff check is a floor under the review seat. It catches the cheap ways to tu
 - Negative: the loader check reads names. A file that code loads through a name built at run time goes to the owner. A command in `bin/` counts as started by hand, so an edit to one that only tests run is left to the review seat.
 - Negative: nothing starts while the Mac sleeps or is offline.
 - Negative: a push after the label keeps it until the next tick reads the new head, at most about 3 minutes. A tick that cannot read the master runs takes the label off such a head, and the head gets it back once it passes the check.
+
+## Addendum 2026-12-29: a passed recheck also ends the red
+
+For `E2E Tests`, a recheck run that passes on a later commit ends the red ([ADR-0149](0149-required-ci-aggregator-all-checks-green.md)). `bin/master-red-watch --state` then reports the workflow green and names the recheck as its green run, so the red period closes and the next red gets its own two tries. When the recheck runs cannot be read, it reports the workflow `unsettled`, so one failed read never reopens a closed period.

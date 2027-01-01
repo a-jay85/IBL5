@@ -59,8 +59,7 @@ class SeasonArchiveRepository extends BaseMysqliRepository implements SeasonArch
     {
         /** @var list<AwardRow> */
         return $this->fetchAll(
-            // Two players of one name can hold one award in one year; a name is listed once.
-            "SELECT year, award, name, MIN(table_id) AS table_id FROM `ibl_awards` WHERE year = ? GROUP BY year, award, name ORDER BY award ASC, table_id ASC",
+            "SELECT year, award, name, pid, table_id FROM `ibl_awards` WHERE year = ? ORDER BY award ASC, table_id ASC",
             "i",
             $year
         );
@@ -249,28 +248,6 @@ class SeasonArchiveRepository extends BaseMysqliRepository implements SeasonArch
         }
 
         return $byYear;
-    }
-
-    /**
-     * @see SeasonArchiveRepositoryInterface::getPlayerIdsByNames()
-     */
-    public function getPlayerIdsByNames(array $names): array
-    {
-        $rows = $this->fetchAllInList(
-            "SELECT pid, name FROM `ibl_plr` WHERE name IN ({IN})",
-            's',
-            $names
-        );
-
-        /** @var array<string, int> $map */
-        $map = [];
-        foreach ($rows as $row) {
-            $name = is_string($row['name']) ? $row['name'] : '';
-            $pid = is_int($row['pid']) ? $row['pid'] : 0;
-            $map[$name] = $pid;
-        }
-
-        return $map;
     }
 
     /**

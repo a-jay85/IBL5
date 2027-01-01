@@ -449,7 +449,7 @@ final class PlayerRecordRepositoryTest extends DatabaseTestCase
         }
 
         for ($i = 0; $i < $count; $i++) {
-            $this->insertAwardRow($name, $award, 2060 + $i);
+            $this->insertAwardRow($name, $award, 2060 + $i, $pid);
         }
     }
 

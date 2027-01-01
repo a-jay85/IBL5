@@ -67,7 +67,6 @@ class TradeProcessorTest extends TestCase
         $processor = new TradeProcessor(
             $this->mockDb,
             $this->mockCommonRepo,
-            '',
             $offerRepository,
             $assetRepository,
             $cashRepository,
@@ -113,7 +112,6 @@ class TradeProcessorTest extends TestCase
         $processor = new class(
             $this->mockDb,
             $this->mockCommonRepo,
-            '',
             $offerRepo,
             $assetStub,
             $cashStub,
@@ -156,7 +154,6 @@ class TradeProcessorTest extends TestCase
         $processor = new class(
             $this->mockDb,
             $this->mockCommonRepo,
-            '',
             $offerRepo,
             $assetStub,
             $cashStub,
@@ -228,7 +225,6 @@ class TradeProcessorTest extends TestCase
         $processor = new class(
             $this->mockDb,
             $commonRepo,
-            '',
             $offerRepo,
             $assetRepo,
             self::createStub(TradeCashRepositoryInterface::class),

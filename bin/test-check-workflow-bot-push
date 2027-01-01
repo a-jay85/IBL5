@@ -820,9 +820,11 @@ EOF
   wf="$(push_wf 'echo $((
 1 << n))
 git push origin master')"
-  run_case "a shift read as a heredoc, in a sum over two lines, is unreadable" 3 "$wf"
+  run_case "a shift in a sum over two lines is no heredoc, so the push is judged" 1 "$wf"
+  h_contains "a shift in a sum over two lines: rule id" "$out" ": no-retry:"
   wf="$(push_wf 'echo "$(git push origin master)"')"
-  run_case "a push inside an echoed \$( ) is unreadable" 3 "$wf"
+  run_case "a push inside an echoed \$( ) is judged" 1 "$wf"
+  h_contains "a push inside an echoed \$( ): rule id" "$out" ": no-retry:"
   wf="$(write_wf 'name: t
 on: push
 jobs:
@@ -2462,13 +2464,105 @@ case_bit_shift() {
   EOF')"
 }
 
+case_mentioned_push() {
+  local line
+  while IFS= read -r line; do
+    run_case "mentioned push: $line passes" 0 "$(push_wf "$line
+git commit -am x
+git push origin HEAD:master" "$SERIAL")"
+  done <<'LINES'
+MSG="Retry the git push by hand"; echo "$MSG"
+MSG="Retry the git push by hand"; echo "::error::${MSG}"
+MSG="Retry the git push by hand"; gh issue create --title "$MSG"
+if grep -q 'git push' file.sh; then echo found; fi
+curl -d 'text=git push failed' "$URL"
+[[ $LOG == *"git push"* ]] && echo found
+echo 'the git push failed' | grep -c push
+echo 'the git push failed' | tee -a run.log
+echo 'the git push failed' >> "$GITHUB_STEP_SUMMARY"
+LINES
+  while IFS= read -r line; do
+    run_case "mentioned push: $line is unreadable" 3 "$(push_wf "$line" "$SERIAL")"
+  done <<'LINES'
+bash -c 'git push origin master'
+retry git push origin master
+sudo git push origin master
+CMD="git push origin master"; $CMD
+CMD="git push origin master"; eval "$CMD"
+CMD="git push origin master"; echo "$CMD"; bash -c "$CMD"
+CMD="git push origin master"; echo "$CMD" | bash
+CMD="git push origin master"; echo "$(eval "$CMD")"
+echo 'git push origin master' | bash
+printf -v CMD 'git push origin master'
+export CMD="git push origin master"
+CMD="git push origin master" ./run.sh
+CMD="git push origin master"
+LINES
+}
+
+case_grouped_push() {
+  run_case "grouped push: && after the braces tests it" 0 "$(loop_wf '  { git pull --rebase && git push; } && exit 0')"
+  run_case "grouped push: && after a subshell tests it" 0 "$(loop_wf '  ( git pull --rebase && git push ) && exit 0')"
+  run_case "grouped push: nested braces" 0 "$(loop_wf '  { { git pull --rebase && git push; }; } && exit 0')"
+  run_case "grouped push: an echo after the push hides it" 1 "$(loop_wf '  { git pull --rebase && git push; echo done; } && exit 0')"
+  run_case "grouped push: || true after the braces" 1 "$(push_wf '{ git pull --rebase && git push; } || true' "$SERIAL")"
+  h_contains "grouped push: || true: rule id" "$out" ": swallowed:"
+  run_case "grouped push: || exit 1 after the braces" 0 "$(push_wf 'git pull --rebase
+{ git push; } || exit 1' "$SERIAL")"
+}
+
+case_other_tree() {
+  run_case "other tree: a branch switched there leaves the main checkout on master" 1 \
+    "$(push_wf 'git -C site checkout -B gh-pages
+git push origin HEAD')"
+  h_contains "other tree: rule id" "$out" ": no-retry:"
+  run_case "other tree: a push there goes to its own branch" 0 \
+    "$(push_wf 'git -C site checkout -B gh-pages
+git -C site push origin HEAD')"
+  run_case "other tree: a pull there is no retry" 1 "$(loop_wf '  git push && exit 0
+  git -C tools pull --rebase')"
+  h_contains "other tree: a pull there: rule id" "$out" ": no-retry:"
+  run_case "other tree: a pull and a push in one tree retry" 0 "$(loop_wf '  git -C site push origin HEAD:master && exit 0
+  git -C site pull --rebase origin master')"
+  for tree in . ./ '"$GITHUB_WORKSPACE"' '${{ github.workspace }}'; do
+    run_case "other tree: $tree is the main checkout" 0 "$(loop_wf "  git push && exit 0
+  git -C $tree pull --rebase")"
+  done
+}
+
+case_tip_files() {
+  local cmd wf
+  tip_case() { # name want command
+    wf="$(push_wf "git fetch origin master
+$3
+git commit -am x
+git push origin HEAD:master" "$SERIAL")"
+    mutate "$wf" "$wf.ref" 'ref: ${{ github.ref_name }}' 'ref: ${{ inputs.sha }}'
+    run_case "tip files: $1" "$2" "$wf.ref"
+  }
+  for cmd in 'git checkout origin/master -- VERSION' 'git checkout origin/master VERSION' \
+    'git reset origin/master -- VERSION'; do
+    tip_case "$cmd leaves HEAD in place" 1 "$cmd"
+    h_contains "tip files: $cmd: rule id" "$out" ": no-retry:"
+  done
+  tip_case "a whole checkout moves HEAD" 0 'git checkout origin/master'
+  tip_case "a new branch on the tip moves HEAD" 0 'git checkout -B master origin/master'
+  tip_case "a hard reset moves HEAD" 0 'git reset --hard origin/master'
+}
+
+case_escaped_hash() {
+  run_case "escaped hash: \\(# starts no comment" 1 "$(push_wf 'echo \(#1\); git push origin master')"
+  h_contains "escaped hash: rule id" "$out" ": no-retry:"
+}
+
 GROUPS_ALL="occurrence_1 occurrence_2 current_jobs pins ownership sides group_key
 loop_shape swallowed force_push destination trigger near_miss unreadable marker cli reader
 compound lost_work skipped_push strategy ignored_sync negated_group guarded_exit yaml_comments
 substitution case_arms empty_fields loud_break failed_rebase noted_failure deletion env_values env_assigned last_try step_shell
 early_rebase early_step retry_wait quoted_hash try_forms arithmetic_flag dead_guard
 nothing_to_commit empty_diff maybe_checkout pull_mode push_in_text plain_run
-checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift"
+checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift
+mentioned_push grouped_push other_tree tip_files escaped_hash"
 
 only="${1:-}"
 ran=0

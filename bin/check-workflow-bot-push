@@ -5,8 +5,9 @@
 
 Rules: ibl5/docs/decisions (check-workflow-bot-push), backlog#2411
 
-Each `git push` in a `run:` body that can reach master is read with the shell
-around it. Rule ids:
+The pinned shfmt parses each `run:` body (bin/lib/shell-words.py). Each `git push`
+in it that can reach master is read with the shell around it. A `git push` that is
+only text, such as an argument of `echo` or `grep`, is no push. Rule ids:
 
   no-retry      not in a readable retry loop, and no serializing job-level
                 `concurrency:` group. A retry loop has a tested push, a
@@ -30,6 +31,8 @@ the job.
 What this gate cannot see:
   - a push made inside a called script, action or reusable workflow;
   - a step with a non-bash `shell:`;
+  - a script that a step writes to a file with `echo` or `printf` and then runs;
+  - which directory a git command works in after a `cd`;
   - a loop over files that happens to hold a fetch and a push;
   - a push that an `if` skips when the `if` does not test a pull, fetch, rebase
     or merge itself, such as one that reads a flag;
@@ -40,21 +43,24 @@ What this gate cannot see:
 Usage: check-workflow-bot-push [workflow.yml ...]
 Default files are .github/workflows/*.yml and *.yaml under the current directory.
 
-Exit codes: 0 pass, 1 finding, 2 usage error or missing file, 3 unreadable
+Exit codes: 0 pass, 1 finding, 2 usage error, missing file or no shfmt, 3 unreadable
 shape or no files.
 """
+import copy
 import glob
+import importlib.util
 import os
 import re
-import shlex
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 
 GIT_PUSH = re.compile(r"\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b")
 # A key whose value is text for a reader. A `git push` in it never runs.
 PROSE_KEY = re.compile(r"(?:.*[-_])?(?:name|description|title|body|message|prompt|instructions)", re.I)
 COMMAND_START = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else|if|while|until|exec|eval|sudo|time|env)\s|!\s|\btimeout\s+\S+\s"
                            r"|\s-[a-z]*c\s|\b[A-Za-z_]\w*=\S*\s)\s*[\"']*$")
-OPS = re.compile(r"&&|\|\||;;|<<<|<<|>>|>&|<&|&>|[();<>|&\n]")
 OWNED = re.compile(r"(?m)^\s*([A-Za-z_]\w*)=.*\$\{?GITHUB_SHA\}?\.\..*github-actions")
 OWNER_TESTS = ("-gt 0", "-ne 0", "-ge 1")
 SILENT = ("exit", "return", "break")
@@ -91,6 +97,8 @@ NEW_BRANCH = ("-b", "-B", "-c", "-C", "--create", "--force-create")
 # A heredoc on a line with one of these words can run its body.
 RUNS_BODY = re.compile(r"\b(?:ba|da|k|z)?sh\b|\b(?:ssh|eval|source|python[\d.]*|perl|ruby|node|php)\b|\|\s*$")
 GH_TEXT = ("pr", "issue", "release", "api")   # gh commands whose arguments are plain data
+TEXT_ONLY = ("echo", "printf", "grep", "egrep", "fgrep", "curl", "jq", "test", "[", "[[", ":")   # the same
+RUNS_INPUT = ("bash", "sh", "dash", "zsh", "xargs", "sudo", "env", "ssh", "parallel")
 PLAIN_IF = "github.event_name == 'push' && github.ref == 'refs/heads/master'"
 # Jobs that exited 0 on a conflict when this gate landed. Closed list: never add to it.
 # The value says whether the pin also needs workflow-level cancel-in-progress: true.
@@ -99,9 +107,6 @@ KNOWN_DROPS = {("tests.yml", "regen-codebase-map"): False,
 # A destination held in a variable, read by hand: PR head branches from a PR list.
 NOT_MASTER = {("rebase-prs.yml", "rebase", "${branch}")}
 
-HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1(?!<)")
-# `$((1 << n))` on one line: its `<<` is a shift. One pair of brackets may stand in another.
-ONE_LINE_SUM = re.compile(r"\(\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\)\)")
 ASSIGN = re.compile(
     r"(?m)(?:^|[;&|({]|\b(?:then|do|else|export|local|readonly)\b)[ \t]*"
     r"([A-Za-z_]\w*)=(\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\s;&|)]*)")
@@ -110,7 +115,6 @@ BRANCHES = re.compile(r"&&|\|\||[{(]|\b(?:if|while|until|for|case|function)\b")
 FOR_VAR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\b")
 READ_VARS = re.compile(
     r"(?m)(?:^|[;&|]|\b(?:while|until|if|do|then)\b)[ \t]*(?:IFS=\S*[ \t]+)?read\b([^;\n|&<]*)")
-REDIRECTS = ("<", ">", ">>", ">&", "<&", "<<", "<<<", "&>")
 DELETES = re.compile(r"--delete|-[fnquv46]*d[dfnquv46]*")
 TAKES_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 # The head branch of a pull request. Outside a pull request it is empty, so a default applies.
@@ -193,6 +197,7 @@ class Step:
         self.fresh = False      # a checkout ran since the last `run:` step
         self.again = False      # one that may be skipped did, and it can leave master checked out
         self.moved = None       # branch an earlier `run:` step switched to
+        self.moved_there = None # the same, when the commands with `git -C <dir>` count too
         self.committed = False  # an earlier `run:` step left a commit that no step pushed
         self.pulls = {}         # how earlier steps told `git pull` to join two branches
         self.stuck = None       # a rebase in an earlier `run:` step that can stop halfway and go unnoticed
@@ -224,446 +229,455 @@ class Job:
         self.passes = []
 
 
-# ---- shell reader -----------------------------------------------------------
+# ---- shell reader --------------------------------------------------------------
 
-def lex(text):
-    lx = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lx.whitespace, lx.commenters, lx.whitespace_split = " \t\r", "", True
-    for tok in lx:
-        if tok and not tok.strip("();<>|&\n"):
-            yield from ((True, op) for op in OPS.findall(tok))
-        else:
-            yield False, tok
+_SPEC = importlib.util.spec_from_file_location("shell_words", os.path.join(HERE, "lib/shell-words.py"))
+shell_words = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(shell_words)
+
+JOB_TREE = re.compile(r"\$\{?(?:GITHUB_WORKSPACE|PWD)\}?|\$\{\{\s*github\.workspace\s*\}\}|\$\(pwd\)")
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
+CHAINED = ("&&", "||", "|")
 
 
 def preprocess(body):
-    """Make each `${{ }}` one plain word. clean() drops the comments, because it reads quotes."""
+    """Make each `${{ }}` one plain word."""
     return re.sub(r"\$\{\{.*?\}\}", lambda m: re.sub(r"[\s\"'|&();<>]", "", m.group(0)),
                   body, flags=re.S)
 
 
-def clean(text, bodies=None):
-    """Drop shell comments and heredoc bodies, reading quotes the way bash does.
+class Script(str):
+    """A `run:` body without its comments and heredoc bodies. It carries the syntax tree."""
+    source, tree, error = b"", None, ""
+    mark, held, cuts, bodies = "", (), (), ()
 
-    A `#` or `<<` inside a quoted string is plain text. `$(` inside double quotes
-    starts unquoted shell again, so each level keeps its own [quote, parens].
-    One-line arithmetic is copied as it stands.
-    A backslash at a line end joins two lines, except inside a comment.
-    `bodies` collects (opening line, body, closed) for every dropped heredoc.
-    """
-    out, levels, pending = [], [["", 0]], []
-    i, size = 0, len(text)
-    while i < size:
-        char, quote = text[i], levels[-1][0]
-        sums = ONE_LINE_SUM.match(text, i + (char == "$")) if quote != "'" and (char == "$" or not quote) else None
-        if sums:
-            out.append(text[i:sums.end()])
-            i = sums.end()
-            continue
-        if char == "\\" and quote != "'":
-            out.append(" " if text[i + 1:i + 2] == "\n" else text[i:i + 2])
-            i += 2
-            continue
-        if quote:
-            if quote == '"' and text.startswith("$(", i):
-                levels.append(["", 0])
-                out.append("$(")
-                i += 2
-                continue
-            if char == quote:
-                levels[-1][0] = ""
-        elif char in "\"'":
-            levels[-1][0] = char
-        elif char == "(":
-            levels[-1][1] += 1
-        elif char == ")":
-            if levels[-1][1]:
-                levels[-1][1] -= 1
-            elif len(levels) > 1:
-                levels.pop()
-        elif char == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
-            end = text.find("\n", i)
-            i = size if end < 0 else end
-            continue
-        elif char == "<":
-            opener = HEREDOC.match(text, i)
-            if opener:
-                pending.append(opener.group(2))
-                out.append(opener.group(0))
-                i = opener.end()
-                continue
-        elif char == "\n" and pending:
-            out.append(char)
-            opening = "".join(out)[:-1].rsplit("\n", 1)[-1]
-            i += 1
-            begin = i
-            while pending and i < size:
-                end = text.find("\n", i)
-                end = size if end < 0 else end
-                if text[i:end].strip() == pending[0]:
-                    pending.pop(0)
-                i = end + 1
-            if bodies is not None:
-                bodies.append((opening, text[begin:i], not pending))
-            continue
-        out.append(char)
-        i += 1
-    return "".join(out)
+    def restore(self, text):
+        """Put each `${{ }}` back where its placeholder stands."""
+        return re.sub(re.escape(self.mark) + r"(\d+)__", lambda m: self.held[int(m.group(1))], text) if self.held else text
+
+    def plain(self, start, stop):
+        """The source from `start` to `stop`, without what was cut."""
+        out, at = [], start
+        for a, b, instead in self.cuts:
+            if b > at and a < stop:
+                out += [self.source[at:max(a, at)], instead]
+                at = b
+        return self.restore(shell_words.text(b"".join(out + [self.source[at:stop]])))
 
 
-def close_sub(text, i):
-    """Index after the `)` that closes a `$(` whose body starts at i, or -1."""
-    depth, quote = 1, ""
-    while i < len(text):
-        char = text[i]
-        if char == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote != "'" and text.startswith("$(", i):
-            i = close_sub(text, i + 2)
-            if i < 0:
-                return -1
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char in "()":
-            depth += 1 if char == "(" else -1
-            if not depth:
-                return i + 1
-        i += 1
-    return -1
+def tree_nodes(node):
+    """Each node of the tree below `node`, the outer one first."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                yield from tree_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from tree_nodes(value)
 
 
-# Text after which `((` opens an arithmetic command.
-BEFORE_ARITHMETIC = re.compile(r"(?:^|[\n;&|!({]|(?<![\w$-])(?:if|elif|else|while|until|then|do|for|time))$")
+SHFMT, SCRIPTS = [], {}
 
 
-def close_arithmetic(text, i):
-    """Index after the `))` that closes the `((` at i, or -1 when it opens two subshells."""
-    depth = 2
-    for j in range(i + 2, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[j], 0)
-        if depth == 1:
-            return j + 2 if text.startswith("))", j) else -1
-    return -1
+def clean(text):
+    """Parse `text` with the pinned shfmt and drop its comments and heredoc bodies."""
+    if text in SCRIPTS:
+        return SCRIPTS[text]
+    if not SHFMT:
+        SHFMT.append(shell_words.resolve_shfmt(shell_words.read_pin()))
+    mark, held = "__GHA", []
+    while mark in text:
+        mark += "A"
 
-
-# The `2` of `2>&1`. It must touch the operator: the `1` of `exit 1 >&2` is an argument.
-FD = re.compile(r"(?<![^\s;&|()])(?<![<>]&)\d+(?=[<>])")
-
-
-def fold(text):
-    """Make each `$( )` and each unquoted backtick pair one quoted piece of its word.
-
-    `(( expr ))` becomes `let "expr"`, which bash defines as the same command. Cut at its
-    parentheses, `n >= 3` would read as a redirect.
-
-    `git push origin $(git branch --show-current) || true` is one command, and the
-    parentheses would cut it. A body that holds a push stays shell text, and so does
-    `name=$( )`, whose status is the status of the assignment.
-
-    The file descriptor before a redirect goes, so that it never reads as a word.
-    """
-    out, quote, i = [], "", 0
-    while i < len(text):
-        char, body, end = text[i], "", -1
-        if char == "\\" and quote != "'":
-            out.append(text[i:i + 2])
-            i += 2
-            continue
-        if quote != "'" and text.startswith("$(", i):
-            end = close_sub(text, i + 2)
-            body = text[i:end] if end > 0 else ""
-            if not quote and not body.startswith("$((") \
-                    and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*\+?=$", text[max(0, i - 80):i]):
-                body = ""
-        elif not quote and char == "`":
-            end = text.find("`", i + 1) + 1
-            body = "$(%s)" % text[i + 1:end - 1] if end > 0 else ""
-        if body and not pushes(body):
-            mark = "" if quote else '"'
-            out.append(mark + re.sub(r'([\\"])', r"\\\1", body) + mark)
-            i = end
-            continue
-        if not quote and text.startswith("((", i) and BEFORE_ARITHMETIC.search(text[:i].rstrip(" \t")[-8:]):
-            end = close_arithmetic(text, i)
-            body = text[i + 2:end - 2].replace('"', "") if end > 0 else ""
-            if body and not pushes(body):
-                out.append('let "%s"' % body.replace("\\", "\\\\"))
-                if re.match(r"[ \t]*(?:then|do|\{)(?!\w)", text[end:]):
-                    out.append(";")            # `if (( n )) then` needs no separator
-                i = end
-                continue
-        if not quote and FD.match(text, i):
-            i = FD.match(text, i).end()
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        out.append(char)
-        i += 1
-    return "".join(out)
-
-
-def tokens(text):
+    def hold(m):
+        held.append(m.group(0))
+        return "%s%d__" % (mark, len(held) - 1)
+    source = EXPRESSION.sub(hold, text).encode("utf-8", "surrogateescape")
     try:
-        return list(lex(fold(text)))
-    except ValueError as err:
-        raise Unreadable("shell text does not lex: %s" % err)
+        tree = shell_words.run_shfmt(SHFMT[0], source)
+    except shell_words.ParseError as bad:
+        script = SCRIPTS[text] = Script(re.sub(r"(?m)^\s*#.*$", "", text))
+        script.error = str(bad)
+        return script
+    draft = Script("")
+    draft.source, draft.mark, draft.held = source, mark, held
+    draft.cuts, draft.bodies = find_cuts(draft, tree)
+    script = SCRIPTS[text] = Script(draft.plain(0, len(source)))
+    script.__dict__.update(draft.__dict__, tree=tree)
+    return script
 
 
-def walk(toks):
-    """Turn (is_op, token) pairs into commands."""
-    cmds, stack, words, braces, groups, early = [], [], [], [], [], []
-    state = {"prev": "\n", "neg": False, "closed": False, "group": None, "fn": "", "name": "", "beside": [], "arg": False, "sub": None}
+def find_cuts(script, tree):
+    """What to drop from the source as (start, stop, instead), and the heredocs as (opening line, body)."""
+    source, cuts, bodies, quoted, comments = script.source, [], [], [], {}
+    shell_words.collect_comments(tree, comments)
+    for start, (_, comment) in comments.items():
+        cuts.append((start, start + len(comment.encode("utf-8", "surrogateescape")), b""))
+    for node in tree_nodes(tree):
+        if node.get("Type") == "SglQuoted":
+            quoted.append((node["Pos"]["Offset"], node["End"]["Offset"]))
+        elif node.get("Op") in ("<<", "<<-") and "ClosePos" in node:
+            last = node["ClosePos"]["Offset"]
+            first = node["Hdoc"]["Pos"]["Offset"] if node.get("Hdoc") else source.rfind(b"\n", 0, last) + 1
+            stop = source.find(b"\n", last) + 1 or len(source)
+            cuts.append((first, stop, b""))
+            opening = source.rfind(b"\n", 0, node["Pos"]["Offset"])
+            while opening > 0 and source[opening - 1:opening] == b"\\":
+                opening = source.rfind(b"\n", 0, opening)
+            line = source[opening + 1:source.find(b"\n", node["Pos"]["Offset"])]
+            bodies.append(tuple(script.restore(shell_words.text(t)) for t in (line, source[first:last])))
+    for m in re.finditer(rb"(?<!\\)(?:\\\\)*(\\\n)", source):
+        if not any(a <= m.start(1) < b for a, b in quoted + [c[:2] for c in cuts]):
+            cuts.append((m.start(1), m.end(1), b" "))
+    return sorted(cuts), bodies
 
-    def leave(kind):
-        for k in range(len(groups) - 1, -1, -1):
-            if groups[k].kind == kind:
-                state["group"] = groups[k]
-                groups[k].end = len(cmds) - 1
-                if groups[k].neg:
-                    negate(groups[k])
-                del groups[k:]
-                return
 
-    def negate(group):
-        """`! ( a && b )` and `! out=$( a && b )` turn the status of the last list around."""
-        n = len(cmds) - 1
-        while n >= 0 and group in cmds[n].groups:
-            cmds[n].neg = not cmds[n].neg
-            if cmds[n].prev not in ("&&", "||", "|"):
-                return
-            n -= 1
+def read(text):
+    """The simple commands of `text` in order, each with the constructs around it."""
+    script = text if isinstance(text, Script) else clean(text)
+    if script.error:
+        raise Unreadable("shell text does not parse: %s" % script.error)
+    return Reader(script).cmds
 
-    def end(sep):
+
+class Reader:
+    """Walks the syntax tree. It keeps the separators and the nesting that the judging rules ask for."""
+
+    def __init__(self, script):
+        self.script = script
+        self.cmds, self.stack, self.words, self.braces, self.groups = [], [], [], [], []
+        self.prev, self.neg, self.closed, self.group, self.beside = "\n", False, False, None, []
+        self.early = []
+        self.statements(script.tree.get("Stmts"), "\n")
+        if self.cmds:
+            self.cmds[0].before = self.early
+
+    # -- commands and groups
+
+    def around(self):
+        return tuple((f, f.state, len(f.conds) - 1) for f in self.stack), tuple(self.braces), tuple(self.groups)
+
+    def enter(self, kind, neg=None):
+        group = Group(kind, len(self.cmds), self.prev)
+        group.neg, self.neg = (self.neg, False) if neg is None else (neg, self.neg)
+        self.groups.append(group)
+        self.closed, self.group = False, None
+        return group
+
+    def leave(self):
+        """Close the innermost group."""
+        group = self.group = self.groups[-1]
+        group.end = len(self.cmds) - 1
+        if group.neg:       # `! ( a && b )` and `! out=$( a && b )` turn the status of the last list around
+            n = len(self.cmds) - 1
+            while n >= 0 and group in self.cmds[n].groups:
+                self.cmds[n].neg = not self.cmds[n].neg
+                if self.cmds[n].prev not in CHAINED:
+                    break
+                n -= 1
+        self.groups.pop()
+
+    def end(self, sep):
         """Close the command that ends at `sep`; True when a `!` still waits for its command."""
-        body = list(words)
-        waiting = state["neg"]
-        del words[:]
-        names, beside = [], state["beside"]
-        state["beside"] = []
+        body, waiting, cmds, stack = self.words, self.neg, self.cmds, self.stack
+        names, beside = [], self.beside
+        self.words, self.beside = [], []
         while body and re.match(r"[A-Za-z_]\w*\+?=", body[0]):
             beside.append(body.pop(0))
             names.append(re.match(r"\w+", beside[-1]).group(0))
-        frames = tuple((f, f.state, len(f.conds) - 1) for f in stack)
         # `(( pushed = 1 ))` sets the variable as `pushed=1` does.
         noted = re.match(r"\s*([A-Za-z_]\w*)\s*\+?=(?!=)", body[1]) if body[:1] == ["let"] and len(body) == 2 else None
         if noted:
             names, beside = [noted.group(1)], beside + body[1:]
             body = body if stack and stack[-1].state == "header" else []
         if noted or (not body and names):
-            stand_in = Cmd(["="], state["prev"], False, frames, tuple(braces), tuple(groups))
+            stand_in = Cmd(["="], self.prev, False, *self.around())
             stand_in.beside = beside
-            (cmds[-1].after if cmds else early).append((names, stand_in))
+            (cmds[-1].after if cmds else self.early).append((names, stand_in))
             for f in stack:
                 f.sets.update(names)
                 f.assigns.append((names, len(cmds), stand_in))
         if body:
-            cmd = Cmd(body, state["prev"], state["neg"], frames, tuple(braces), tuple(groups))
+            cmd = Cmd(body, self.prev, self.neg, *self.around())
             cmd.next, cmd.beside = sep, beside
             cmds.append(cmd)
             if stack and stack[-1].kind == "if" and stack[-1].state == "cond":
                 stack[-1].conds[-1].append(cmd)
         else:
-            if beside and not names and cmds:
-                cmds[-1].beside.extend(beside)     # `{ echo x; } >> "$file"`
-            if sep == "\n" and state["prev"] in ("&&", "||", "|") and not beside:
-                return False
-            if state["group"]:
-                state["group"].next = sep
-            # `( git push ) || true` and `{ git push; } || true`
-            if sep in ("||", "|", "&") and state["closed"] and cmds:
+            if beside and not names and cmds:       # `{ echo x; } >> "$file"`
+                cmds[-1].beside.extend(beside)
+            if self.group:
+                self.group.next = sep
+            if sep in ("||", "|", "&") and self.closed and cmds:       # `( git push ) || true`
                 cmds[-1].next = sep
         # `git push || x=1 && break`: the assignment is not kept, the `||` still counts.
-        if body or not names or sep != "&&" or state["prev"] != "||":
-            state["prev"] = sep
-        state["neg"] = False
+        if body or not names or sep != "&&" or self.prev != "||":
+            self.prev = sep
+        self.neg = False
         return waiting and not body
 
-    def top(kind, word):
-        if not stack or stack[-1].kind != kind:
-            raise Unreadable("`%s` with no open %s" % (word, kind))
-        return stack[-1]
+    def add(self, body, prev="\n"):
+        self.cmds.append(Cmd(body, prev, False, *self.around()))
+        return self.cmds[-1]
 
-    def add(body):
-        """Append a plain command that no token ends."""
-        frames = tuple((f, f.state, len(f.conds) - 1) for f in stack)
-        cmds.append(Cmd(body, "\n", False, frames, tuple(braces), tuple(groups)))
-        return cmds[-1]
+    def put(self, word):
+        self.words.append(word)
+        self.closed, self.group = False, None
 
-    def read_case(frame, is_op, tok):
-        """Read one token of `case word in`, or of the patterns before an arm.
+    # -- statements
 
-        The arms work like those of an if: `*` is the else, and a run that no pattern
-        matches skips them all.
-        """
-        if frame.case == "subject":
-            if is_op:
-                raise Unreadable("a `case` whose word the gate cannot parse")
-            if tok != "in" or not words:
-                words.append(tok)
-                return
-            head = add(["case"] + words)
-            head.prev, frame.conds[0] = state["prev"], [head]
-            del words[:]
-            frame.case = "pattern"
-        elif not is_op:
-            if tok == "esac" and not words:
-                close_case(frame)
-            else:
-                words.append(tok)
-        elif tok == ")":
-            if frame.state != "cond" and "*" not in words:
-                frame.conds.append(frame.conds[0])
-            frame.state = "else" if "*" in words else "then"
-            frame.case = "arm"
-            del words[:]
-            state.update(prev="\n", neg=False, closed=False, group=None)
-            frame.first = len(cmds)
-        elif tok not in ("(", "|", "\n"):
-            raise Unreadable("a `case` pattern the gate cannot parse")
+    def statements(self, nodes, last=")"):
+        """A list of statements. `last` is what ends the last one."""
+        nodes, line = nodes or [], None
+        for n, node in enumerate(nodes):
+            if line is not None and node["Pos"]["Line"] > line:
+                self.prev = "\n"
+            line = node["End"]["Line"]
+            sep = ";" if node.get("Semicolon") else "\n"
+            if last == ")" and n == len(nodes) - 1:
+                sep = ")"
+            self.statement(node, "&" if node.get("Background") else sep)
+        if not nodes and last == ")":
+            self.end(")")
 
-    def close_arm(frame):
-        if frame.case == "arm" and frame.first == len(cmds):
-            add([":"])                         # an empty arm still is a way through
-        frame.case = "pattern"
+    def statement(self, node, sep):
+        self.closed, self.group = False, None
+        self.body(node)
+        self.end(sep)
 
-    def close_case(frame):
-        close_arm(frame)
-        stack.pop()
-        leave("case")
-        state.update(prev="\n", neg=False, closed=False)
+    def body(self, node):
+        if node.get("Negated"):
+            self.neg = True
+        cmd = node.get("Cmd")
+        if cmd:
+            kind = cmd["Type"]
+            how = getattr(self, "on_" + kind, None)
+            if not how:
+                raise Unreadable("the gate does not read a shell %s" % kind)
+            how(cmd)
+        for redirect in node.get("Redirs") or []:
+            if redirect.get("Word"):
+                self.beside.append(self.text_of(redirect["Word"]))
 
-    skip_word = False
-    for is_op, tok in toks:
-        if stack and stack[-1].case in ("subject", "pattern"):
-            read_case(stack[-1], is_op, tok)
-            continue
-        if is_op and tok == ";;" and stack and stack[-1].case:
-            end("\n")
-            state["group"], skip_word = None, False
-            close_arm(stack[-1])
-            continue
-        if is_op:
-            skip_word = False
-            if tok in REDIRECTS:
-                skip_word = True
-                continue
-            if tok == "(" and words[:-1] in ([], ["function"]) \
-                    and re.fullmatch(r"[A-Za-z_][\w-]*", "".join(words[-1:])):
-                state["fn"] = "("                      # `name (` can only open a function
-                state["name"] = words[-1]
-                del words[:]
-                continue
-            if tok == ")" and state["fn"] == "(":
-                state["fn"] = "body"
-                continue
-            before = state["prev"] if not words else "\n"
-            # `export OUT=$( )` returns the status of `export`. A plain `OUT=$( )` keeps its own.
-            sub = tok == "(" and words[-1:] != ["$"] * len(words) and words[-1].endswith("$")
-            arg = sub and (state["arg"] or not all(re.match(r"[A-Za-z_]\w*\+?=", w) for w in words))
-            open_sub = [g for g in groups if g.kind == "("][-1:] if tok == ")" else []
-            state["arg"] = any(g.arg for g in open_sub)
-            state["sub"] = open_sub[0] if open_sub and open_sub[0].sub else None
-            waiting = end(tok)
-            state["group"] = None
-            if tok == "(":
-                groups.append(Group("(", len(cmds), before))
-                groups[-1].neg, groups[-1].arg, groups[-1].sub = waiting, arg, sub
-            elif tok == ")":
-                state["closed"] = True
-                leave("(")
-            continue
-        if state["sub"] and not re.match(r"[A-Za-z_]\w*\+?=", tok):
-            state["sub"].arg = True            # `OUT=$( ) make`: the status is that of `make`
-        state["sub"] = None
-        if skip_word:
-            skip_word = False
-            state["beside"].append(tok)
-            continue
-        if tok == "{" and words[:1] == ["function"]:
-            state["name"] = words[-1]
-            del words[:]
-            state["fn"] = "body"
-        if not words:
-            keyword = True
-            if tok == "!":
-                state["neg"] = True
-                continue
-            elif tok == "if":
-                stack.append(Frame("if", "cond"))
-                groups.append(Group("if", len(cmds), state["prev"]))
-            elif tok == "elif":
-                frame = top("if", tok)
+    def on_BinaryCmd(self, cmd):
+        self.statement(cmd["X"], "|" if cmd["Op"] == "|&" else cmd["Op"])
+        self.closed, self.group = False, None
+        self.body(cmd["Y"])
+
+    def on_TimeClause(self, cmd):
+        if cmd.get("Stmt"):
+            self.body(cmd["Stmt"])
+
+    def on_Subshell(self, cmd):
+        before = self.prev
+        self.enter("(", self.end("(")).prev = before
+        self.statements(cmd.get("Stmts"))
+        self.closed = True
+        self.leave()
+
+    def on_Block(self, cmd):
+        self.braces.append(self.enter("{"))
+        self.statements(cmd.get("Stmts"), "\n")
+        self.braces.pop()
+        self.closed = True
+        self.leave()
+
+    def on_FuncDecl(self, cmd):
+        group = self.enter("function")
+        group.name = cmd["Name"]["Value"]
+        self.braces.append(group)
+        inner = cmd["Body"]
+        if inner["Cmd"]["Type"] == "Block" and not inner.get("Redirs"):
+            self.statements(inner["Cmd"].get("Stmts"), "\n")
+        else:
+            self.statement(inner, "\n")
+        self.braces.pop()
+        self.closed = True
+        self.leave()
+
+    def part(self, frame, state, nodes):
+        """One part of an `if` or a loop."""
+        frame.state = state
+        self.prev, self.closed, self.group = "\n", False, None
+        self.statements(nodes, "\n")
+
+    def opened(self, kind, state, name):
+        self.enter(name)
+        self.stack.append(Frame(kind, state))
+        return self.stack[-1]
+
+    def shut(self):
+        self.stack.pop()
+        self.leave()
+        self.prev, self.neg, self.closed = "\n", False, False
+
+    def on_IfClause(self, cmd):
+        frame = self.opened("if", "cond", "if")
+        self.part(frame, "cond", cmd["Cond"])
+        self.part(frame, "then", cmd.get("Then"))
+        while cmd.get("Else"):
+            cmd = cmd["Else"]
+            if cmd.get("Cond"):
                 frame.conds.append([])
-                frame.state = "cond"
-            elif tok in ("then", "else"):
-                top("if", tok).state = tok
-            elif tok == "case":
-                stack.append(Frame("if", "cond"))
-                stack[-1].case = "subject"
-                groups.append(Group("case", len(cmds), state["prev"]))
-                state["closed"], state["group"] = False, None
-                continue
-            elif tok == "esac":
-                if not top("if", tok).case:
-                    raise Unreadable("`esac` with no open case")
-                close_case(stack[-1])
-                continue
-            elif tok == "fi":
-                top("if", tok)
-                stack.pop()
-                leave("if")
-            elif tok in ("while", "until"):
-                stack.append(Frame("loop", "cond"))
-                groups.append(Group("loop", len(cmds), state["prev"]))
-                stack[-1].until = tok == "until"
-            elif tok in ("for", "select"):
-                stack.append(Frame("loop", "header"))
-                groups.append(Group("loop", len(cmds), state["prev"]))
-            elif tok == "do":
-                if stack and stack[-1].kind == "loop":
-                    stack[-1].state = "body"
-            elif tok == "done":
-                top("loop", tok)
-                stack.pop()
-                leave("loop")
-            elif tok in ("{", "}"):
-                state["closed"] = tok == "}"
-                if tok == "{":
-                    kind = "function" if state["fn"] else "{"
-                    groups.append(Group(kind, len(cmds), state["prev"]))
-                    groups[-1].neg, state["neg"] = state["neg"], False
-                    groups[-1].name = state["name"] if kind == "function" else ""
-                    braces.append(groups[-1])
-                    state["fn"], state["group"] = "", None
-                else:
-                    if braces:
-                        braces.pop()
-                    leave("function" if [g for g in groups if g.kind in ("{", "function")][-1:]
-                          and [g for g in groups if g.kind in ("{", "function")][-1].kind == "function"
-                          else "{")
-                continue
+                self.part(frame, "cond", cmd["Cond"])
+                self.part(frame, "then", cmd.get("Then"))
             else:
-                keyword = False
-            if keyword:
-                state["prev"] = "\n"
-                state["closed"] = False
-                if tok not in ("fi", "done"):
-                    state["group"] = None
-                continue
-        state["closed"], state["group"] = False, None
-        words.append(tok)
-    end("\n")
-    if stack:
-        raise Unreadable("`%s` block is never closed" % stack[-1].kind)
-    if cmds:
-        cmds[0].before = early
-    return cmds
+                self.part(frame, "else", cmd.get("Then"))
+        self.shut()
+
+    def on_WhileClause(self, cmd):
+        frame = self.opened("loop", "cond", "loop")
+        frame.until = bool(cmd.get("Until"))
+        self.part(frame, "cond", cmd["Cond"])
+        self.part(frame, "body", cmd.get("Do"))
+        self.shut()
+
+    def on_ForClause(self, cmd):
+        frame, loop = self.opened("loop", "header", "loop"), cmd["Loop"]
+        self.prev = "\n"
+        if loop["Type"] == "WordIter":
+            self.put(loop["Name"]["Value"])
+            if loop.get("Items"):
+                self.put("in")
+                self.simple([("", w) for w in loop["Items"]], True)
+        else:
+            self.put("let")
+            self.put(self.script.plain(loop["Lparen"]["Offset"] + 2, loop["Rparen"]["Offset"]).replace('"', ""))
+        self.end("\n")
+        self.part(frame, "body", cmd.get("Do"))
+        self.shut()
+
+    def on_CaseClause(self, cmd):
+        prev, frame = self.prev, self.opened("if", "cond", "case")
+        frame.case = self.text_of(cmd["Word"])
+        head = self.add(["case", frame.case], prev)
+        frame.conds[0] = [head]
+        for arm in cmd.get("Items") or []:
+            if arm.get("Op", ";;") != ";;":
+                raise Unreadable("a `case` arm runs on into the next one")
+            star = "*" in [self.text_of(p) for p in arm["Patterns"]]
+            if frame.state != "cond" and not star:
+                frame.conds.append(frame.conds[0])
+            self.part(frame, "else" if star else "then", arm.get("Stmts"))
+            if not arm.get("Stmts"):
+                self.add([":"])
+        self.shut()
+
+    def on_ArithmCmd(self, cmd):
+        self.put("let")
+        self.put(self.script.plain(cmd["Left"]["Offset"] + 2, cmd["Right"]["Offset"]).replace('"', ""))
+
+    def on_LetClause(self, cmd):
+        self.put("let")
+        for sum_ in cmd["Exprs"]:
+            self.put(self.source(sum_).replace('"', ""))
+
+    def on_TestClause(self, cmd):
+        """`[[ a && b ]]` reads as `[[ a ]] && [[ b ]]`, unless a `!` or both operators are in play."""
+        ops, tests = [], [cmd["X"]]
+        while not self.neg and tests[0]["Type"] == "BinaryTest" and tests[0]["Op"] in ("&&", "||"):
+            ops.insert(0, tests[0]["Op"])
+            tests[:1] = [tests[0]["X"], tests[0]["Y"]]
+        if len(set(ops)) > 1 or any(op in self.test_words(t) for op in CHAINED[:2] for t in tests):
+            ops, tests = [], [cmd["X"]]
+        for n, test in enumerate(tests):
+            for word in ["[["] + self.test_words(test) + ["]]"]:
+                self.put(word)
+            if n < len(ops):
+                self.end(ops[n])
+
+    def test_words(self, node):
+        kind = node["Type"]
+        if kind == "Word":
+            return [self.text_of(node)]
+        if kind == "ParenTest":
+            return ["("] + self.test_words(node["X"]) + [")"]
+        if kind == "UnaryTest":
+            return [node["Op"]] + self.test_words(node["X"])
+        return self.test_words(node["X"]) + [node["Op"]] + self.test_words(node["Y"])
+
+    # -- simple commands and their words
+
+    def on_CallExpr(self, cmd):
+        self.simple([self.assignment(a) for a in cmd.get("Assigns") or []] + [("", w) for w in cmd.get("Args") or []],
+                    bool(cmd.get("Args")))
+
+    def on_DeclClause(self, cmd):
+        self.put(cmd["Variant"]["Value"])
+        self.simple([self.assignment(a) for a in cmd.get("Args") or []], True)
+
+    def assignment(self, node):
+        """(the text before the value, the value)"""
+        if node.get("Array") or node.get("Index"):
+            return self.source(node), None
+        if node.get("Naked"):
+            return ("", node["Value"]) if node.get("Value") else (node["Name"]["Value"], None)
+        return node["Name"]["Value"] + ("+=" if node.get("Append") else "="), node.get("Value")
+
+    def simple(self, items, runs):
+        """Add `items`, each (head, value), to the command. `runs`: it has a word that is no assignment."""
+        pieces = [self.pieces(head, value) for head, value in items]
+        left = sum(len(subs) for _, subs in pieces)
+        for texts, subs in pieces:
+            text = ""
+            for piece in texts:
+                if isinstance(piece, str):
+                    text += piece
+                else:
+                    self.substitution(piece, text + "$", runs or left > 1)
+                    text = None
+                left -= not isinstance(piece, str) or piece.startswith("$(")
+                text = text or ("" if text is not None or piece is not texts[-1] else None)
+            if text is not None:
+                self.put(self.script.restore(text))
+
+    def pieces(self, head, value):
+        """The text of a word, cut at each `$( )` to read, and all its `$( )`."""
+        out, subs = [head] if head else [], []
+        for top in (value or {}).get("Parts") or []:
+            quoted = top["Type"] == "DblQuoted"
+            for part in top.get("Parts") or [] if quoted else [top]:
+                if part["Type"] == "CmdSubst":
+                    subs.append(part)
+                    if pushes(self.inner(part)) or (head.endswith("=") and len(out) == 1 and not quoted):
+                        out.append(part)
+                        continue
+                out.append(self.text_in(part, quoted))
+        return out, subs
+
+    def substitution(self, node, text, more):
+        """Read the commands in a `$( )` that stands after `text`."""
+        sub = bool(self.words) or text != "$"
+        self.words.append(self.script.restore(text))
+        waiting = self.end("(")
+        group = self.enter("(", waiting)
+        group.prev, group.sub, group.arg = "\n", sub, sub and more
+        self.statements(node.get("Stmts"))
+        self.closed = True
+        self.leave()
+
+    def inner(self, node):
+        skip = 1 if node.get("Backquotes") else 2
+        return self.script.plain(node["Left"]["Offset"] + skip, node["Right"]["Offset"])
+
+    def source(self, node):
+        return self.script.plain(node["Pos"]["Offset"], node["End"]["Offset"])
+
+    def text_of(self, word):
+        """The value of a word, with each expansion as it is written."""
+        return self.script.restore("".join(
+            self.text_in(p, top["Type"] == "DblQuoted") for top in word.get("Parts") or []
+            for p in (top.get("Parts") or [] if top["Type"] == "DblQuoted" else [top])))
+
+    def text_in(self, part, quoted):
+        kind = part["Type"]
+        if kind == "Lit":
+            return (shell_words.dq_lit if quoted else shell_words.unq_lit)(part["Value"])
+        if kind == "SglQuoted":
+            value = part.get("Value", "")
+            return shell_words.ansi_decode(value) if part.get("Dollar") else value
+        return "$(%s)" % self.inner(part) if kind == "CmdSubst" else self.source(part)
 
 
 def git_args(words):
@@ -676,6 +690,33 @@ def git_args(words):
     if i >= len(words):
         return None, []
     return words[i], words[i + 1:]
+
+
+def tree_of(words):
+    """The `-C` directory of a git command, "" for the one the job checked out."""
+    parts, i = [], 1
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-C" and i + 1 < len(words):
+            parts.append(words[i + 1])
+        i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    path = os.path.normpath("/".join(parts)) if parts else "."
+    return "" if path == "." or JOB_TREE.fullmatch(path) else path
+
+
+def in_tree(cmds, tree):
+    """`cmds`, where a git command that works in another directory than `tree` counts as no git command.
+
+    After a `cd` the gate cannot tell the directories apart, so all of them stay.
+    """
+    if any(c.words[0] in ("cd", "pushd", "popd") for c in cmds):
+        return cmds
+    out = []
+    for c in cmds:
+        if c.words[0] == "git" and tree_of(c.words) != tree:
+            c = copy.copy(c)
+            c.words = ["git-elsewhere"] + c.words[1:]
+        out.append(c)
+    return out
 
 
 def pull_setting(key, value):
@@ -1851,6 +1892,12 @@ def names_branch(job, ref):
     return True
 
 
+def names_files(args):
+    """True when the arguments of a `checkout` or `reset` name files."""
+    named = [a for a in args if not a.startswith("-")]
+    return "--" in args[:-1] or (len(named) > 1 and not any(a in NEW_BRANCH for a in args))
+
+
 def starts_at_tip(job, cmds, i, step):
     """True when the commit is built on the branch tip, not on the run's own commit.
 
@@ -1862,10 +1909,12 @@ def starts_at_tip(job, cmds, i, step):
         return True
     fetched = False
     for c in cmds[:i]:
-        sub = git_args(c.words)[0]
+        sub, args = git_args(c.words)
         if sub == "commit":
             return False
-        if sub == "pull" or (fetched and sub in ("reset", "checkout", "switch", "merge", "rebase")):
+        # With a path, `checkout` and `reset` take files from the tip and leave HEAD where it is.
+        files = sub in ("checkout", "reset") and names_files(args)
+        if sub == "pull" or (fetched and sub in ("reset", "checkout", "switch", "merge", "rebase") and not files):
             return any(git_args(x.words)[0] == "commit" for x in cmds[:i])
         fetched = fetched or sub == "fetch"
     return False
@@ -1979,7 +2028,7 @@ def stuck_rebase(cmds, i, scope, step, soft=False):
 def leaves_rebase(step, text):
     """The rebase that a step with no push can leave unfinished for the next step, or None."""
     try:
-        cmds = walk(tokens(text))
+        cmds = read(text)
     except Unreadable:
         return step.stuck
     return stuck_rebase(cmds + [Cmd(["git", "push"], "\n", False, (), (), ())], len(cmds), (), step, step.soft)
@@ -2312,18 +2361,57 @@ def judge_push(job, step, cmds, i, owned):
             job.findings.append(entry)
 
 
+def is_text(cmds, i):
+    """True when the words of cmds[i] are data to it, and no shell reads what it prints."""
+    c = cmds[i]
+    if git_args(c.words)[0] != "commit" and c.words[0] not in TEXT_ONLY \
+            and not (c.words[0] == "gh" and c.words[1:2] and c.words[1] in GH_TEXT):
+        return False
+    return c.words[:2] != ["printf", "-v"] \
+        and not any(x.words[0] in RUNS_INPUT for x in cmds[i + 1:pipe_end(cmds, i) + 1])
+
+
+def text_pushes(cmds, text):
+    """How many pushes in `text` are only mentioned: in an argument that is data, or in a variable that ends up there."""
+    spoken = [w for i, c in enumerate(cmds) if is_text(cmds, i) for w in c.words]
+    count = sum(quoted_pushes(w) for w in spoken)
+    spoken = [re.sub(r"\$\([^()]*", "", w) for w in spoken]
+    seen = []
+    for c in cmds:
+        for names, stand_in in c.before + c.after:
+            if stand_in is None or any(stand_in is x for x in seen):
+                continue
+            seen.append(stand_in)
+            held = sum(quoted_pushes(w) for w in stand_in.beside)
+            uses = [re.compile(r"\$(?:%s\b|\{[!#]?%s\b)" % (n, n)) for n in map(re.escape, names)]
+            if held and all(len(use.findall(text)) <= sum(len(use.findall(w)) for w in spoken) for use in uses):
+                count += held
+    return count
+
+
+def leave_groups(cmds):
+    """Give a push that ends a `{ }` or `( )` the `&&` or `||` behind that group, which tests the push."""
+    for i, c in enumerate(cmds):
+        if git_args(c.words)[0] != "push":
+            continue
+        for group in reversed(c.groups):
+            if c.next in ("&&", "||", "|", "&") or group.kind not in ("(", "{") or group.sub or group.neg \
+                    or group.end != i:
+                break
+            if group.next in ("&&", "||"):
+                c.next = group.next
+
+
 def quoted_pushes(word):
     """Pushes that are plain text in a word. A `$( )` inside the word runs."""
     return len(pushes(word)) - sum(len(pushes(s)) for s in re.findall(r"\$\(([^()]*)", word))
 
 
-def check_heredocs(step):
-    """A heredoc body is data, unless a shell reads it or it never closes."""
-    bodies = []
-    clean(preprocess(step.run), bodies)
-    for opening, body, closed in bodies:
+def check_heredocs(step, text):
+    """A heredoc body is data, unless a shell reads it."""
+    for opening, body in text.bodies:
         body = re.sub(r"(?m)^[ \t]*#.*$", "", body)
-        if pushes(body) and (not closed or RUNS_BODY.search(opening) or "chmod" in step.run):
+        if pushes(body) and (RUNS_BODY.search(opening) or "chmod" in step.run):
             raise Unreadable("a heredoc that may run as a script holds a `git push`")
 
 
@@ -2332,30 +2420,24 @@ def leaves_commit(text):
     if not re.search(r"\bcommit\b", text):
         return False
     try:
-        return any(git_args(c.words)[0] == "commit" for c in walk(tokens(text)))
+        return any(git_args(c.words)[0] == "commit" for c in read(text))
     except Unreadable:
         return False
 
 
 def judge_step(job, step, text, values):
-    check_heredocs(step)
+    check_heredocs(step, text)
     raw = len(pushes(text))
     if raw == 0:
         return
     if step.folded:
         raise Unreadable("a folded `run: >` body holds a push; use `run: |`")
-    cmds = walk(tokens(text))
-    seen = 0
-    for c in cmds:
-        sub = git_args(c.words)[0]
-        if sub == "push":
-            seen += 1
-        elif c.words[0] in ("echo", "printf") or sub == "commit" \
-                or (c.words[0] == "gh" and c.words[1:2] and c.words[1] in GH_TEXT):
-            seen += sum(quoted_pushes(w) for w in c.words)
+    cmds = read(text)
+    seen = sum(git_args(c.words)[0] == "push" for c in cmds) + text_pushes(cmds, text)
     if raw > seen:
         raise Unreadable("a `git push` is wrapped in a shape the gate cannot parse")
     owned = set(OWNED.findall(text))
+    leave_groups(cmds)
     mark_stale(cmds, step.committed)
     mark_lost(cmds, step)
     # The gate does not follow a value from outside the step, so None stands for any.
@@ -2367,14 +2449,16 @@ def judge_step(job, step, text, values):
         sub, args = git_args(c.words)
         if sub != "push":
             continue
-        moved = branch_at(cmds[:i], c.frames, step.moved, values)
+        tree = tree_of(c.words)
+        near = in_tree(cmds, tree)
+        moved = branch_at(near[:i], c.frames, step.moved_there if tree else step.moved, values)
         if reaches_master(job, step, args, values, moved):
             if any(g.kind == "function" for g in c.groups):
                 raise Unreadable("a function holds a `git push`; push from the step itself")
             entry = (job.no_group, "job-level `concurrency:` has no readable group")
             if job.no_group and entry not in job.unreadable:
                 job.unreadable.append(entry)
-            judge_push(job, step, cmds, i, owned)
+            judge_push(job, step, near, i, owned)
 
 
 # ---- workflow scan ----------------------------------------------------------
@@ -2761,15 +2845,18 @@ def scan(path):
             owner.unreadable.append((n + 1, "`git push` outside every parsed `run:` body"))
 
     for job in jobs:
-        values, texts = {}, []
-        for step in job.steps:
-            texts.append(clean(preprocess(step.run)))
-            add_values(texts[-1], values)
+        values, texts = {}, [preprocess(step.run) for step in job.steps]
+        if not any("push" in text for text in texts):
+            continue                           # nothing to judge, so spare the parser
+        texts = [clean(text) for text in texts]
+        for text in texts:
+            add_values(text, values)
         job.writes_env = any("GITHUB_ENV" in step.run for step in job.steps)
-        moved, waiting, stuck, joins = None, False, None, {}
+        moved, there, waiting, stuck, joins = None, None, False, None, {}
         for step, text in zip(job.steps, texts):
-            moved = "unsure" if step.again and moved and moved != "master" else moved
-            step.moved = moved = None if step.fresh else moved
+            moved, there = [None if step.fresh else "unsure" if step.again and at and at != "master" else at
+                            for at in (moved, there)]
+            step.moved, step.moved_there = moved, there
             step.committed = waiting = waiting and not step.fresh
             # A step that tests `steps.<id>.outcome` deals with the failure.
             step.stuck = None if step.fresh or "outcome" in step.cond else stuck
@@ -2778,14 +2865,16 @@ def scan(path):
             step.pulls = dict(joins)
             if "config" in text:
                 try:
-                    joins.update(pull_settings(walk(tokens(text))))
+                    joins.update(pull_settings(read(text)))
                 except Unreadable:
                     pass
             held = values_for(job, step, text, values)
             try:
                 if re.search(r"\b(?:checkout|switch)\b", text):
-                    there = branch_at(walk(tokens(text)), (), moved, held)
-                    moved = there if there in ("master", "unsure") or not step.cond else moved
+                    cmds = read(text)
+                    now, now_there = branch_at(in_tree(cmds, ""), (), moved, held), branch_at(cmds, (), there, held)
+                    moved = now if now in ("master", "unsure") or not step.cond else moved
+                    there = now_there if now_there in ("master", "unsure") or not step.cond else there
             except Unreadable:
                 pass                           # judge_step reports it when it matters
             try:
@@ -2846,10 +2935,14 @@ def main(argv):
     if not files:
         print("UNREADABLE: no workflow files found")
         unreadable = True
-    for path in files:
-        for job in scan(path):
-            bad, opaque = report(path, job)
-            failed, unreadable = failed or bad, unreadable or opaque
+    try:
+        for path in files:
+            for job in scan(path):
+                bad, opaque = report(path, job)
+                failed, unreadable = failed or bad, unreadable or opaque
+    except shell_words.Missing as gone:
+        print("check-workflow-bot-push: %s" % gone, file=sys.stderr)
+        return 2
     print("check-workflow-bot-push: %d files scanned" % len(files))
     if failed:
         return 1

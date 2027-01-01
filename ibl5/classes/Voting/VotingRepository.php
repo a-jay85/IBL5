@@ -19,6 +19,13 @@ class VotingRepository extends \Database\BaseMysqliRepository implements VotingR
 {
     use PlayerTeamJoinQuery;
 
+    protected function rewriteTableNames(string $query): string
+    {
+        // backlog#2688: Voting is IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     public const BLANK_BALLOT_LABEL = '(No Selection Recorded)';
 
     /** @var list<string> Allowlisted ASG ballot columns (ibl_votes_ASG) */

@@ -10,6 +10,7 @@ use Draft\DraftProcessor;
 use Draft\DraftRepository;
 use Draft\DraftValidator;
 use Draft\DraftView;
+use League\LeagueContext;
 use Draft\Contracts\DraftRepositoryInterface;
 use Draft\Contracts\DraftServiceInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -173,7 +174,7 @@ class DraftControllerTest extends TestCase
     }
 
     /** Build a controller for a logged-in GM whose session resolves to Metros. */
-    private function metrosController(): DraftController
+    private function metrosController(?LeagueContext $leagueContext = null): DraftController
     {
         return new DraftController(
             $this->mockDb,
@@ -186,8 +187,66 @@ class DraftControllerTest extends TestCase
             $this->stubService,
             null,
             null,
-            $this->authedNukeCompat()
+            $this->authedNukeCompat(),
+            leagueContext: $leagueContext
         );
+    }
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
+    }
+
+    /** @return array<string, string> */
+    private function ownPickPost(): array
+    {
+        return ['teamname' => 'Metros', 'player' => 'Some Prospect', 'draft_round' => '1', 'draft_pick' => '1'];
+    }
+
+    // ============================================
+    // OLYMPICS REFUSAL (backlog#2688)
+    // ============================================
+
+    public function testSubmitSelectionRefusedInOlympicsContext(): void
+    {
+        $this->withValidCsrfToken();
+        $this->routeOwnershipQueries(1, 'Metros');
+        $this->routeOnTheClockQuery(1, 1);
+
+        $result = $this->metrosController($this->leagueContextStub(true))
+            ->submitSelection($this->ownPickPost(), 'user-cookie');
+
+        $this->assertStringContainsString('Draft picks are not available in the Olympics.', $result);
+        $this->assertNoDraftQuery();
+        $this->assertNoDraftWrite();
+    }
+
+    public function testSubmitSelectionProceedsInIblContext(): void
+    {
+        $this->withValidCsrfToken();
+        $this->routeOwnershipQueries(1, 'Metros');
+        $this->routeOnTheClockQuery(1, 1);
+
+        $result = $this->metrosController($this->leagueContextStub(false))
+            ->submitSelection($this->ownPickPost(), 'user-cookie');
+
+        $this->assertStringNotContainsString('not available in the Olympics', $result);
+        $this->assertReachedSelectionProcessing();
+    }
+
+    public function testSubmitSelectionRejectsBadCsrfInOlympicsContext(): void
+    {
+        $_POST['_csrf_token'] = 'not-a-real-token';
+
+        $result = $this->metrosController($this->leagueContextStub(true))
+            ->submitSelection($this->ownPickPost(), 'user-cookie');
+
+        $this->assertStringContainsString('Invalid or expired form submission.', $result);
+        $this->assertStringNotContainsString('not available in the Olympics', $result);
+        $this->assertNoDraftQuery();
     }
 
     // ============================================

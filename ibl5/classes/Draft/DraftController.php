@@ -34,6 +34,7 @@ class DraftController implements DraftControllerInterface
     private DraftServiceInterface $service;
     private \Utilities\NukeCompat $nukeCompat;
     private \Clock\ClockInterface $clock;
+    private readonly \League\LeagueContext $leagueContext;
 
     public function __construct(
         \mysqli $db,
@@ -47,7 +48,8 @@ class DraftController implements DraftControllerInterface
         ?\Psr\Log\LoggerInterface $auditLogger = null,
         ?\Psr\Log\LoggerInterface $draftLogger = null,
         ?\Utilities\NukeCompat $nukeCompat = null,
-        ?\Clock\ClockInterface $clock = null
+        ?\Clock\ClockInterface $clock = null,
+        ?\League\LeagueContext $leagueContext = null
     ) {
         $this->db = $db;
         $this->commonRepository = $commonRepository;
@@ -61,6 +63,7 @@ class DraftController implements DraftControllerInterface
         $this->draftLogger = $draftLogger ?? \Logging\LoggerFactory::getChannel('draft');
         $this->nukeCompat = $nukeCompat ?? new \Utilities\NukeCompat();
         $this->clock = $clock ?? new \Clock\SystemClock();
+        $this->leagueContext = $leagueContext ?? new \League\LeagueContext();
     }
 
     public function main(mixed $user): void
@@ -99,6 +102,11 @@ class DraftController implements DraftControllerInterface
         // (2) CSRF — validate before any DB mutation.
         if (!\Security\CsrfGuard::validateSubmittedToken('draft_selection')) {
             return $this->view->renderValidationError('Invalid or expired form submission. Please reload and try again.');
+        }
+
+        // backlog#2688: the draft is IBL-only. Refuse before any read or write.
+        if ($this->leagueContext->isOlympics()) {
+            return $this->view->renderValidationError('Draft picks are not available in the Olympics.');
         }
 
         $teamName = is_string($post['teamname'] ?? null) ? $post['teamname'] : '';

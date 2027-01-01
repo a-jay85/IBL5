@@ -21,6 +21,13 @@ use Extension\Contracts\ExtensionRepositoryInterface;
  */
 class ExtensionRepository extends \Database\BaseMysqliRepository implements ExtensionRepositoryInterface
 {
+    protected function rewriteTableNames(string $query): string
+    {
+        // backlog#2688: Contract extensions are IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     private \Topics\News\Contracts\NewsRepositoryInterface $newsService;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('app'). */
     private \Psr\Log\LoggerInterface $appLogger;

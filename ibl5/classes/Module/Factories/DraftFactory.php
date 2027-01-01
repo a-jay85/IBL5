@@ -40,7 +40,8 @@ final class DraftFactory implements ModuleFactoryInterface
             $service,
             null,
             null,
-            $this->services->nukeCompat()
+            $this->services->nukeCompat(),
+            leagueContext: $this->services->leagueContext()
         );
     }
 }

@@ -12,7 +12,7 @@
 #  21. DENY  chaining git commit then git push in one command -> commit first, then push separately
 #  23. DENY  `gh pr create/edit --body-file` whose body fails bin/check-pr-manual-testing
 #  24. DENY  running Infection (directly, via composer mutation, or in a script) -> use bin/mutation-diff
-#  25. DENY  silent-wrong zsh/macOS traps: PIPESTATUS, `sed -i 's/..'` (BSD), `VAR="a b"; $VAR` (no word-split)
+#  25. DENY  silent-wrong zsh/macOS traps: PIPESTATUS, `sed -i 's/..'` (BSD), `VAR="a b"; $VAR` or `for x in $VAR` (no word-split)
 #  26. DENY  `gh pr checkout` or `git checkout/switch <non-master>` in the IBL5 main checkout -> use a worktree
 #  27. DENY  `ps | grep pogo|skills` in the PoGO repo or its worktrees -> use session.py busy
 #  29. DENY  typed `launchctl submit` of anything but a repo bin/ helper -> bin/pr-refire-after-job, or CronCreate / schedule_task (placed right before Check 25)
@@ -368,7 +368,10 @@ fi
 #  b. BSD `sed -i` followed directly by a script or a flag: BSD sed treats the next arg as the backup
 #     suffix, so `sed -i 's/a/b/' f` errors or eats the script. `sed -i ''`, `-i.bak`, `gsed -i` are fine.
 #  c. VAR="word word ..." then `$VAR args` (or `${VAR} args`) as a segment's first word: zsh does not
-#     word-split unquoted expansions, so the whole string is one command name. `${=VAR}` is fine.
+#     word-split unquoted expansions, so the whole string is one command name. `${=VAR}` is fine. The same holds for
+#     `for x in $VAR`, which runs once. Text for another shell (`bash -c`, ssh, heredocs) passes.
+#     On 2026-12-24 such a loop fed `$(...)` redirect targets and left 14 empty files in the main
+#     checkout.
 # Heredoc bodies are skipped (_strip_heredocs). Command-position match for (b) so `echo "sed -i ..."`
 # and `grep 'sed -i' f` pass. Placed right after Check 24, before every warn (3, 10, 13, 14), so no
 # warn's `exit 0` short-circuits it.
@@ -387,6 +390,309 @@ if [ -n "$cmd" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
       for my $n (sort keys %v) { if ($t =~ /(?:^|[;&|(\n])[ \t]*\$\{?\Q$n\E\}?(?:[ \t]|$)/m) { print $n; last } }' 2>/dev/null)
     if [ -n "$_c25_var" ]; then
       _c25_msg="Blocked: \$$_c25_var holds a multi-word command string, and zsh (the Bash tool shell) does not word-split unquoted variables, so \`\$$_c25_var ...\` fails with 'command not found'. Write the command out in full, or use an array (${_c25_var}=(word word); \"\${${_c25_var}[@]}\" ...), or split explicitly with \${=$_c25_var}."
+    fi
+    # Loop form of (c). A small scanner walks the command as zsh would. Quoted text and heredoc bodies
+    # belong to another shell (bash -c, ssh), so only their $(...) parts are read. A missed loop is
+    # better than a false deny here.
+    if [ -z "$_c25_var" ] && [[ "$_c25_text" == *for* ]]; then
+      # Reads the raw $cmd: a second strip over $_c25_text would pair an opener with a later delimiter.
+      _c25_loop=$(printf '%s\n' "$cmd" | perl -0777 -ne '
+        no warnings;
+        # Rule 1: only a word at the start of a command, or an argument of export/local/typeset, assigns.
+        # Rule 2: only a bare $V, ${V}, ${V[@]}, ${V:-x} or a cut like ${V%.php} keeps the whole string.
+        # A cut of other text can eat a whole word.
+        # Anything the scanner cannot place ends the scan with nothing printed, so the command passes.
+        # Rule 3: a loop found inside an open { ( if do case waits in $hit until every one has closed. When
+        # one never closes, the scanner lost count, so the command passes. The zsh form if ... { } does that.
+        # Rule 4: a command that can set a variable whose name the scanner cannot read (read $n, export $(cat f),
+        # ${(P)n::=x}) may have set any of them, so every value is dropped and the loop passes (lose).
+        # %v: variable => value, each run of non-space cut to "x". Not in %v: an array, or not known.
+        # A key "F#" marks a number or a tied name (integer F, typeset -T F f), whose value is never the text given to it.
+        # %n: names a function body sets, never flagged again, since a later call may set them. "*" is every name.
+        # $ext: the command is an outside program, so its redirects and file patterns expand in a child and set nothing here.
+        our $t = $_; our ($self, $depth, $frames, $stray, $infn, $ext, $hit, $blind) = ("", 0, 0, 0, 0, 0); my (%v, %n, %touch, $seq, @hd);
+        my $N = qr/[A-Za-z_]\w*/; my $end = qr/(?=[\s;&|()<>]|\z)/;
+        sub squash { my $s = shift; $s =~ s/\S+/x/g; $s =~ s/\s+/ /g; $s =~ /x x/ ? "x x" : $s }
+        sub forget { for (@_) { delete $v{$_}; $touch{$_} = ++$seq } }
+        sub lose { forget(grep { !/#/ } keys %v); $n{"*"} = 1 if $infn && !$_[0] } # lose(1): only names local to the function
+        # Arithmetic sets a name with F = 1, F += 1, F++ or ++F.
+        sub math { forget($_[0] =~ /(?<!\w)([A-Za-z_]\w*+)\s*+(?:(?:<<|>>|\*\*|&&|\|\||\^\^|[-+*\/%&|^])?=(?!=)|\+\+|--)/g, $_[0] =~ /(?:\+\+|--)\s*($N)/g) }
+        # The e qualifier of a file pattern runs code: *(e:F=1:).
+        sub quals { while (!$ext && $_[0] =~ /\([^\s|()]*e[^\w\s|)]([^()]*)\)/g) { forget($1 =~ /(?<![\w\/.|-])($N)\+?=/g) } }
+        sub value { my $s = $n{"*"} || $n{$_[0]} ? undef : $v{$_[0]}; $s eq "" && (!defined $s || $_[0] eq $self) ? "x" : $s }
+        sub skip_to { # past the closer of an open bracket
+          my ($open, $close, $d) = (@_, 1);
+          while ($d) {
+            if ($t =~ /\G[^\\\x27"\$\x60(){}#]+/gc || $t =~ /\G\\./gcs || $t =~ /\G(?<=[\s(])#[^\n]*/gc || $t =~ /\G\x27[^\x27]*\x27/gc) { next }
+            if ($t =~ /\G"/gc) { dq() } elsif ($t =~ /\G\$/gc) { expand() } elsif ($t =~ /\G\x60/gc) { tick() }
+            elsif ($t =~ /\G(.)/gcs) { $d++ if $1 eq $open; $d-- if $1 eq $close } else { exit }
+          }
+        }
+        # $(echo $V | tr " " "\n" | sort) prints every word of $V, so the result is still one long string.
+        sub output {
+          my $s = shift; my $q = qr/["\x27]/;
+          length $s < 2000 && $s =~ /^[\s(]*(?:echo|print|printf)(?:\s+-\w+)*(?:\s+$q%s(?:\\n)?$q)?\s+"?\$\{?($N)\}?"?[\s)]*((?:\|\s*(?:sort(?:\s+-\w+)*|uniq|cat|xargs\s+-n\s*1|tr(?:\s+-s)?\s+(?:$q[^"\x27]+$q|[^\s"\x27-][^\s"\x27]*)\s+$q(?:\\n|\\t|\\012|\s)$q)[\s)]*)*)$/ ? value($1) : "x"
+        }
+        sub sub_shell { my ($b, %s) = (pos $t, %v); local ($self, $infn, $ext) = ("", 0, 0); list(")"); %v = %s; output(substr $t, $b, pos($t) - $b - 1) }
+        sub tick {
+          my $b = pos $t; until ($t =~ /\G\x60/gc) { $t =~ /\G[^\x60\\]+/gc || $t =~ /\G\\./gcs or exit }
+          my $s = substr $t, $b, pos($t) - $b - 1;
+          if ($s !~ /\\[\x60\$\\"]/) { my %s = %v; { local ($t, $self, $infn, $ext) = ($s, "", 0, 0); list("") } %v = %s }
+          output($s)
+        }
+        sub expand { # after a $; returns the text and the variable when the whole string comes through
+          if ($t =~ /\G\(\(/gc) { # $(( F = 1 )) and F++ set the name too
+            my $b = pos $t; skip_to("(", ")"); $t =~ /\G\)/gc or exit;
+            math(substr $t, $b, pos($t) - $b); return "x";
+          }
+          math($1) if $t =~ /\G(?:[A-Za-z_]\w*+)?\[(?!\()([^\]"]*)\]/; # $[F = 1] and $a[F = 1]
+          return sub_shell() if $t =~ /\G\(/gc;
+          if ($t =~ /\G\{/gc) {
+            my $b = pos $t; $t =~ /\G#/gc;
+            while ($t !~ /\G\}/gc) {
+              if ($t =~ /\G[^\\"\$\x60}]+/gc || $t =~ /\G\\./gcs) { next }
+              if ($t =~ /\G"/gc) { dq() } elsif ($t =~ /\G\$/gc) { expand() } elsif ($t =~ /\G\x60/gc) { tick() } else { exit }
+            }
+            my $s = substr $t, $b, pos($t) - $b - 1;
+            # ${F::=x} always sets F. ${(P)n::=x} sets the name n holds, and (e) runs any ${...} in the value.
+            my ($flags, $rest) = $s =~ /^(?:\(([^)]*)\))?(.*)/s; $flags =~ s/([^\w\s#@~^%-]).*?\1//gs;
+            lose() if $flags =~ /e/ || $flags =~ /P/ && $rest =~ /::=/;
+            forget($1) if $rest =~ /^($N)(?:\[[^\]]*\])?::=/;
+            # A subscript and an offset are arithmetic: ${a[F = 1]}, ${a: F = 1}.
+            math($1) if $rest =~ /^[#^=~+]*$N\[(?!\()([^\]]*)\]/;
+            math($1) if $rest =~ /^$N(?:\[[^\]]*\])?:(?=[\s\d(])(.*)/s;
+            return $s =~ /^($N)(?:\[[@*]\])?(?:$|:?[-=?]|(?:##?|%%?)[.\/][\w.\/-]*$|\/\/?[#%]?\.[\w.-]*(?:\/|$))/ ? (value($1), $1) : "x";
+          }
+          return $t =~ /\G(?:\[|:[A-Za-z])/ ? "x" : (value($1), $1) if $t =~ /\G($N)/gc;
+          $t =~ /\G(?:\w+|[?!#*@\$-])/gc ? "x" : "\$"
+        }
+        sub dq {
+          my $s = "";
+          until ($t =~ /\G"/gc) {
+            if ($t =~ /\G([^"\\\$\x60]+)/gc) { $s .= squash($1) } elsif ($t =~ /\G\\\n/gc) { } elsif ($t =~ /\G\\./gcs) { $s .= "x" }
+            elsif ($t =~ /\G\$/gc) { $s .= (expand())[0] } elsif ($t =~ /\G\x60/gc) { $s .= tick() } else { exit }
+          }
+          $s
+        }
+        sub word { # one shell word: its value, and the variables that stand in it unquoted and whole
+          # A word with a literal / builds a path from the value, so it may hold spaces on purpose.
+          # $stray: the word ends in a bare } with no { before it, as in { echo a}. zsh reads that as a closer.
+          my ($s, $glob, $path, $deep, $glue, @use) = ("", 0, 0, 0, 0);
+          while (1) {
+            my $was = $glue; $glue = 0;
+            if ($t =~ /\G([^\s;&|()<>\\\x27"\$\x60]+)/gc) {
+              my $p = $1; $s .= "x"; $glob ||= $p =~ /[*?\[]/; $path ||= index($p, "/") >= 0;
+              for ($p =~ /[{}]/g) { $glue = 0; if ($_ eq "{") { $deep++ } elsif ($deep) { $deep-- } else { $glue = 1 } }
+              $glue = 0 if $p !~ /\}\z/;
+            }
+            elsif ($t =~ /\G\\\n/gc) { }
+            elsif ($t =~ /\G\\(.)/gcs) { $path ||= $1 eq "/"; $s .= "x" }
+            elsif ($t =~ /\G\x27([^\x27]*)\x27/gc) { $path ||= index($1, "/") >= 0; $s .= squash($1) }
+            elsif ($t =~ /\G\$\x27/gc) { until ($t =~ /\G\x27/gc) { if ($t =~ /\G([^\x27\\]+)/gc) { $path ||= index($1, "/") >= 0; $s .= squash($1) } elsif ($t =~ /\G\\./gcs) { $s .= "x" } else { exit } } }
+            elsif ($t =~ /\G\$?"/gc) { my $b = pos $t; $s .= dq(); $path ||= index(substr($t, $b, pos($t) - $b), "/") >= 0 }
+            elsif ($t =~ /\G\$/gc) { my ($x, $u) = expand(); $s .= $x; push @use, $u if defined $u }
+            elsif ($t =~ /\G\x60/gc) { $s .= tick() }
+            elsif ($t =~ /\G[<>]\(/gc) { sub_shell(); $s .= "x" }
+            elsif ($t !~ /\G\([ \t]*\)/ && $t =~ /\G\(/gc) {
+              my $b = pos($t) - 1; skip_to("(", ")"); $s .= "x"; $glob = 1; quals(substr $t, $b, pos($t) - $b);
+            }
+            else { $stray = $was; last }
+          }
+          $s = squash($s); ($s, $glob || $path ? () : @use)
+        }
+        sub list { # commands up to $stop, or to the end of the text
+          my $stop = shift; exit if ++$depth > 50;
+          my ($start, $redir, $decl, $cmd, $fn, $maybe, $more, $closed, @pend, @st) = (1, 0, 0, "", 0, 0, 0);
+          # For the command being read: %was holds the values before it, $mod a word like noglob came first, $dyn its
+          # name is an expansion, $num it makes numbers or tied names, $fmt it has a number format, $opts its options
+          # may go on, $argn counts its arguments, $prev is the last one, $named a plain name was among them, $global it sets names outside the function.
+          my %was = %v; my ($mod, $dyn, $num, $fmt, $opts, $argn, $prev, $named, $global) = (0, 0, 0, 0, 1, 0, "", 0, 0);
+          # A command ended. An assignment counts only when no command word followed it. A part of a pipe
+          # that is not the last one, and a background job, run in a subshell and set nothing here. One
+          # that may not run (after && or ||, in an if, a loop or a case) cannot flag a name last seen as not a
+          # string. A newline right after && || or | does not end the command ($more).
+          my $done = sub {
+            forget("REPLY", "reply") if $cmd eq "read" && !$named;
+            if ($_[0]) { if (defined $closed) { forget(grep { $touch{$_} > $closed } keys %touch) } else { %v = %was } }
+            else {
+              for (@pend) {
+                my ($name, $add, $s) = @$_; my $seen = $touch{$name} && !defined $v{$name}; $touch{$name} = ++$seq if $cmd ne "private";
+                if (!defined $s || $v{"$name#"} || $seen && ($maybe || grep { $_->[4] } @st)) { delete $v{$name} }
+                elsif (!$add) { $v{$name} = $s }
+                elsif (defined $v{$name}) { $v{$name} = squash($v{$name} . $s . ((grep { $_->[0] eq "do" } @st) ? $s : "")) }
+              }
+            }
+            @pend = (); ($start, $redir, $decl, $cmd, $closed) = (1, 0, 0, "", undef); %was = %v;
+            ($mod, $dyn, $num, $fmt, $opts, $argn, $prev, $named, $global, $ext) = (0, 0, 0, 0, 1, 0, "", 0, 0, 0);
+          };
+          # Both record the pending assignment first, so it lands in the scope it was written in.
+          my $open = sub { my $kind = shift; $done->(0); $frames++; push @st, [$kind, $fn, $seq, {%v}, $maybe || $kind =~ /if|do|case/ ? 1 : 0]; if ($fn) { %v = (); $fn = 0; $infn++ } %was = %v };
+          my $close = sub {
+            $done->(0); my $f = pop @st; exit if !$f || $f->[0] ne $_[0];
+            $infn-- if $f->[1];
+            my @set = grep { $touch{$_} > $f->[2] } keys %touch;
+            %v = %{$f->[3]} if $f->[1] || $_[0] eq "(";
+            if ($f->[1] && $_[0] ne "(") { forget(@set); $n{$_} = 1 for @set }
+            $closed = $f->[2];
+            if (!--$frames && defined $hit) { print $hit; exit }
+          };
+          while (1) {
+            next if $t =~ /\G[ \t\r]+/gc || $t =~ /\G\\\n/gc || $t =~ /\G#[^\n]*/gc || $t =~ /\G\d+(?=[<>])/gc;
+            if ($t =~ /\G\z/gc) { exit if $stop || @st; $done->(0); last }
+            if ($t =~ /\G\n/gc) {
+              if (!$more) { $done->(0); $maybe = 0 }
+              while (my $h = shift @hd) { while (1) { $t =~ /\G([^\n]*)(?:\n|\z)/gc or exit; my $l = $1; $l =~ s/^\t+// if $h->[0]; last if $l eq $h->[1]; exit if $t =~ /\G\z/;
+                next if $h->[2]; forget($l =~ /\$\{($N)::=/g); math($_) for $l =~ /\$\(\((.*?)\)\)/g } }
+              next;
+            }
+            $more = 0;
+            if ($t =~ /\G<<(-?)(?!<)/gc) {
+              my $tab = $1; $t =~ /\G[ \t]*((?:\\.|\x27[^\x27\n]*\x27|"[^"\n]*"|[^\s;&|<>()\x27"\\])+)/gc or exit;
+              # A quoted end word, or an outside program, means the body sets nothing here.
+              my $w = $1; my $q = $w =~ s/[\\\x27"]//g; push @hd, [$tab, $w, $q || $ext]; next;
+            }
+            # exec {F}>file puts a number in F.
+            if (!$start && $t =~ /\G\{($N)\}(?=[<>])/gc) { forget($1) if !$ext; next }
+            if ($t !~ /\G[<>]\(/ && $t =~ /\G(?:<<<|&>>?[|!]?|[<>][<>]?[&|!]?)/gc) { $redir = 1; next }
+            if ($t =~ /\G(&&|\|\||;[;&|]?)/gc) { my $op = $1; $done->(0); $maybe = $more = $op !~ /^;/; next }
+            if ($t =~ /\G([&|])[&|!]?/gc) {
+              # A compound command before the | may have reset $maybe for its own inner commands.
+              if ($1 eq "|") { $more = 1; $maybe = 1 if defined $closed }
+              $done->(1); next;
+            }
+            if ($t =~ /\G\)/gc) {
+              $done->(0);
+              if (@st && $st[-1][0] eq "case") { next } elsif (@st) { $close->("(") } elsif ($stop) { last } else { exit }
+              next;
+            }
+            if ($t =~ /\G\([ \t]*\)/gc) { @pend = (); ($fn, $start, $cmd) = (1, 1, ""); $t =~ /\G\s+/gc; next if $t =~ /\G[({]/; exit }
+            if ($start && !$redir) {
+              if ($t =~ /\G(?:for\s*)?\(\(/gc) { my $b = pos $t; skip_to("(", ")"); $t =~ /\G\)/gc or exit; forget(substr($t, $b, pos($t) - $b) =~ /($N)/g); next }
+              if ($t =~ /\G\[\[(?=\s)/gc) { # up to ]], where then, do or a closer may follow with no ;
+                my $from = pos $t;
+                until ($t =~ /\G\]\](?=[\s;&|()<>}]|\z)/gc) { next if $t =~ /\G[\s;&|()<>]+/gc; my $b = pos $t; word(); exit if pos($t) == $b }
+                my $s = substr $t, $from, pos($t) - $from;
+                forget(qw(MATCH MBEGIN MEND match mbegin mend)) if $s =~ /=~|\(#[mb]/;
+                while ($s =~ /(\S+)\s+-(?:eq|ne|lt|le|gt|ge)\s+(?=(\S+))/g) { my ($l, $m) = ($1, $2); math($l); math($m) }
+                next;
+              }
+              if ($t =~ /\G\(/gc) { $open->("("); next }
+              if ($t =~ /\G(?:then|else|elif|while|until|time|always|coproc|!)$end/gc) { $done->(0); next }
+              if ($t =~ /\G(\{|(?:do|if)$end)/gc) { $open->($1); next }
+              if ($t =~ /\G(\}|(?:done|fi|esac)(?=[\s;&|()<>}]|\z))/gc) { $close->({"}" => "{", done => "do", fi => "if", esac => "case"}->{$1}); next }
+              if ($t =~ /\Gcase\s+/gc) { word(); $t =~ /\G\s+in$end/gc or exit; $open->("case"); next }
+              if ($t =~ /\Gfunction\s+[\w.:-]+\s*(?:\(\s*\)\s*)?(?=\{)/gc) { $fn = 1; next }
+              if ($t =~ /\Grepeat\s+(?=\S)/gc) { word(); $blind = 1; next }
+              if ($t =~ /\Gfor\s+((?:(?!in\s)$N\s+)+?)\(/gc) { my @names = split " ", $1; skip_to("(", ")"); forget(@names); next }
+              if ($t =~ /\Gfor\s+((?:$N\s+)+?)in(?=\s)/gc) {
+                my @names = split " ", $1;
+                while (1) {
+                  next if $t =~ /\G[ \t\r]+/gc || $t =~ /\G\\\n/gc || $t =~ /\G#[^\n]*/gc;
+                  last if $t =~ /\G(?:[;\n]|\z)/;
+                  my $b = pos $t; my ($s, @use) = word(); exit if pos($t) == $b;
+                  for (@use) { if (!$blind && value($_) eq "x x") { $hit //= $_; if (!$frames) { print $hit; exit } } }
+                }
+                forget(@names); $start = 0; $cmd = "for"; next;
+              }
+            }
+            if (($start && !$mod || $decl) && !$redir) {
+              if ($t =~ /\G($N)\+?=\(/gc) { my ($name, $b) = ($1, pos $t); skip_to("(", ")"); quals(substr $t, $b, pos($t) - $b - 1); push @pend, [$name, 0, undef]; next }
+              if ($t =~ /\G($N)(\+?)=/gc) {
+                my ($name, $add) = ($1, $2); local $self = (grep { $_->[0] eq "do" } @st) ? $name : "";
+                my $b = pos $t; push @pend, [$name, $add, (word())[0]];
+                # integer G=F=3 is arithmetic, and sets F too.
+                if ($num) { $v{"$name#"} = 1; math(substr $t, $b, pos($t) - $b) }
+                next;
+              }
+            }
+            # zsh reads a bare } as a closer after the arguments too, at the start of a word or at the end of one.
+            if (!$start && !$redir && $t =~ /\G\}/gc) { $close->("{"); next }
+            # After eval, emulate and the like no loop can be judged, but the scan goes on to count the closers.
+            my $b = pos($t) // 0; my %old = %v; word(); my $w = substr $t, $b, pos($t) - $b; exit if $w eq "";
+            $blind = 1 if $w =~ /sh_?word_?split|\bemulate\b|^functions\[/i;
+            my $shut = $stray; chop $w if $shut;
+            if ($redir) { $redir = 0; %v = %old if $ext; $close->("{") if $shut; next }
+            # zsh drops quotes and backslashes anywhere in a word: \typeset, read F\?p, read "F"?p, unset \F.
+            (my $u = $w) =~ tr/"\x27\\//d;
+            my $open_name = $w !~ /^\x27/ && $w =~ /^[^=?]*[\$\x60]/; # an expansion stands where a name would
+            if ($start) {
+              # The word after these is still the command, but only nocorrect may stand before a plain F=x.
+              if ($u =~ /^(?:builtin|noglob|nocorrect|-)$/ && !$shut) { $mod = 1 if $w ne "nocorrect"; next }
+              if ($w =~ /^($N)\[([^\]]*)/) { forget($1); math($2); next if $w =~ /\]\+?=/ }
+              $dyn = $w =~ /^"?[\$\x60]/;
+              # F=x $C sets F for good when $C is empty.
+              forget(map { $_->[0] } @pend) if $dyn;
+              ($start, $cmd) = (0, $u); @pend = ();
+              $decl = $cmd =~ /^(?:export|readonly|local|typeset|declare|private|integer|float)$/;
+              $num = $cmd =~ /^(?:integer|float)$/;
+              $ext = $cmd =~ /\/|^(?:awk|cat|curl|cut|docker|find|gh|git|grep|head|jq|ls|perl|python3?|rg|sed|sort|ssh|tail|tee|tr|uniq|wc|xargs)$/;
+              $blind = 1 if $cmd =~ /^(?:eval|source|\.|foreach|select)$/;
+            }
+            else {
+              $argn++;
+              my $o = $opts && $u =~ /^[-+]./ && $u !~ /^--$/;
+              # let takes arithmetic, so any name in it may be set.
+              if ($cmd eq "let") { forget($w =~ /($N)/g); lose() if $w =~ /\$\{?\w+\}?\s*(?:[-+*\/%&|^]?=(?!=)|\+\+|--)/ }
+              # set -y turns word splitting on, and set $x may do so.
+              elsif ($cmd =~ /^(?:set|setopt)$/) {
+                $blind = 1 if $opts && ($u =~ /^-[A-Za-z]*y/ || $w =~ /^(?:-[^\x27]*|")?[\$\x60]/);
+                forget($1) if $o && $u =~ /^[-+][A-Za-z]*?A($N)$/;
+                forget($1) if $u =~ /^($N)$/;
+              }
+              else {
+                # A trap on every command may set anything.
+                $blind = 1 if $cmd eq "trap" && $u =~ /^(?:DEBUG|ERR|ZERR)$/;
+                math($u) if $cmd =~ /^(?:shift|return|exit|break|continue)$/;
+                # echo and print show their words, so only an outer pair of quotes comes off there.
+                my $e = $u; if ($cmd =~ /^(?:echo|print)$/) { ($e = $w) =~ s/^(["\x27])(.*)\1$/$2/s }
+                # A command handed the name may set it, quoted or not: read F, unset F, printf -v "F", read "F?prompt".
+                if ($e =~ /^($N)(?:\?|$)/) { $named = 1; forget($1) if $cmd !~ /^(?:export|readonly)$/ }
+                if ($decl) {
+                  $num = 1 if $o && $u =~ /^-[A-Za-z]*[iEFT]/;
+                  if ($num && $u =~ /^($N)(?:=(.*))?$/s) { my $x = $2; $v{"$1#"} = 1; forget($1); math($x) }
+                  # export "F=x": the quotes hide the assignment from the match above.
+                  forget($1) if $u =~ /^($N)\+?=/;
+                  forget($1 =~ /$N/g) if $u =~ /^([^=]*\{[^=]*)/;
+                  # In a function these set a local name, unless -g or export is there.
+                  $global = 1 if $cmd eq "export" || $o && $u =~ /^-[A-Za-z]*g/;
+                  lose(!$global) if $open_name;
+                }
+                elsif ($dyn) { forget($1) if $u =~ /^($N)\+?=/ }
+                elsif ($cmd =~ /^printf?$/) {
+                  # print -vF x: the name is stuck to the flag. printf has no such form in zsh.
+                  forget($1) if $o && $cmd eq "print" && $u =~ /^-[A-Za-z]*?v($N)$/;
+                  lose() if $opts && $prev =~ /^-[A-Za-z]*v$/ && $open_name;
+                  # printf %d F=3 reads its argument as arithmetic.
+                  math($u) if $fmt; $fmt ||= $u =~ /%[^a-zA-Z%]*[diouxXeEfFgG]/;
+                }
+                elsif ($cmd =~ /^(?:read|unset|vared|getopts)$/) {
+                  forget("OPTARG", "OPTIND") if $cmd eq "getopts";
+                  delete $v{"$u#"} if $cmd eq "unset";
+                  lose() if $cmd eq "unset" && $o && $u =~ /m/;
+                  lose() if $open_name && ($cmd eq "getopts" ? $argn == 2 : $prev !~ /^-[A-Za-z]*[dkptu]$/);
+                  # read {F,G} and read "F[1,3]"
+                  forget($1 =~ /$N/g) if $u =~ /^([^?]*(?:\{|\[[^\]]*,)[^?]*)/;
+                }
+                # Module commands that store a result: strftime -sF, zstat -A F, zparseopts v=F.
+                elsif ($cmd =~ /^(?:z?stat|strftime|sys(?:read|open|write)|z(?:select|style|format|parseopts|socket|system|regexparse)|pcre_match)$/) {
+                  forget("REPLY") if $cmd eq "zsocket";
+                  if ($u =~ /^-[A-Za-z](\w{1,99})$/) { my $x = $1; forget(map { substr $x, $_ } 0 .. length($x) - 1) }
+                  forget($1) if $u =~ /=($N)$/;
+                  lose() if $w =~ /=[\$\x60]/ || $open_name && $prev =~ /^-[A-Za-z]*[AHacfosuv]$/;
+                }
+              }
+              # Options end at -- or at the first plain word that is not the value of a flag.
+              $opts = 0 if $u =~ /^--?$/ || $u !~ /^[-+]/ && $prev !~ /^-[A-Za-z]*[CfouvxX]$/;
+              $prev = $u;
+            }
+            $close->("{") if $shut;
+          }
+          $depth--;
+        }
+        pos($t) = 0; list("");' 2>/dev/null)
+      if [ -n "$_c25_loop" ]; then
+        _c25_msg="Blocked: \`for ... in \$$_c25_loop\` runs once, because \$$_c25_loop holds several words and zsh (the Bash tool shell) does not word-split unquoted variables. Split it with \${=$_c25_loop}, or use an array: ${_c25_loop}=(word word); for x in \"\${${_c25_loop}[@]}\". If one pass is intended, quote it: \"\$$_c25_loop\"."
+      fi
     fi
   fi
   if [ -n "$_c25_msg" ]; then

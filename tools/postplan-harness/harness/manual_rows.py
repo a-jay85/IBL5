@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 
 from .armable import SENTINEL_RE
+from .plain_brackets import plain_brackets
 
 NOISE = {"", "-", "--", "—", "n/a", "na", "manual", "none", "human"}
 CLASS_RE = re.compile(r"truly.?manual", re.I)
@@ -74,7 +75,7 @@ def _after_merge_line(r: ManualRow) -> str:
 
 def render_after_merge(rows: list[ManualRow]) -> str:
     """Plain bullets for the ## After merge section; no checkbox brackets."""
-    result = "\n".join(_after_merge_line(r) for r in rows)
+    result = plain_brackets("\n".join(_after_merge_line(r) for r in rows))
     _assert_no_sentinel(result)
     return result
 

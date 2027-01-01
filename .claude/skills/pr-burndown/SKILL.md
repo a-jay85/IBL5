@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-26
+last_verified: 2026-12-29
 ---
 
 # /pr-burndown
@@ -293,12 +293,12 @@ close it. Say on the card why the PR looks unarmed (the PR body or a comment). R
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
 
-A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
+An `open box in or around Manual Testing` reason can show on a PR whose rows are all ticked.
 `pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` reads GitHub's rendered HTML of
 the body through `tools/postplan-harness/harness/manual_html.py`. The section runs from a
 Manual Testing `<h2>` to the next top-level `<h1>` or `<h2>`. It holds on any open box, and
-on a section with neither a ticked bold-led row nor the `No manual testing needed` line. Read the section before the card
-says a row is open.
+on a section with neither a ticked bold-led row nor the `No manual testing needed` line. An open box elsewhere in the body, such
+as one above the section, can hold too. Read the whole body before the card says a row is open.
 
 Tell the owner the count in each pile and name the PRs that need a card.
 
@@ -825,7 +825,11 @@ else bm_post "$n" complaint "$sha" "$text"; fi
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
   Use the flattened branch slug for `<branch>`: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`.
-  If one is listed, don't touch the worktree. Wait for it to end.
+  A foreground run has no launchd job, so also check the worktree lock, with the real branch name.
+  Load the library from the main checkout, because an older worktree's copy may lack the function:
+  `bash -c '. "$1/bin/lib/worktree-lock.sh" || exit 3; wtlock_branch_live "$3" "$2"' _ <main checkout> <worktree> <branch>`.
+  Exit 1 means no run holds it. Any other exit means a run may be live.
+  If a job is listed or the lock check does not exit 1, don't touch the worktree. Wait for the run to end.
 
 When a `.result` lands, read it and report it in one line at the top of the next reply. If
 the owner's request changes a PR that other PRs copy (for example a shared style used by

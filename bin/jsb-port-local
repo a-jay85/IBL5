@@ -197,7 +197,7 @@ FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 timeout --foreground 21600 \
     claude -p "$PROMPT" \
         --dangerously-skip-permissions \
         --model opus \
-        --effort high || claude_rc=$? # claude-perm-ok: unattended port session in the integration worktree with no human to answer a prompt
+        --effort high || claude_rc=$? # claude-perm-ok(--dangerously-skip-permissions): unattended port session in the integration worktree with no human to answer a prompt
 [ "$claude_rc" -eq 0 ] || fail_run "claude session exit $claude_rc"
 
 [ -n "$(git rev-list "$PRE"..HEAD)" ] || fail_run "no commit made"

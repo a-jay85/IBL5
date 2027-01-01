@@ -994,8 +994,8 @@ else
     echo "ok: e2-no-continue-break-in-postpostplan"
 fi
 
-# e3: disposition is guarded by plan_still_queued (was [ -e "$NEXT_PLAN" ])
-if grep -qE '^[[:space:]]*if \[ "\$PP_PREFIRE_DEFERRED" -eq 0 \] && plan_still_queued; then' "$RUNNER"; then
+# e3: disposition is guarded by plan_still_queued, and skipped after a presync refusal
+if grep -qE '^[[:space:]]*if \[ "\$PP_PREFIRE_DEFERRED" -eq 0 \] && \[ -z "\$PP_PRESYNC_REFUSAL" \] && plan_still_queued; then' "$RUNNER"; then
     echo "ok: e3-next-plan-guard"
 else
     echo "FAIL: e3-next-plan-guard — missing plan_still_queued gate"
@@ -1475,7 +1475,8 @@ fi
 #   H_CLEARED_AGE=<secs>  H_NO_CLEARED_DIR=1  H_HANDOFF_BRANCH=<b>  H_LOCK_BRANCH=<b>
 #   H_PR=open|merged|error  H_LAUNCHCTL=none|inflight|empty|fail|path-unset|path-empty
 #   H_CALL=claim|helper|helper-twice  H_GRACE=<secs> (set, even empty, exports
-#   RESUMED_POSTPLAN_GRACE_SECS)  H_SECOND=1 (adds an unlocked queue/020-q.md after p.md)
+#   RESUMED_POSTPLAN_GRACE_SECS)  H_WT_LOCK=<branch> (a live foreground run)
+#   H_SECOND=1 (adds an unlocked queue/020-q.md after p.md)
 H_SID_VAL="cccccccc-3333-4333-8333-cccccccccccc"
 
 run_h_case() {
@@ -1530,6 +1531,16 @@ run_h_case() {
         if [ -n "${H_GRACE+set}" ]; then export RESUMED_POSTPLAN_GRACE_SECS="$H_GRACE"; fi
         # shellcheck source=bin/lib/usage-gate.sh
         . "$SCRIPT_DIR/lib/usage-gate.sh"
+        # shellcheck source=bin/lib/worktree-lock.sh
+        . "$SCRIPT_DIR/lib/worktree-lock.sh"
+        # A repo of the case's own. H_WT_LOCK=<branch> puts a post-plan-now.lock held by a live
+        # pid in it, with that branch checked out: a --foreground run, which has no label.
+        WTLOCK_SELF_REPO="$D/repo"
+        git init -q "$D/repo"
+        if [ -n "${H_WT_LOCK:-}" ]; then
+            git -C "$D/repo" symbolic-ref HEAD "refs/heads/$H_WT_LOCK"
+            mkdir "$D/repo/.git/post-plan-now.lock"; echo "$$" > "$D/repo/.git/post-plan-now.lock/pid"
+        fi
         if [ "${H_SECOND:-0}" = 1 ]; then
             : > "$D/plans/q.md"; ln -s "$D/plans/q.md" "$QUEUE_DIR/020-q.md"
             queue_entries_ordered() { printf '%s\n' "$QUEUE_DIR/010-p.md" "$QUEUE_DIR/020-q.md"; }
@@ -1711,6 +1722,20 @@ u_report u3c-helper-grace-override-disposes "$D" $?
 D=$(u_base H_LAUNCHCTL=inflight)
 u_untouched "$D"
 u_report u4-helper-launchctl-inflight-untouched "$D" $?
+
+# A --foreground run has no label: the lock alone keeps the plan. A lock on another
+# branch does not.
+D=$(u_base H_WT_LOCK=p)
+u_untouched "$D"
+u_report u4b-helper-foreground-lock-untouched "$D" $?
+
+D=$(u_base H_WT_LOCK=p-from-handoff H_HANDOFF_BRANCH=p-from-handoff)
+u_untouched "$D"
+u_report u4c-helper-foreground-lock-handoff-branch-untouched "$D" $?
+
+D=$(u_base H_WT_LOCK=other)
+u_disposed "$D" OPEN
+u_report u4d-helper-lock-on-other-branch-disposes "$D" $?
 
 D=$(u_base H_LAUNCHCTL=empty)
 u_untouched "$D"

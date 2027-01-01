@@ -29,6 +29,7 @@
 0 bin/test-rebuild-css-if-source-changed
 0 bin/test-bug-pipeline-check
 0 bin/test-tick-guards
+0 bin/test-rules-byte-budget-ci-base
 0 bin/test-automouse-concurrency
 0 bin/test-merge-line-select
 0 bin/test-pr-attack
@@ -103,6 +104,7 @@
 1 bin/test-alert-fix
 1 bin/test-errors-watch
 1 bin/test-master-red-watch
+1 bin/test-master-red-fix
 1 bin/test-check-ci-image-registry
 1 bin/test-check-plan-staleness
 1 bin/test-check-relative-path-used-after-cd
@@ -117,6 +119,7 @@
 1 bin/test-automouse-escalation
 1 bin/test-merge-line-watch
 1 bin/test-check-pr-collisions
+1 bin/test-rule-paths-coverage
 1 bin/test-test
 1 bin/test-ci-image-mirror
 2 bin/test-post-plan-fleet

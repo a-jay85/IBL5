@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# bin/test-e2e-for-pr — every spec path bin/e2e-for-pr prints exists in the PR worktree.
+# Scratch main checkout + linked worktrees running copies of the scripts; never
+# touches the network, HOME, or this repo's tree.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/lib/harness.sh
+. "$ROOT/bin/lib/harness.sh"
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+unset E2E_THRESHOLD E2E_FOR_FILE_ROOT
+
+h_tmp T
+MAIN="$T/IBL5"
+FLOWS="ibl5/tests/e2e/flows"
+
+h_git_repo "$MAIN" --bare-origin
+git -C "$MAIN" config core.hooksPath /dev/null
+
+mkdir -p "$MAIN/bin/lib" "$MAIN/$FLOWS" "$MAIN/ibl5/classes/Player" "$MAIN/ibl5/classes/Extension"
+cp "$ROOT/bin/e2e-for-pr" "$ROOT/bin/e2e-for-file" "$MAIN/bin/"
+cp "$ROOT/bin/lib/git-helpers.sh" "$MAIN/bin/lib/"
+echo '<?php' > "$MAIN/ibl5/classes/Player/Player.php"
+echo '<?php' > "$MAIN/ibl5/classes/Extension/Extension.php"
+for spec in player contract-extension cross-module-navigation parameter-edge-cases; do
+    echo "// $spec" > "$MAIN/$FLOWS/$spec.spec.ts"
+done
+git -C "$MAIN" add -A
+git -C "$MAIN" commit -q -m fixture
+git -C "$MAIN" push -q origin master
+
+CROSS="tests/e2e/flows/cross-module-navigation.spec.ts
+tests/e2e/flows/parameter-edge-cases.spec.ts"
+
+# new_wt NAME — linked worktree on branch NAME; sets WT.
+new_wt() {
+    WT="$T/IBL5-worktrees/$1"
+    git -C "$MAIN" worktree add -q -b "$1" "$WT" master || _h_setup_die "worktree add $1"
+}
+
+# touch_php MODULE — edit that module's PHP in $WT.
+touch_php() {
+    echo '// changed' >> "$WT/ibl5/classes/$1/$1.php"
+}
+
+# check LABEL NAME WANT — commit $WT, run the fixture's e2e-for-pr, expect rc 0 and WANT.
+check() {
+    local out rc
+    git -C "$WT" add -A
+    git -C "$WT" commit -q -m "$2" || _h_setup_die "commit $2"
+    out="$("$MAIN/bin/e2e-for-pr" "$2" 2>&1)"
+    rc=$?
+    h_eq "$1: rc" "0" "$rc"
+    h_eq "$1: specs" "$3" "$out"
+}
+
+new_wt kept
+touch_php Player
+check "existing spec is printed" kept "$CROSS
+tests/e2e/flows/player.spec.ts"
+
+new_wt deleted
+touch_php Player
+rm "$WT/$FLOWS/player.spec.ts"
+check "deleted spec is not printed" deleted ""
+
+new_wt renamed
+touch_php Player
+mv "$WT/$FLOWS/player.spec.ts" "$WT/$FLOWS/player-profile.spec.ts"
+check "renamed spec prints the new path only" renamed "$CROSS
+tests/e2e/flows/player-profile.spec.ts"
+
+new_wt spec-edited
+echo '// changed' >> "$WT/$FLOWS/player.spec.ts"
+check "existing changed spec is printed" spec-edited "$CROSS
+tests/e2e/flows/player.spec.ts"
+
+new_wt spec-only
+rm "$WT/$FLOWS/player.spec.ts"
+check "deleted changed spec is not printed" spec-only ""
+
+new_wt alias-kept
+touch_php Extension
+check "existing alias-map spec is printed" alias-kept "tests/e2e/flows/contract-extension.spec.ts
+$CROSS"
+
+new_wt alias
+touch_php Extension
+rm "$WT/$FLOWS/contract-extension.spec.ts"
+check "deleted alias-map spec is not printed" alias ""
+
+new_wt cross
+touch_php Player
+rm "$WT/$FLOWS/parameter-edge-cases.spec.ts"
+check "deleted cross-cutting spec is not printed" cross "tests/e2e/flows/cross-module-navigation.spec.ts
+tests/e2e/flows/player.spec.ts"
+
+h_done

@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-29
+last_verified: 2027-01-01
 ---
 
 # /pr-burndown
@@ -250,7 +250,8 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
 - `merge brake: master is red (lifts when master goes green)`. Waiting clears it. Give it
   no fix job and no card for this reason, and route any other reason on the row as usual.
   A `BLOCKED-CHECK` row in plain `bin/pr-triage` output names the review seat in its
-  action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`.
+  action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`. A proven patch-level bump of the
+  ibl5 JS packages needs no review marker, and its success status says `REVIEW-EXEMPT:`.
   An `OVERLAP:` status asks you to wait for the branch update.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
   Dependabot's own rebase command. Dependabot refuses it once anyone else has pushed to

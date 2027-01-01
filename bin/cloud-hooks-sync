@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # bin/cloud-hooks-sync: compare the repo's cloud hook copies with ~/.claude/hooks.
 # No argument: exit 1 and name each file that differs. --update: copy laptop files in.
+# The laptop file is the original, but a PR review can fix the repo copy first. --update copies a laptop file in
+# only when the repo copy holds content the two once shared, so a repo-only fix is never overwritten.
+# ~/.claude/hooks/.cloud-sync/ keeps one hash per line for each shared version, in the order the laptop held them. A version it returned to is listed again.
+# All checkouts use that one list, because one checkout may hold an older shared version than another.
+# A checkout whose git history holds a later shared version, and does not follow that list, has put the file back on purpose. That is a repo-only fix too.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 usage="Usage: bin/cloud-hooks-sync [--update]"
@@ -12,15 +17,44 @@ case "${1:-}" in
     -h | --help)
         printf '%s\n' "$usage" \
             "Compare the repo's cloud hook copies with ~/.claude/hooks." \
-            "No argument: exit 1 and name each file that differs. --update: copy laptop files in."
+            "No argument: exit 1 and name each file that differs. --update: copy laptop files in." \
+            "A repo copy that never matched the laptop file, or that was put back to an older version, is not overwritten."
         exit 0 ;;
     *) printf '%s\n' "$usage" >&2; exit 2 ;;
 esac
+known() { [ -f "$stamp" ] && grep -qxF -- "$1" "$stamp"; }
+remember() { # <hash>: add it to $stamp, unless it is already the last line
+    mkdir -p "${stamp%/*}"
+    if [ -f "$stamp" ] && [ "$(tail -n 1 "$stamp")" = "$1" ]; then return 0; fi
+    printf '%s\n' "$1" >> "$stamp"
+}
+reverted() { # <hash> <file>: this checkout went back to <hash> without the laptop
+    local later past
+    later="$(awk -v h="$1" '$0 == h { rest = ""; seen = 1; next } seen { rest = rest $0 "\n" } END { printf "%s", rest }' "$stamp")"
+    [ -n "$later" ] || return 1
+    past="$(git -C "${2%/*}" log --reverse --raw --no-abbrev --no-renames --format= HEAD -- "${2##*/}" 2>/dev/null | awk '{ print $4 }')" || return 1
+    [ -n "$past" ] && grep -qxF -- "$later" <<< "$past" || return 1
+    # The laptop may have returned to an old version. Then the history, oldest first, still follows the list in order.
+    printf '%s\n' "$past" "$1" | awk '
+        FNR == NR { list[++n] = $1; shared[$1] = 1; next }
+        !($1 in shared) || $1 == prev { next }
+        { prev = $1; i++; while (i <= n && list[i] != $1) i++; if (i > n) { off = 1; exit } }
+        END { exit !off }' "$stamp" -
+}
 drift=0
 for name in bash-guard.sh output-guard.sh; do
     if [ ! -f "$src/$name" ]; then echo "SKIP: $src/$name is not on this machine."; continue; fi
-    cmp -s "$src/$name" "$dst/$name" && continue
-    if [ "$update" = 1 ]; then cp -p "$src/$name" "$dst/$name"; echo "updated $name"; continue; fi
+    stamp="$src/.cloud-sync/$name"
+    if cmp -s "$src/$name" "$dst/$name"; then
+        remember "$(git hash-object --no-filters "$dst/$name")"; continue
+    fi
+    held=""
+    if [ -f "$dst/$name" ]; then held="$(git hash-object --no-filters "$dst/$name")"; fi
+    if [ -n "$held" ] && { ! known "$held" || reverted "$held" "$dst/$name"; }; then
+        echo "BEHIND: $dst/$name may hold changes $src/$name lacks. Merge the two by hand until they match, then run this again."
+        drift=1; continue
+    fi
+    if [ "$update" = 1 ]; then cp -p "$src/$name" "$dst/$name"; remember "$(git hash-object --no-filters "$dst/$name")"; echo "updated $name"; continue; fi
     echo "DRIFT: $name differs. The cloud runs the older rules. Run bin/cloud-hooks-sync --update."
     drift=1
 done

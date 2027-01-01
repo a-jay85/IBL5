@@ -588,7 +588,8 @@ init_workdir() {
 # with_timeout <secs> <cmd...>: falls back to a perl alarm when no timeout(1) exists.
 with_timeout() {
     local secs="$1"; shift
-    if [ -n "$TIMEOUT_BIN" ]; then "$TIMEOUT_BIN" "$secs" "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"; fi
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    if [ -n "$TIMEOUT_BIN" ]; then "$TIMEOUT_BIN" --foreground "$secs" "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"; fi
 }
 
 cents_to_usd() { printf '%d.%02d' $(( $1 / 100 )) $(( $1 % 100 )); }

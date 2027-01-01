@@ -16,7 +16,7 @@ import os
 from .fidelity import (GATE_EDIT_DENY_TEXT, GATE_OWNING_PREFIXES, REMEDIATION_ALLOWED_TOOLS,
                        REMEDIATION_DENIED_TOOLS, _norm_title, denied_gate_edits)
 from .adapters.llm import extract_json
-from . import outcome_log
+from . import cifix_ship, outcome_log, public_cut
 from .labels import NON_HOLDING_LABELS, parse_label
 from .state import HarnessError
 
@@ -51,16 +51,32 @@ def _is_trusted(login: str, typename: str) -> bool:
     return login == TRUSTED_LOGIN or typename == "Bot" or login.endswith("[bot]")
 
 
+REASON_WITHHELD = "reason withheld: the secret scan could not run"
+
+
+def _public(text: str) -> str:
+    """Model-written text as it may appear on GitHub. Fails closed: no scan, no text."""
+    try:
+        return cifix_ship.mask_public(text, public_cut.redact)
+    except Exception:  # noqa: BLE001 - an unmasked post is worse than a missing reason
+        return REASON_WITHHELD
+
+
 def gate_hold_body(why: str) -> str:
     """Marker reply: hidden marker first, then one visible sentence naming the reason."""
-    return f"{GATE_HOLD_MARKER}\nHeld for a human: the post-plan fixer will not edit gate paths ({why})."
+    return f"{GATE_HOLD_MARKER}\nHeld for a human: the post-plan fixer will not edit gate paths ({_public(why)})."
+
+
+def dropped_fix_body(why: str) -> str:
+    """Marker reply for a fix commit the secret scan refused. The marker holds the thread."""
+    return f"{GATE_HOLD_MARKER}\nHeld for a human: the post-plan fixer's fix was dropped before push ({_public(why)})."
 
 
 def owner_hold_body(why: str) -> str:
     """Marker reply for an important finding the thread rescue declined. It carries the
     gate-hold marker, so _is_gate_held skips the thread until a human replies."""
     marker = GATE_HOLD_MARKER
-    return f"{marker}\nHeld for a human: the post-plan fixer declined this important finding and will not resolve it ({why})."
+    return f"{marker}\nHeld for a human: the post-plan fixer declined this important finding and will not resolve it ({_public(why)})."
 
 
 def _is_gate_held(thread: dict) -> bool:
@@ -200,7 +216,7 @@ def followup_from_verdict(verdict_obj: dict) -> dict | None:
     title, trigger = raw.get("title"), raw.get("trigger")
     if not (isinstance(title, str) and title.strip() and isinstance(trigger, str) and trigger.strip()):
         return None
-    return {"title": title.strip()[:FOLLOWUP_TITLE_MAX], "harm": raw["harm"], "trigger": trigger.strip()}
+    return {"title": public_cut.cut(title.strip(), FOLLOWUP_TITLE_MAX), "harm": raw["harm"], "trigger": trigger.strip()}
 
 
 def file_declined_followup(gh, pr, cid, path, line, followup: dict, reason: str, log) -> int | None:
@@ -226,14 +242,14 @@ def file_declined_followup(gh, pr, cid, path, line, followup: dict, reason: str,
 
 
 def declined_body(reason: str) -> str:
-    return f"Declined: {reason}"
+    return f"Declined: {_public(reason)}"
 
 
 def fixed_body(sha: str, reason: str) -> str:
-    return f"Fixed in {sha} - {reason}"
+    return f"Fixed in {sha} - {_public(reason)}"
 
 
-def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push, model="sonnet",
+def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push, scan, model="sonnet",
                        info: dict | None = None, defer: list | None = None,
                        timeout: int | None = None, hold_important_declines: bool = False) -> str:
     """Evaluate and action one review thread. Returns 'fixed', 'declined', or 'skipped'.
@@ -333,7 +349,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
 
     # Step 4: FIX
     pre = git.head()
-    sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
+    sha = commit(f"fix(review): address thread {cid} - {public_cut.cut(_public(reason), 60)}")
     if sha == "":
         log(f"thread {cid}: FIX verdict but no edits")
         return "skipped"
@@ -354,6 +370,20 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
             info["dropped"] = True
         return "skipped"
 
+    problem = scan(pre)
+    if problem:
+        # Same soft drop as a gate edit: the thread stays open and holds the PR.
+        undo_err = git.drop_commit(pre)
+        if undo_err or git.head() != pre:
+            raise HarnessError(
+                "push-failed",
+                f"thread {cid}: {problem}; undo to {pre[:12]} failed: {undo_err or 'HEAD mismatch'}")
+        log(f"thread {cid}: {problem}; fix dropped, thread left unresolved")
+        if info is not None:
+            info["dropped"] = True
+            info["dropped_reason"] = problem
+        return "skipped"
+
     pushed = push()
     sha = pushed or sha
 
@@ -364,7 +394,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
     return "fixed"
 
 
-def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, *, commit, push, model="sonnet",
+def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, *, commit, push, scan, model="sonnet",
                          outcome_log_path: str | None = None, origin: str = ORIGIN_PRE_EXISTING,
                          keep=None, include_outdated: bool = False,
                          hold_important_declines: bool = False) -> dict:
@@ -419,7 +449,7 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
         thread_info: dict = {}
         try:
             outcome = disposition_thread(thread, llm, git, worktree, pr, gh, log,
-                                         commit=_tracked_commit, push=_tracked_push, model=model,
+                                         commit=_tracked_commit, push=_tracked_push, scan=scan, model=model,
                                          info=thread_info,
                                          hold_important_declines=hold_important_declines)
         except HarnessError as e:
@@ -437,8 +467,10 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
                 why = "its fix commit edited a gate path and was dropped"
             else:
                 why = thread_info.get("reason") or "the only fix edits a gate path"
+            body = (dropped_fix_body(thread_info["dropped_reason"])
+                    if thread_info.get("dropped_reason") else gate_hold_body(why))
             try:
-                gh.reply_review_thread(pr, cid, gate_hold_body(why))
+                gh.reply_review_thread(pr, cid, body)
             except Exception as e:  # noqa: BLE001 - a lost marker costs one more fixer attempt next run
                 log(f"thread {cid}: gate-hold marker post failed ({e!r}); thread stays open")
         if thread_info.get("owner_hold"):

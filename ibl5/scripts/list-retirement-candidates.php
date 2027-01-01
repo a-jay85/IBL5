@@ -7,6 +7,8 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../classes/Bootstrap/LocalClassLoader.php';
+\Bootstrap\LocalClassLoader::register(__DIR__ . '/../classes');
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../db/db.php';
 

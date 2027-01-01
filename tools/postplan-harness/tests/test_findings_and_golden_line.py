@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import followcap, planfile
+from harness import followcap, jsb_proof, planfile
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.state import Finding
 
@@ -147,6 +147,54 @@ def test_no_issue_when_only_nits_left(monkeypatch):
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None
     assert calls == []
+
+
+def _jsb_res(state, *important):
+    """A run whose record carries the jsb-native line. `jsb_proof` stays None because the
+    second review path adds that line from its own check."""
+    result = SimpleNamespace(state=state, patch_key="a" * 40, reason="x")
+    rec = {"verdict": "READY", "important": list(important), "nits": [], "degraded": ""}
+    return SimpleNamespace(findings=[], pr_number=7, jsb_proof=None,
+                           slim_review=jsb_proof.apply_hold(rec, result))
+
+
+class _UpsertLog:
+    def __init__(self):
+        self.calls = []
+
+    def followup_upsert(self, title, body, label):
+        self.calls.append((title, body, label))
+        return 41
+
+
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_waiting_jsb_check_still_holds_the_merge(state):
+    assert runner._slim_hold(None, 7, _jsb_res(state), lambda m: None) is True
+
+
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_waiting_jsb_check_files_no_issue(state):
+    gh = _UpsertLog()
+    assert runner._file_unfixed_findings(gh, _jsb_res(state), None, 7, lambda m: None) is None
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_real_finding_beside_a_waiting_jsb_check_files_alone(state):
+    gh = _UpsertLog()
+    res = _jsb_res(state, "`a.php:3` real bug")
+    assert runner._file_unfixed_findings(gh, res, None, 7, lambda m: None) == 41
+    assert len(gh.calls) == 1
+    body = gh.calls[0][1]
+    assert "- `a.php:3` real bug\n" in body
+    assert "jsb-native tests not green" not in body
+
+
+@pytest.mark.parametrize("state", ["failed", "missing-job", "malformed-marker"])
+def test_settled_jsb_answer_still_files(state):
+    gh = _UpsertLog()
+    assert runner._file_unfixed_findings(gh, _jsb_res(state), None, 7, lambda m: None) == 41
+    assert f"- jsb-native tests not green: {state} on aaaaaaaaaaaa (x)." in gh.calls[0][1]
 
 
 class _BodyGh:
@@ -313,6 +361,13 @@ def test_short_golden_change_falls_back_to_legacy_token(monkeypatch):
 @pytest.mark.parametrize("value", ["port fix", ">", "|-"])
 def test_unusable_golden_change_with_no_fallback_writes_nothing(monkeypatch, value):
     assert _written(monkeypatch, value) is None
+
+
+def test_golden_change_comment_never_reaches_the_pr_body(monkeypatch):
+    assert _written(monkeypatch, "short # this comment pads it out") is None
+    assert _written(monkeypatch, "# explain the move here") is None
+    body = _written(monkeypatch, f"{GC_REASON} # note")
+    assert body == f"PR body\n\nGolden-change: {GC_REASON}\n"
 
 
 def test_good_golden_change_beats_every_fallback(monkeypatch):

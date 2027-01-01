@@ -181,6 +181,83 @@ impl_model: opus
 ## Critical Files
 
 - `bin/bug-pipeline-tick`'
+    # Gate 1, partial swallow (backlog#2310). Bodies come from the shared fixtures.
+    FF_FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/fence-aware-matrix"
+    for _ff_n in unclosed nested-opener swallowed-heading; do
+        ff_count "ff-gate1-partial-$_ff_n" "[1] a code fence opened" 1 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
+    # The reason says what is wrong with the fence: a closed one is not called unclosed.
+    ff_count "ff-gate1-why-unclosed" "and is never closed" 1 "$FF_FM
+$(cat "$FF_FIX/rows-unclosed.plan.txt")"
+    ff_count "ff-gate1-why-nested-opener" "and holds another fence opener at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-nested-opener.plan.txt")"
+    ff_count "ff-gate1-why-heading" "and covers the heading at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-swallowed-heading.plan.txt")"
+    ff_count "ff-gate1-why-closed-over-heading" "and covers the heading at line" 1 "$FF_FM
+## Verification Matrix
+
+$FF_REAL
+~~~markdown
+$FF_CLEAR
+## Phase 2
+~~~"
+    ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
+$(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    # The closing-run advice goes only to a fence that a closing run would cure.
+    for _ff_n in unclosed:1 nested-opener:1 swallowed-heading:0 all-fenced:0; do
+        ff_count "ff-gate1-fix-${_ff_n%:*}" "close the fence with a bare run" "${_ff_n#*:}" "$FF_FM
+$(cat "$FF_FIX/rows-${_ff_n%:*}.plan.txt")"
+    done
+    # A visible legend table under the heading is no matrix row, so it cannot stand in for one.
+    ff_count "ff-gate1-legend-above-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-above-visible-matrix" "[1]" 0 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+$FF_REAL
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-below-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+
+~~~
+$FF_REAL~~~
+
+| CI | runs in CI |"
+    # The heading is inside the fence as well, so the row runners find no matrix.
+    ff_count "ff-gate1-tilde-heading-fenced" "[1] every Verification Matrix heading" 1 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~"
+    ff_count "ff-gate1-tilde-heading-example-plus-real" "[1]" 0 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~
+
+## Verification Matrix
+
+$FF_REAL"
+    for _ff_n in plain tilde-example backtick-example closer-rule; do
+        ff_count "ff-gate1-clean-$_ff_n" "[1] a code fence opened" 0 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
     # Gate P (Phase 2). The backtick original is [P]-fenced-matrix-row-does-not-clear,
     # which prints one [P] line; each variant must print the same one line.
     ff_count "ff-gatep-tilde-fenced-row-cannot-clear" "[P]" 1 "$FF_FM$FF_REAL
@@ -455,6 +532,70 @@ PT_MIDLINE_MARKER='## Phase 1: Extend the shell lexer
 
 Extend the shell lexer. This phase uses **Parser tool:** tree-sitter-bash.'
 
+# Hard-fail tier (a-jay85/IBL5-backlog#2279).
+PT_HARD_XFORMS='## Phase 3: Teach row_ci_needs the xargs forms
+
+Read the later go word in `bin/lib/plan-matrix-rows.sh`.'
+PT_SOFT_XREGEX='## Phase 3: Point the test row at the parser
+
+Drop the xargs regex from `bin/lib/plan-matrix-rows.sh`.'
+PT_SOFT_NEAR='## Phase 1: Swap the argv parser
+
+Make the command scanner quote-aware.'
+PT_SOFT_TABLE='## Phase 1: Add the standings column
+
+| Case | Note |
+|---|---|
+| 1 | the shell lexer stays as it is |'
+PT_SOFT_NODIFF='## Phase 4: Read the option parser
+
+**No diff:** this phase only reads the option parser.'
+PT_SOFT_NODIFF_BULLET='## Phase 4: Read the option parser
+
+- **No diff:** this phase only reads the option parser.'
+PT_SOFT_NODIFF_INDENT='## Phase 4: Read the option parser
+
+  * **No diff:** this phase only reads the option parser.'
+PT_SOFT_NODIFF_NOSPACE='## Phase 4: Read the option parser
+
+**No diff:**only reads the option parser here'
+PT_HARD_NODIFF_PADDED="## Phase 4: Read the option parser
+
+**No diff:** n/a                    "
+PT_NONE_REASON_NOSPACE='## Phase 4: Extend the option parser
+
+**No standard tool:**the input is our own fixed format.'
+PT_NONE_TOOL_NOSPACE='## Phase 4: Extend the option parser
+
+**Parser tool:**tree-sitter-bash'
+PT_SOFT_TABLE_INDENT='## Phase 1: Add the standings column
+
+- The cases:
+
+  | 1 | the shell lexer stays as it is |'
+PT_SOFT_TABLE_QUOTE='## Phase 1: Add the standings column
+
+> | 1 | the shell lexer stays as it is |'
+PT_HARD_QUOTE='## Phase 1: Add the standings column
+
+> Extend the shell lexer.'
+PT_SOFT_HEAD_TAB="$(printf '## Phase 1: Swap the\targv parser\n\nNothing else.')"
+PT_NONE_REASON_BULLET='## Phase 4: Extend the option parser
+
+- **No standard tool:** the input is our own fixed format.'
+PT_HARD_NODIFF_MIDLINE='## Phase 4: Read the option parser
+
+See the **No diff:** marker that the phase before this one carries.'
+PT_HARD_NODIFF_SHORT='## Phase 4: Read the option parser
+
+**No diff:** n/a'
+PT_HARD_SECOND='## Phase 1: Add the xargs patterns
+
+Read the dequoted argv in the second pass.'
+PT_NONE_NEAR='## Phase 1: Document option parsing
+
+Option parsing and secret detection keep their current behavior.'
+
 # Full-gate characterization: on master these pass with exit 0 and no [PT]
 # line, so any later [PT] line or exit 1 traces back to the new gate.
 # PT_FM adds the sonnet-recipe marker so gate [S] stays quiet on these fixtures.
@@ -510,6 +651,52 @@ $PT_NONE
 
 $PT_BAD_DM
 $CF_MATRIX"
+
+# Hard-fail tier: exit 1 through viol. bin/check-plan exits before it prints any
+# warning, so a failing run can't show whether the phase was also warned.
+assert_msg pt_hard_full_perm 1 "[PT] Phase 1: Add the quote-removal flag helper" "" "$PT_FM
+$PT_BAD_PERM
+$CF_MATRIX"
+assert_msg pt_hard_full_xargs_forms 1 "[PT] Phase 3: Teach row_ci_needs the xargs forms" "" "$PT_FM
+$PT_HARD_XFORMS
+$CF_MATRIX"
+assert_msg pt_hard_full_reason_ok 0 "" "[PT]" "$PT_FM
+$PT_GOOD_REASON
+$CF_MATRIX"
+assert_msg pt_soft_full_xargs_regex 0 "WARN [PT] Phase 3: Point the test row at the parser" "" "$PT_FM
+$PT_SOFT_XREGEX
+$CF_MATRIX"
+# assert_pt_tier <name> <want> <plan-body>: <want> is the third print field (the
+# hard-fail trigger), `soft` for a warn-only hit, or `none` for no hit.
+assert_pt_tier() {
+    name="$1"; want="$2"; body="$3"
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" --print-parser-tool-hits "$f" 2>&1)"
+    got="$(printf '%s\n' "$out" | awk -F'\t' 'NF { print (NF > 2 ? $3 : "soft"); n = 1 } END { if (!n) print "none" }')"
+    if [ "$got" = "$want" ]; then h_pass "$name ($got)"; else h_fail "$name" "expected $want, got $got"; fi
+}
+assert_pt_tier pt_tier_second_trigger   dequoted        "$PT_HARD_SECOND"
+assert_pt_tier pt_tier_short_reason     "shell lexer"   "$PT_SHORT_REASON"
+assert_pt_tier pt_tier_short_nodiff     "option parser" "$PT_HARD_NODIFF_SHORT"
+assert_pt_tier pt_tier_nodiff_soft      soft            "$PT_SOFT_NODIFF"
+assert_pt_tier pt_tier_nodiff_bullet    soft            "$PT_SOFT_NODIFF_BULLET"
+assert_pt_tier pt_tier_nodiff_indent    soft            "$PT_SOFT_NODIFF_INDENT"
+assert_pt_tier pt_tier_reason_bullet    none            "$PT_NONE_REASON_BULLET"
+assert_pt_tier pt_tier_nodiff_midline   "option parser" "$PT_HARD_NODIFF_MIDLINE"
+assert_pt_tier pt_tier_nodiff_nospace   soft            "$PT_SOFT_NODIFF_NOSPACE"
+assert_pt_tier pt_tier_nodiff_padded    "option parser" "$PT_HARD_NODIFF_PADDED"
+assert_pt_tier pt_tier_reason_nospace   none            "$PT_NONE_REASON_NOSPACE"
+assert_pt_tier pt_tier_tool_nospace     none            "$PT_NONE_TOOL_NOSPACE"
+assert_pt_tier pt_tier_table_indent     soft            "$PT_SOFT_TABLE_INDENT"
+assert_pt_tier pt_tier_table_quote      soft            "$PT_SOFT_TABLE_QUOTE"
+assert_pt_tier pt_tier_quote_prose      "shell lexer"   "$PT_HARD_QUOTE"
+assert_pt_tier pt_tier_heading_tab      soft            "$PT_SOFT_HEAD_TAB"
+assert_pt_tier pt_tier_table_soft       soft            "$PT_SOFT_TABLE"
+assert_pt_tier pt_tier_near_words_soft  soft            "$PT_SOFT_NEAR"
+assert_pt_tier pt_tier_path_soft        soft            "$PT_BAD_DM"
+assert_pt_tier pt_tier_near_miss_none   none            "$PT_NONE_NEAR"
 
 # The print mode rejects a misspelled flag and a missing plan path.
 f="$TMP/pt_flag.md"; printf '%s\n' "$PT_NONE" > "$f"
@@ -2082,6 +2269,124 @@ status: ready, golden_change: parity fixtures regenerate on purpose
 assert_msg "golden-block-marker-fails" 1 "[13] golden_change must hold its reason on the same line" "" '---
 impl_model: sonnet
 golden_change: |-   # regenerated baseline below
+---'"$M"
+
+assert_msg "golden-accented-letters-count-once-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: ééééééééé
+---'"$M"
+
+assert_msg "golden-accented-reason-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: José moved the row
+---'"$M"
+
+assert_msg "golden-crammed-new-key-does-not-count-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+golden_change: x, impl_model: sonnet
+impl_model: sonnet
+---'"$M"
+
+assert_msg "golden-template-text-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved>
+---'"$M"
+
+assert_msg "golden-quoted-hash-reason-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "#123 moved the baseline"
+---'"$M"
+
+assert_msg "golden-template-with-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved>  # note
+---'"$M"
+
+assert_msg "golden-quoted-empty-with-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "" # explain the move here
+---'"$M"
+
+assert_msg "golden-quoted-short-with-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x"   # explain the move here
+---'"$M"
+
+assert_msg "golden-quoted-template-with-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: "<why the baseline moved>"  # note
+---'"$M"
+
+assert_msg "golden-quoted-reason-with-comment-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "parity fixtures regenerate"  # note
+---'"$M"
+
+assert_msg "golden-comment-only-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: # explain the move here
+---'"$M"
+
+# Post-plan reads a quoted reason whole, so a key name inside the quotes ends nothing.
+assert_msg "golden-quoted-reason-with-key-name-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "moved, auto_merge: is only a word here"
+---'"$M"
+
+assert_msg "golden-quoted-short-before-old-key-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x", auto_merge: "false and more text"
+---'"$M"
+
+assert_msg "golden-unclosed-quote-before-old-key-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x, auto_merge: false and more text
+---'"$M"
+
+# A trailing comment never reaches the PR body, so it does not count toward the length.
+# test_planfile.py reads the same values through the harness.
+assert_msg "golden-short-padded-by-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short # this comment pads it out
+---'"$M"
+
+assert_msg "golden-short-padded-after-tab-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short	# this comment pads it out
+---'"$M"
+
+assert_msg "golden-short-before-key-in-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short # this comment pads it out, auto_merge: false
+---'"$M"
+
+assert_msg "golden-template-before-padding-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved> # see, auto_merge: false
+---'"$M"
+
+assert_msg "golden-comment-without-space-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: #this comment is the whole value
+---'"$M"
+
+assert_msg "golden-long-reason-with-comment-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: parity fixtures regenerate # note
+---'"$M"
+
+assert_msg "golden-hash-without-space-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: see PR#123 for it
+---'"$M"
+
+assert_msg "golden-hash-without-space-then-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: PR#123 # this comment pads it out
+---'"$M"
+
+assert_msg "golden-quoted-hash-inside-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "row # 4 moved up"
 ---'"$M"
 [ "$TCP_ONLY" != gateH ] || h_done
 
@@ -6675,6 +6980,32 @@ ${_li_h} Verification Matrix
 | # | What to verify | Test type | Timing | Test file / location |
 |---|---|---|---|---|
 | 1 | mutation score | CLI-executable | post-impl | bin/mutation-diff origin/master |"
+# A heading inside a ~~~ block does not end the matrix section, and a backtick
+# line inside that block opens no fence.
+if h_shard_primary; then
+_li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '~~~' "${_li_h} Notes" "$_li_f3" '~~~' \
+    '| 1 | a | CLI-executable | post-impl | bin/mutation-diff |' \
+    | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+case "$_li_out" in
+    *'M'*'bin/mutation-diff'*) h_pass gate-LI-tilde-heading-keeps-section ;;
+    *) h_fail gate-LI-tilde-heading-keeps-section "no hit for the row below the ~~~ block: '$_li_out'" ;;
+esac
+fi
+# A fence that opens on a list item or a quote line closes on its own closing line,
+# so the section after it is still judged.
+if h_shard_primary; then
+for _li_open in "1. ~~~" "- ${_li_f3}bash" "> ${_li_f3}"; do
+    _li_pre='   '; case "$_li_open" in '>'*) _li_pre='> ' ;; esac
+    _li_fence="${_li_open#* }"; _li_fence="${_li_fence%bash}"
+    _li_out="$(printf '%s\n' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" "${_li_h} Phase 1" \
+        'Run bin/mutation-diff now.' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" \
+        | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+    case "$_li_out" in
+        *'P'*'bin/mutation-diff'*) h_pass "gate-LI-item-fence [$_li_open]" ;;
+        *) h_fail "gate-LI-item-fence [$_li_open]" "no hit for the Phase 1 line: '$_li_out'" ;;
+    esac
+done
+fi
 # Matrix location cell running the harness: no hit from the helper.
 if h_shard_primary; then
 _li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '| 1 | a | CLI-executable | post-impl | bin/test-mutation-diff |' \

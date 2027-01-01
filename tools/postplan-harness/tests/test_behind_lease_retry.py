@@ -21,7 +21,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import gitutil
+from harness import gitutil, secret_scan
 from harness.adapters.gitad import LiveGit, is_stale_lease
 from harness.adapters.ghad import LiveGh
 from harness.ciwatch import CiOutcome
@@ -547,6 +547,7 @@ def test_no_upstream_branch(tmp_path):
     sh("git", "-C", str(worktree), "config", "user.email", "t@t")
     sh("git", "-C", str(worktree), "config", "user.name", "t")
     (worktree / "file.txt").write_text("hello\n")
+    shutil.copy(secret_scan.DEFAULT_CONFIG, worktree / ".gitleaks.toml")   # the push scan reads it at HEAD
     sh("git", "-C", str(worktree), "add", "-A")
     sh("git", "-C", str(worktree), "commit", "-m", "init")
     sh("git", "init", "--bare", str(bare))
@@ -612,6 +613,7 @@ def _feature_repo(tmp_path):
     _sh("git", "init", "-b", "master", str(wt))
     _sh("git", "-C", str(wt), "config", "user.email", "t@t")
     _sh("git", "-C", str(wt), "config", "user.name", "t")
+    shutil.copy(secret_scan.DEFAULT_CONFIG, wt / ".gitleaks.toml")   # the push scan reads it at HEAD
     _commit(wt, "base.txt")
     _sh("git", "init", "--bare", str(bare))
     _sh("git", "-C", str(wt), "remote", "add", "origin", str(bare))

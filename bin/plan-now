@@ -743,11 +743,15 @@ run_slug() {
         | grep -oE '`[^`]+`' | head -1 | tr -d '`'
 }
 # The backlog issue this run was sent to finish, or nothing. Closing the wrong issue is
-# worse than no hint, so the prompt's `/plan` line must be exactly one of these:
-#   /plan Resolve a-jay85/IBL5-backlog#N                 (or `Fix the backlog issue #N.`)
-#   /plan Resolve a-jay85/IBL5-backlog#N (<live title>)  (then nothing, or "Read it."/"Read the issue first ...")
+# worse than no hint, so the prompt's first `/plan ` line must have this shape:
+#   /plan <verb> [the] <ref><tail>
+#   verb: resolve, fix, close, implement, address, finish or ship
+#   ref:  [[a-jay85/]IBL5-]backlog[ issue][ ]#N
+#   tail: nothing, ".", or " (<live title>)" then nothing, ".", ". Read it.", ". Read the issue
+#         first." or ". Read the issue first with `gh issue view N -R a-jay85/IBL5-backlog`."
+# Verb, "the" and ref ignore case; the tail is exact, apart from ignored trailing whitespace.
 # The paren text must equal the issue's title on GitHub. A failed lookup prints nothing.
-# bin/lib/burndown.sh (bd_cmd_prompt) writes the second form. Do not add word lists here.
+# bin/lib/burndown.sh (bd_cmd_prompt) writes the titled form. Do not add word lists here.
 run_backlog_issue() {
     local line lower n rest title repo='a-jay85/IBL5-backlog'
     local form='^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?((a-jay85/)?ibl5-)?backlog( issue)? ?#([0-9]+)'

@@ -20,7 +20,7 @@ from typing import Callable, Protocol
 
 CAP = 3
 REPO = "a-jay85/IBL5-backlog"
-LIST_LIMIT = 3000
+LIST_LIMIT = 10000
 ROLLUP_MARKER = "<!-- followup-rollup -->"
 _PR_URL_RE = re.compile(r"^(https://github\.com/a-jay85/IBL5/pull/(\d+))(?!\d)")
 _ISSUE_NUM_RE = re.compile(r"/issues/(\d+)\s*$")

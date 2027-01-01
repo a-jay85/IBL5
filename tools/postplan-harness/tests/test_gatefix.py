@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import runner
 from harness import fidelity, gatefix, rules_budget_carveout
 
 # --- Phase 1 -------------------------------------------------------------------------
@@ -87,7 +88,11 @@ def home(tmp_path):
     return h
 
 
-def make_run(budget_rc=0, post_rc=0):
+_SIZE_FAIL = ("FAIL  /w/.claude/rules/big.md  9000 bytes  always-loaded (path-unscoped) tier  "
+              "cap 5200  over by 3800  -- trim prose\n")
+
+
+def make_run(budget_rc=0, post_rc=0, budget_err=_SIZE_FAIL):
     """A `run` that fakes the repo's bin/check-* scripts and passes git through."""
     calls = []
 
@@ -98,7 +103,8 @@ def make_run(budget_rc=0, post_rc=0):
             rc = budget_rc if is_budget else post_rc
             if is_budget and calls.count(list(argv)) > 1:
                 rc = post_rc
-            return types.SimpleNamespace(returncode=rc, stdout="", stderr="boom")
+            return types.SimpleNamespace(returncode=rc, stdout="",
+                                         stderr=budget_err if is_budget else "boom")
         return subprocess.run(argv, **kw)
 
     _run.calls = calls
@@ -231,6 +237,30 @@ def test_rules_carveout_denies_growth_delete_and_outside_diff(repo, home, case):
     assert not verdict.ok
 
 
+_RULE_FAIL = "FAIL  /wt/.claude/rules/big.md  9000 bytes  lazy (path-scoped) tier  cap 8000\n"
+_SKILL_FAIL = "FAIL  .claude/skills/reset-ready/SKILL.md  28001 bytes  capped file  cap 28000\n"
+
+
+@pytest.mark.parametrize("err,active", [
+    pytest.param(_SKILL_FAIL, False, id="skill-only"),
+    pytest.param(_RULE_FAIL, True, id="rule-only"),
+    pytest.param(_RULE_FAIL + _SKILL_FAIL, True, id="both"),
+])
+def test_rules_carveout_needs_a_rules_file_over_its_cap(repo, home, err, active):
+    """Both probes: a skill over its cap must not offer the fixer a rule to shrink."""
+    (repo / ".claude/rules/big.md").write_text("grown rule\n" * 60)
+    snap = _snap(repo, home, make_run(budget_rc=1, budget_err=err))
+    assert snap.carveout.active is active
+    prompt = gatefix.gate_fix_prompt("denied", "git commit", snap.carveout)
+    assert ("MAY shrink these rules files" in prompt) is active
+
+    git = types.SimpleNamespace(changed_files=lambda base: [".claude/rules/big.md"])
+    carveout = rules_budget_carveout.snapshot(
+        [rules_budget_carveout.BUDGET_CHECK_NAME], git, repo,
+        run=make_run(budget_rc=1, budget_err=err))
+    assert carveout.active is active
+
+
 def test_rules_carveout_inactive_when_budget_passes(repo, home):
     (repo / ".claude/rules/big.md").write_text("big rule changed\n" * 50 + "x\n")
     _sh(repo, "git", "add", "-A")
@@ -338,6 +368,16 @@ def test_attempt_passing_edit_returns_fixed(repo, home):
     assert model == "opus" and kw["max_turns"] == 30 and kw["timeout"] == 900
     assert "Bash" in kw["denied_tools"] and "Bash" not in kw["allowed_tools"]
     assert any(line.startswith("gatefix: fixed") for line in logs)
+
+
+@pytest.mark.parametrize("tail", [0, gatefix.GATE_EXCERPT_LIMIT - 20], ids=["short", "cut_in_value"])
+def test_attempt_excerpt_masks_before_the_cut(repo, home, tail):
+    """The excerpt goes into the public PR body. The cut can leave a value without its key."""
+    value = "Zk4" + "Tq9w" * 9
+    text = 'DB_PASS' + 'WORD="' + value + '"\n' + "x" * tail
+    out, _ = _attempt(repo, home, WritingLlm(), text=text)
+    assert out.gate_excerpt
+    assert value[-12:] not in out.gate_excerpt
 
 
 def test_attempt_gate_path_edit_reverts(repo, home):
@@ -475,3 +515,37 @@ def test_result_json_gate_fix_omitted_when_empty_present_when_set():
     res = state.RunResult(terminal=term)
     res.gate_fix = _fixed_record()
     assert json.loads(res.to_json())["gate_fix"]["status"] == "fixed"
+
+
+def test_excerpt_is_redacted_before_the_cut(monkeypatch):
+    def boom(*args, **kwargs):
+        raise gatefix.HarnessError("x", "y")
+
+    monkeypatch.setattr(gatefix, "snapshot", boom)
+    token = "ghp" + "_" + "A1b2C3d4" * 5
+    pad = "x" * (gatefix.GATE_EXCERPT_LIMIT - 20)
+    outcome = gatefix.attempt_gate_fix(None, ".", gate_text=token + " " + pad,
+                                       failed_cmd="git push", log=lambda m: None)
+    assert token[-10:] not in repr(outcome)
+
+
+def _snapshot_fails(*args, **kwargs):
+    raise gatefix.HarnessError("x", "y")
+
+
+def _excerpt_of(text: str) -> str:
+    return gatefix.attempt_gate_fix(None, ".", gate_text=text, failed_cmd="git push",
+                                    log=lambda m: None).gate_excerpt
+
+
+def test_excerpt_is_secret_masked(monkeypatch):
+    monkeypatch.setattr(gatefix, "snapshot", _snapshot_fails)
+    first, second = "Qz7m" + "Lp2x", "Xk29fjQp" + "L0zR7wNb"
+    excerpt = _excerpt_of(f"MYSQL_PWD={first}\n" + "db_" + f'password = "{second}"')
+    assert first not in excerpt and second not in excerpt
+
+
+def test_excerpt_is_withheld_when_scan_unavailable(monkeypatch):
+    monkeypatch.setattr(gatefix, "snapshot", _snapshot_fails)
+    monkeypatch.setattr(gatefix.secret_scan, "resolve_gitleaks", lambda *a, **k: None)
+    assert _excerpt_of("hook said no") == gatefix.EXCERPT_WITHHELD

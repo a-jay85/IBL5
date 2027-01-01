@@ -690,6 +690,33 @@ def test_autoresolve_llm_proof_failure_rc0():
         _cleanup_full(key, branch, d)
 
 
+@pytest.mark.parametrize("site", ["ladder", "adaptation-review"])
+def test_autoresolve_refusal_keeps_its_kind(monkeypatch, site):
+    """A refused model call after the replay restores the branch and stays llm-refusal."""
+    d, parent_tip, master_sha, key, branch = _make_modify_conflict_repo(
+        lostwork_script=_LOSTWORK_DIVERGED
+    )
+
+    def refused(*a, **k):
+        raise HarnessError("llm-refusal", "refused")
+
+    live = LiveGit(d, llm=_WritingLlm(d, "feature.txt", content="merged content\n"))
+    if site == "ladder":
+        monkeypatch.setattr("harness.conflict_ladder.make_opus_rung",
+                            lambda: ("opus", refused))
+    else:
+        monkeypatch.setattr(live, "_prove_with_adaptations", refused)
+    try:
+        pre_head = _rev(d, "HEAD")
+        with pytest.raises(HarnessError) as exc:
+            live.autoresolve_stacked_rebase()
+        assert exc.value.kind == "llm-refusal"
+        assert _rev(d, "HEAD") == pre_head
+        assert not os.path.exists(os.path.join(d, ".git", "rebase-merge"))
+    finally:
+        _cleanup_full(key, branch, d)
+
+
 def test_autoresolve_llm_round_cap():
     """Scenario 3: stub leaves markers every round; after MAX_RESOLVE_ROUNDS calls, abort+restore."""
     from harness.conflict import MAX_RESOLVE_ROUNDS

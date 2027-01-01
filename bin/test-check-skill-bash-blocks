@@ -20,6 +20,7 @@ CASES=(F1 F2 F3 F4 F5 F6
        R1 R2
        H1 H2 H3 H4 H5 H6 H7
        P1
+       D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12
        M1 M2 M3 M4 M5 M6 M7 M8
        Z1 Z2
        U1 U2)
@@ -767,6 +768,249 @@ do echo "$item"; done
 for x in a; do echo "$x"; done
 echo "for z"; echo "$z"
 ```
+FIXTURE_END
+}
+
+# --- one variable, two scratch directories ---
+
+# Review comments 4895682672 and 4895492920 on PR 4702: the same pair of lines in
+# pr-burndown/SKILL.md, seen at 3be291a6e8 and at 180f0c3d16.
+case_D1() {
+  expect_hits D1 "$(hit D D 1)" <<'FIXTURE_END'
+~~~bash
+D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
+~~~
+
+~~~bash
+D="${TMPDIR:-/tmp}/pr-burndown-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$D/pr"
+~~~
+
+~~~bash
+d="${D:?set D to the work dir first}"
+cat "$d/pr/N.json" "$d/judgment.json"
+~~~
+FIXTURE_END
+}
+
+# Placeholders and re-reads refer back to the first directory.
+case_D2() {
+  expect_hits D2 "" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a/$(date +%Y%m%d-%H%M%S); mkdir -p "$D"
+~~~
+
+~~~bash
+D=<D>
+~~~
+
+~~~bash
+D="<D>"; ls "$D"
+~~~
+
+~~~bash
+D="<D>/sub"; ls "$D"
+~~~
+
+~~~bash
+D="${D:?set D first}"; D="${D%/}"; D="$D"
+~~~
+FIXTURE_END
+}
+
+# One directory in several spellings.
+case_D3() {
+  expect_hits D3 "" <<'FIXTURE_END'
+~~~bash
+N=1; D=/tmp/a-$N
+~~~
+
+~~~bash
+N=1; D="/tmp/a-${N}/"
+~~~
+
+~~~bash
+N=1; export D='/tmp/a-'"$N"
+~~~
+FIXTURE_END
+}
+
+# Near misses: none of these sets a name to a second scratch directory.
+case_D4() {
+  expect_hits D4 "" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a; OUT=/tmp/a.json; F=$(mktemp)
+~~~
+
+~~~bash
+OUT=/tmp/b.json; F=$(mktemp /tmp/x-d.XXXXXX)
+D=/tmp/b true
+make D=/tmp/c
+D+=/tmp/d
+D=/tmpfile/x
+D=/repo/worktree
+# D=/tmp/e
+echo "set D=/tmp/f first"
+for D in /tmp/g /tmp/h; do ls "$D"; done
+cat <<EOF
+D=/tmp/i
+EOF
+~~~
+
+D=/tmp/j in prose.
+
+~~~python
+D="/tmp/k"
+~~~
+FIXTURE_END
+}
+
+# Branches inside one block may differ. A later block may use any of them.
+case_D5() {
+  expect_hits D5a "" <<'FIXTURE_END'
+~~~bash
+if [ -d /x ]; then D=/tmp/a; else D=/tmp/b; fi
+~~~
+
+~~~bash
+D=/tmp/b
+~~~
+FIXTURE_END
+  expect_hits D5b "$(hit D D 1)" <<'FIXTURE_END'
+~~~bash
+if [ -d /x ]; then D=/tmp/a; else D=/tmp/b; fi
+~~~
+
+~~~bash
+D=/tmp/c
+~~~
+FIXTURE_END
+}
+
+# Two files never share a variable.
+case_D6() {
+  write_fixture D6 .claude/skills/other/SKILL.md <<'FIXTURE_END'
+~~~bash
+D=/tmp/other
+~~~
+FIXTURE_END
+  expect_hits D6 "" <<'FIXTURE_END'
+~~~bash
+D=/tmp/t
+~~~
+FIXTURE_END
+}
+
+# Every accepted spelling of a scratch directory.
+case_D7() {
+  expect_hits D7 "$(for n in A B C E F G H; do hit D "$n" 1; done)" <<'FIXTURE_END'
+~~~bash
+A=/tmp/x; B=/tmp/x; C=/tmp/x; E=/tmp/x; F=/tmp/x; G=/tmp/x; H=/tmp/x
+~~~
+
+~~~bash
+A=$TMPDIR/x
+B=/private/tmp/x
+C=/var/tmp/x
+E=$(mktemp -d)
+F=`mktemp -d`
+export G="$(mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX")"
+readonly H=$(mktemp --directory)
+~~~
+FIXTURE_END
+}
+
+# Gate output, and backtest output without the first line's number.
+case_D8() {
+  write_fixture D8 <<'FIXTURE_END'
+~~~bash
+D=/tmp/a
+~~~
+
+~~~bash
+D=/tmp/b
+~~~
+FIXTURE_END
+  : > "$tmp/D8.baseline"
+  expect_exit D8 1 "$SKILL:6: [D] \$D is set to a second scratch directory: /tmp/b, first /tmp/a (line 2)" \
+    -- --root "$tmp/D8" --baseline "$tmp/D8.baseline"
+  expect_text D8 err "give the second one its own variable name"
+  expect_exit D8 1 "" -- --root "$tmp/D8" --baseline "$tmp/D8.baseline" --backtest
+  expect_text D8 out "second scratch directory: /tmp/b, first /tmp/a"
+  CHECKS=$((CHECKS + 1))
+  if grep -qF '(line 2)' "$tmp/out"; then
+    fail "D8: backtest output names the first line, so a shifted block misses its parent run"
+  fi
+}
+
+# One hit per later block, however many times that block sets the name.
+case_D9() {
+  expect_hits D9 "$(hit D D 2)" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a
+~~~
+
+~~~bash
+D=/tmp/b; D=/tmp/c
+~~~
+
+~~~bash
+D=/tmp/b
+~~~
+FIXTURE_END
+}
+
+# The `)` that closes a subshell is not part of the value.
+case_D10() {
+  expect_hits D10a "" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a; OUT=/tmp/a.json; T=$(mktemp -d)
+~~~
+
+~~~bash
+(cd /x && D=/tmp/a)
+(cd /x && OUT=/tmp/b.json)
+(cd /x && T=$(mktemp -d))
+~~~
+FIXTURE_END
+  expect_hits D10b "$(hit D D 1)" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a
+~~~
+
+~~~bash
+(cd /x && D=/tmp/b)
+~~~
+FIXTURE_END
+}
+
+# A longer file extension still names a file.
+case_D11() {
+  expect_hits D11 "" <<'FIXTURE_END'
+~~~bash
+E=/tmp/a.stderr; L=/tmp/a.ndjson; M=/tmp/a.markdown
+~~~
+
+~~~bash
+E=/tmp/b.stderr; L=/tmp/b.ndjson; M=/tmp/b.markdown
+~~~
+FIXTURE_END
+}
+
+# Limits the header states: values are compared as text, and a placeholder counts
+# as a reference back only when the value starts with it.
+case_D12() {
+  expect_hits D12 "$(hit D T 1)" <<'FIXTURE_END'
+~~~bash
+D=$(mktemp -d); P=/tmp/x.$$; T=/tmp/x/$(date +%s)
+~~~
+
+~~~bash
+D=$(mktemp -d); P=/tmp/x.$$; T="/tmp/x/<stamp>"
+~~~
+
+~~~bash
+T="<T>"
+~~~
 FIXTURE_END
 }
 

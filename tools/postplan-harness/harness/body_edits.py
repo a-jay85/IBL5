@@ -85,9 +85,9 @@ def _strip_span(body: str, span: tuple[int, int]) -> str:
 def _insert_ci_block(body: str, name: str, block: str) -> str:
     if name == "vr-new-screens":
         return block + "\n\n" + body
-    manual = _MANUAL_RE.search(body)
+    manual = classify.first_unhidden(_MANUAL_RE, body)
     if manual is not None:
-        following = _NEXT_H2_RE.search(body, manual.end())
+        following = classify.first_unhidden(_NEXT_H2_RE, body, manual.end())
         if following is not None:
             return body[:following.start()] + block + "\n\n" + body[following.start():]
     return body.rstrip() + "\n\n" + block + "\n"

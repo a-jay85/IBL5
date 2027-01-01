@@ -67,8 +67,9 @@ func (t *teamState) strategyValue() int {
 	return t.team.StrategyAdj
 }
 
-// strategyAdjust maps the offense's +0x12c staff value to the break-threshold
-// adjust. coin is the opening's rand_int(2), 1-based like JSB's. 5 adds 1 and
+// strategyAdjust maps one raw staff value to its adjust: +0x12c on the break
+// threshold, the other seven on a rating (staffshift.go). coin is the opening's
+// rand_int(2), 1-based like JSB's. 5 adds 1 and
 // 1 subtracts 1. 4 adds 1 and 2 subtracts 1 only when coin == 1. 3 and every
 // other value add 0, so a bundle without the field stays neutral.
 func strategyAdjust(value, coin int) int {
@@ -128,7 +129,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		matched := defenderAtSlot(defense, bh.slot)
 		// The fast break enters the same trip loop as the half-court path, so the
 		// handler's offense game plan runs here too (FUN_004e4a30, decompile 93077).
-		bhPlan := offenseGamePlan(bh, gs.rng)
+		bhPlan := gs.staffOffense(offenseGamePlan(bh, gs.rng), trip, offense, defense)
 		// The shot-type draw stays in the stream; a fast break reads no play
 		// type once the defender roll is gone.
 		selectShotType(bhPlan, matched, gs.rng)
@@ -183,7 +184,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 		// The defender's game plan moves their ratings after the outcome roll, as
 		// on the half-court path (possession.go).
-		guard := defenseGamePlan(defense.guardAtSlot(def), gs.rng)
+		guard := gs.staffDefense(defenseGamePlan(defense.guardAtSlot(def), gs.rng), defense)
 		net := transitionNet(guard, false, gs.gameType)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm

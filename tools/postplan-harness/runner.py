@@ -3501,7 +3501,8 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     `slim` is `_slim_state`'s result; None reads the sticky's slim hold line. Either hold
     declines through `_decline_arm`, which disarms an earlier arm. A missing /pr-review
     done marker waits: it disarms quietly, marks nothing held and sends no DM, and the
-    /pr-review runner's tail arms the PR later. No-op without a PR.
+    /pr-review runner's tail arms the PR later. A proven patch-level dependency bump needs no
+    marker (harness/boring_bump.py). No-op without a PR.
     Returns True when armed or already armed; False when held, waiting, or the arm call
     failed. Never raises.
     """
@@ -3687,6 +3688,7 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
             log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
     rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
+    rd = review_done.live_exemption(rd, gh, pr, markers, inputs["comments"] or [], current_tree, log)
     if no_sticky:
         if rd["state"] == "pass":
             return "SKIP no post-plan sticky; merge path unchanged"

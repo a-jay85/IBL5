@@ -820,6 +820,37 @@ grep -qF 'head -1 <<< "$BODY" | grep -m1 -oE' "$RO_SCRIPT" \
     || fail "review-owed-unwidened-pin: line-1 parse missing from review-owed.sh"
 end_case review-owed-unwidened-pin
 
+# --- review-owed.sh reads a review-exempt answer as CURRENT -------------------------------
+begin_case
+printf '#!/usr/bin/env bash\necho "pr-review-now: PR #$1 is review-exempt (patch-level dependency bump); no review started"\n' \
+    > "$SCRATCH/prn-exempt"
+chmod +x "$SCRATCH/prn-exempt"
+_ro_exempt() {  # $1 = current tree; sets RO_OUT
+    RO_OUT="$(REVIEW_OWED_PR_REVIEW_NOW="$SCRATCH/prn-exempt" bash "$RO_SCRIPT" 9999 \
+        --sticky-file "$SCRATCH/ro-sticky.md" --current-tree "$1" 2>/dev/null)"
+}
+_ro_exempt "$TREE"
+[ "$(tail -1 <<< "$RO_OUT")" = "REVIEW-CURRENT $TREE" ] \
+    || fail "review-owed-exempt: got '$(tail -1 <<< "$RO_OUT")'"
+grep -qxF 'REVIEW-EXEMPT: patch-level dependency bump' <<< "$RO_OUT" \
+    || fail "review-owed-exempt: no REVIEW-EXEMPT line"
+grep -q '^FIRED:' <<< "$RO_OUT" && fail "review-owed-exempt: claims a fired review"
+# An unknown tree never reads as current.
+_ro_exempt not-a-tree
+[ "$(tail -1 <<< "$RO_OUT")" = "REVIEW-OWED no-tree-line" ] \
+    || fail "review-owed-exempt unknown tree: got '$(tail -1 <<< "$RO_OUT")'"
+# The same answer with a failed exit, and any other text, stay owed.
+printf 'exit 1\n' >> "$SCRATCH/prn-exempt"
+_ro_exempt "$TREE"
+[ "$(tail -1 <<< "$RO_OUT")" = "REVIEW-OWED no-tree-line" ] \
+    || fail "review-owed-exempt rc 1: got '$(tail -1 <<< "$RO_OUT")'"
+printf '#!/usr/bin/env bash\necho "Fired PR #$1"\n' > "$SCRATCH/prn-exempt"
+_ro_exempt "$TREE"
+[ "$(tail -1 <<< "$RO_OUT")" = "REVIEW-OWED no-tree-line" ] \
+    || fail "review-owed-exempt other text: got '$(tail -1 <<< "$RO_OUT")'"
+grep -q '^FIRED:' <<< "$RO_OUT" || fail "review-owed-exempt other text: no FIRED line"
+end_case review-owed-exempt-is-current
+
 # --- review-owed.sh ignores quoted copies of the marker (backlog#2249) -------------------
 export RO_GOOD=$'**Reviewed tree:** '"$TREE"$'\nREVIEW-COVERAGE: CURRENT\nREADY\n<!-- pr-ready-verdict -->'
 _ro_run() {  # $1 = python list expr over g (real sticky), qi, qb (quoted copies); sets RO_LAST

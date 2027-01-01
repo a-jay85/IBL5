@@ -216,6 +216,22 @@ else
     h_fail "T15 bin/pr-review-now still prints that message" "message not found"
 fi
 
+# T28: rc 0 with "is review-exempt" started no review, so the head keeps both of its starts.
+fresh
+pulls "$(pull 7 "$SHA_A")"
+status "$SHA_A" pending "$WAIT"
+STUB_OUT='pr-review-now: PR #7 is review-exempt (patch-level dependency bump); no review started' run_starter
+h_absent "T28 review_exempt_no_stamp" "$STAMPS/7-$SHA_A"
+h_contains "T28 review_exempt: the log says why" "$OUT" "starter: PR 7 needs no review"
+h_not_contains "T28 review_exempt: no start is logged" "$OUT" "started /pr-review"
+run_starter
+h_eq "T28 review_exempt: the next tick asks again" "7 7" "$(fired)"
+if grep -qF 'is review-exempt' "$ROOT/bin/pr-review-now"; then
+    h_pass "T28 bin/pr-review-now still prints that message"
+else
+    h_fail "T28 bin/pr-review-now still prints that message" "message not found"
+fi
+
 # T18: a head still waiting 90 minutes after its start is started once more, never twice.
 fresh
 pulls "$(pull 7 "$SHA_A")"

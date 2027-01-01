@@ -181,6 +181,21 @@ class TeamTableServiceTest extends TestCase
         $this->assertArrayHasKey('contracts', $views);
     }
 
+    public function testEveryPhaseViewsListsTheSharedViewsInOrder(): void
+    {
+        $this->assertSame(
+            [
+                'ratings' => 'Ratings',
+                'total_s' => 'Season Totals',
+                'avg_s' => 'Season Averages',
+                'per36mins' => 'Per 36 Minutes',
+                'chunk' => 'Sim Averages',
+                'contracts' => 'Contracts',
+            ],
+            TeamTableService::everyPhaseViews()
+        );
+    }
+
     public function testPlayoffsAveragesExcludedDuringRegularSeason(): void
     {
         $service = $this->createServiceWithTeamData();

@@ -148,7 +148,10 @@ class TeamTableService implements TeamTableServiceInterface
      */
     public static function everyPhaseViews(): array
     {
-        return array_diff_key(self::VIEWS, ['playoffs' => true]);
+        $views = self::VIEWS;
+        unset($views['playoffs']);
+
+        return $views;
     }
 
     /**

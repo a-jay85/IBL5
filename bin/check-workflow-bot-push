@@ -38,7 +38,8 @@ What this gate cannot see:
     or merge itself, such as one that reads a flag;
   - whether a regenerate loop really runs its generator again;
   - whether an `exit 1` after the loop can fire, when a command, an `env:` key or
-    an earlier step sets the flag it tests.
+    an earlier step sets the flag it tests;
+  - a status that `trap '...' EXIT` or `exec` replaces.
 
 Usage: check-workflow-bot-push [workflow.yml ...]
 Default files are .github/workflows/*.yml and *.yaml under the current directory.
@@ -100,22 +101,20 @@ GH_TEXT = ("pr", "issue", "release", "api")   # gh commands whose arguments are 
 TEXT_ONLY = ("echo", "printf", "grep", "egrep", "fgrep", "curl", "jq", "test", "[", "[[", ":")   # the same
 RUNS_INPUT = ("bash", "sh", "dash", "zsh", "xargs", "sudo", "env", "ssh", "parallel")
 PLAIN_IF = "github.event_name == 'push' && github.ref == 'refs/heads/master'"
-# Jobs that exited 0 on a conflict when this gate landed. Closed list: never add to it.
+# The job that exited 0 on a conflict when this gate landed. Closed list: never add to it.
 # The value says whether the pin also needs workflow-level cancel-in-progress: true.
-KNOWN_DROPS = {("tests.yml", "regen-codebase-map"): False,
-               ("migration-safety.yml", "regen-schema-dump"): True}
+KNOWN_DROPS = {("migration-safety.yml", "regen-schema-dump"): True}
 # A destination held in a variable, read by hand: PR head branches from a PR list.
 NOT_MASTER = {("rebase-prs.yml", "rebase", "${branch}")}
 
 ASSIGN = re.compile(
     r"(?m)(?:^|[;&|({]|\b(?:then|do|else|export|local|readonly)\b)[ \t]*"
     r"([A-Za-z_]\w*)=(\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\s;&|)]*)")
-# The first place where a step can branch: what stands before it always runs.
-BRANCHES = re.compile(r"&&|\|\||[{(]|\b(?:if|while|until|for|case|function)\b")
 FOR_VAR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\b")
 READ_VARS = re.compile(
     r"(?m)(?:^|[;&|]|\b(?:while|until|if|do|then)\b)[ \t]*(?:IFS=\S*[ \t]+)?read\b([^;\n|&<]*)")
 DELETES = re.compile(r"--delete|-[fnquv46]*d[dfnquv46]*")
+DRY_RUN = re.compile(r"--dry-run|-[fquv46]*n[fnquv46]*")
 TAKES_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 # The head branch of a pull request. Outside a pull request it is empty, so a default applies.
 # preprocess() has already dropped spaces, quotes and `||` from a `${{ }}`.
@@ -969,7 +968,64 @@ def may_be_master(dst, values):
     return dst == "master" if head == dst else "master".startswith(head)
 
 
-def add_values(text, values):
+def assigned(script, node):
+    """(name, value) for each variable that `node` itself sets; `$` stands for an unknown value."""
+    kind, args = node.get("Type"), node.get("Args") or []
+    if kind == "ForClause":
+        name = ((node.get("Loop") or {}).get("Name") or {}).get("Value")
+        return [(name, "$")] if name else []
+    if kind == "CallExpr" and args:
+        # `NAME=x command` sets NAME for that command alone.
+        words = [script.plain(a["Pos"]["Offset"], a["End"]["Offset"]) for a in args]
+        if words[0] == "read":
+            return [(w, "$") for w in words[1:] if re.fullmatch(r"[A-Za-z_]\w*", w)]
+        if words[0] == "eval":
+            inner = {}
+            scan_values("\n".join(w.strip("\"'") for w in words[1:]), inner)
+            return [(name, value) for name, held in inner.items() for value in held]
+        return []
+    out = []
+    for item in (node.get("Assigns") or []) if kind == "CallExpr" else args if kind == "DeclClause" else []:
+        word, name = item.get("Value"), (item.get("Name") or {}).get("Value")
+        if name and (item.get("Append") or item.get("Array") or item.get("Index")):
+            out.append((name, "$"))
+        if not word or item.get("Append") or item.get("Index"):
+            continue
+        value = script.plain(word["Pos"]["Offset"], word["End"]["Offset"])
+        parts = word.get("Parts") or []
+        if len(parts) == 1 and parts[0].get("Type") in ("DblQuoted", "SglQuoted") and value[0] in "\"'":
+            value = value[1:-1]
+        if not name:                           # `export "NAME=x"`
+            name, _, value = value.partition("=")
+        if value and re.fullmatch(r"[A-Za-z_]\w*", name):
+            out.append((name, value))
+    return out
+
+
+def add_values(script, values):
+    """Collect what the step's own commands assign. Text inside quotes assigns nothing."""
+    if script.error:
+        scan_values(script, values)
+        return
+    for node in tree_nodes(script.tree):
+        for name, value in assigned(script, node):
+            values.setdefault(name, []).append(value)
+
+
+def always_set(script):
+    """The variables that the script sets before the first place where it can branch."""
+    names = set()
+    for stmt in [] if script.error else script.tree.get("Stmts") or []:
+        cmd = stmt.get("Cmd") or {}
+        if cmd.get("Type") not in ("CallExpr", "DeclClause") or stmt.get("Background"):
+            break
+        if cmd["Type"] == "CallExpr" and not cmd.get("Args"):
+            names.update(name for name, _ in assigned(script, cmd))
+    return names
+
+
+def scan_values(text, values):
+    """The same from plain text, for a script that does not parse."""
     for name, value in ASSIGN.findall(text):
         if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
@@ -992,9 +1048,9 @@ def values_for(job, step, text, values):
         else:
             env.update(level)
     out = dict(values)
-    straight = BRANCHES.split(text)[0]
+    replaced = always_set(text)
     for name, value in env.items():
-        if re.search(r"(?m)^\s*%s=" % name, straight):
+        if name in replaced:
             continue                           # the step always replaces it
         # An assignment elsewhere, or behind an `if`, leaves the `env:` value possible.
         held = values.get(name, [])
@@ -1139,6 +1195,9 @@ def ref_may_be_master(job, step, moved, ref):
 
 def reaches_master(job, step, args, values, moved):
     opts, specs = split_push(args)
+    dry = [o for o in opts if o == "--no-dry-run" or DRY_RUN.fullmatch(o)]
+    if dry and dry[-1] != "--no-dry-run":
+        return False                           # it sends nothing
     if any(o in ("--all", "--mirror", "--branches") for o in opts):
         return True
     if "--tags" in opts and not specs or any(DELETES.fullmatch(o) for o in opts):
@@ -1365,6 +1424,21 @@ def around(c, loop):
     return c.frames[:[f for f, _, _ in c.frames].index(loop)]
 
 
+def past_joined(cmds, end):
+    """Index of the first command after cmds[end] that runs whatever status cmds[end] left.
+
+    In `done || exit 1` the exit depends on the loop's status, which is the status of
+    its last command and says nothing about the push.
+    """
+    inside = cmds[end].groups
+    while end + 1 < len(cmds):
+        opened = [g for g in cmds[end + 1].groups if g not in inside]
+        if (opened[0].prev if opened else cmds[end + 1].prev) not in ("&&", "||", "|", "|&"):
+            break
+        end, _ = unit_after(cmds, end, inside)
+    return end + 1
+
+
 def loud_end(cmds, loop, i, scope):
     """True when running out of attempts always reaches a nonzero exit after the loop.
 
@@ -1373,7 +1447,8 @@ def loud_end(cmds, loop, i, scope):
     """
     path, start, names = around(cmds[i], loop), scope[-1] + 1, unlanded(cmds, loop)
     return loud_from(cmds, path, start, names, chain_end(cmds, i) == scope[-1], ()) \
-        or always_exits(cmds, path, start, names, ()) or last_try_fails(cmds, loop, i)
+        or always_exits(cmds, path, past_joined(cmds, scope[-1]), names, ()) \
+        or last_try_fails(cmds, loop, i)
 
 
 def tries(words):

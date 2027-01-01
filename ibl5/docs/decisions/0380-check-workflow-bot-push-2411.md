@@ -19,13 +19,12 @@ Some workflow jobs commit a generated file and push it to `master`. Two `master`
 
 The gate is stricter than the text of [backlog#2411](https://github.com/a-jay85/IBL5-backlog/issues/2411). That issue asks for "a concurrency group or a regenerate-and-retry loop". The second failure shape has a loop, so the issue rule passes it. A concurrency group also never excuses an exit that drops the result, or a retry loop that can run out of attempts and still pass.
 
-The gate reads shell with `bin/lib/shell-words.py`, the parser that the other shell gates use. That library runs the pinned `shfmt`, and the gate walks its syntax tree. The judging rules sit on top of the tree and never split shell text themselves. A `git push` counts as text only when it is an argument of a command that treats it as data (`echo`, `grep`, `curl`, `git commit` and a few more), or sits in a variable that only those commands use. Any other mention that the walk cannot place is unreadable and fails the gate.
+The gate reads shell with `bin/lib/shell-words.py`, the parser that the other shell gates use. That library runs the pinned `shfmt`, and the gate walks its syntax tree. The judging rules sit on top of the tree. Only the values that a variable can hold are still read from text with patterns. A `git push` counts as text only when it is an argument of a command that treats it as data (`echo`, `grep`, `curl`, `git commit` and a few more), or sits in a variable that only those commands use. Any other mention that the walk cannot place is unreadable and fails the gate.
 
 A group alone does not serialize the commit. `actions/checkout` with no `ref:` takes the commit that started the run, so a run that waited still builds on the older commit. The gate accepts a group only when the checkout names the branch, or the step pulls before its `git commit`. A group also does not stop a merge from moving `master`. When a hidden `git pull --rebase` then conflicts, `HEAD` sits on the upstream commit, and `git push origin HEAD:master` sends nothing and returns 0. The gate reports that pair in a grouped job too.
 
-Two jobs keep such an exit today. The gate pins them in a closed list named `KNOWN_DROPS`. Never add to that list.
+One job keeps such an exit today. The gate pins it in a closed list named `KNOWN_DROPS`. Never add to that list.
 
-- `regen-codebase-map` in `.github/workflows/tests.yml`. The winning run's bot commit starts the job again. [PR #5084](https://github.com/a-jay85/IBL5/pull/5084) rewrites this job.
 - `regen-schema-dump` in `.github/workflows/migration-safety.yml`. The workflow cancels in-progress runs, which leaves a window of seconds. A fix needs a database rebuild inside the loop.
 
 The gate cannot see these shapes:
@@ -47,7 +46,7 @@ The gate cannot see these shapes:
 - **A general self-healing rule** that accepts any job whose next run repairs the file. Rejected because: a text scan cannot prove that a next run starts.
 - **Bypass markers in the current workflow files.** Rejected because: a marker reads as approval and would be copied to new jobs. A closed list in the gate stays in one place.
 - **A tokeniser written for this gate.** The first version had one. Rejected because: reviews kept finding shell forms that it misread, and the repo already has a parser.
-- **Fix both pinned jobs in this change.** Rejected because: one job has an open PR and the other needs a database rebuild design.
+- **Fix the pinned job in this change.** Rejected because: it needs a database rebuild design.
 
 ## Consequences
 
@@ -55,7 +54,7 @@ The gate cannot see these shapes:
 - Positive: the harness replays both failure shapes from real history, so a broken matcher fails loudly.
 - Negative: the gate can miss the shapes listed above.
 - Negative: the gate needs the pinned `shfmt`. Without it the gate exits 2.
-- Negative: two known drops stay until someone fixes those jobs.
+- Negative: one known drop stays until someone fixes that job.
 
 ## References
 

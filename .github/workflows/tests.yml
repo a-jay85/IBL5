@@ -1062,6 +1062,17 @@ jobs:
       - name: Run bin/check-git-name-only-quoting (whole tree)
         if: ${{ !cancelled() }}
         run: bin/check-git-name-only-quoting --all --stats
+      # git-repo-root-arg: git worktree without -C, and get_worktree_path without a
+      # repo argument, read the caller's cwd. A script run by absolute path from
+      # outside a repo then exits 128, or skips its work behind || true
+      # (backlog#2403; PR #4723). The harness runs first so a broken matcher fails
+      # loudly. The depth-1 checkout is enough: --all reads only the index.
+      - name: Check git repo-root gate harness
+        if: ${{ !cancelled() }}
+        run: bin/test-check-git-repo-root-arg
+      - name: Run bin/check-git-repo-root-arg (whole tree)
+        if: ${{ !cancelled() }}
+        run: bin/check-git-repo-root-arg --all --stats
       # claude-cli: a claude -p call with no timeout hangs its caller, 2>&1 inside a
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run

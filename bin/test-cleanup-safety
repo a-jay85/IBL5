@@ -1065,7 +1065,7 @@ if [ -e "$TMP/caseprobe" ]; then
     upper="${e%/main}/Main"                          # same dir on case-insensitive FS
     git -C "$upper" worktree add -q -b orphancs "$upper/worktrees/orphancs" master 2>/dev/null
     # Confirm the mismatch was actually recorded (git did not canonicalize casing).
-    reg="$(cd "$e" && git worktree list --porcelain | grep '/Main/worktrees/orphancs' || true)"
+    reg="$(cd "$e" && git worktree list --porcelain | grep '/Main/worktrees/orphancs' || true)"  # git-cwd-ok: the subshell cds into the fixture repo first
     if [ -n "$reg" ]; then
         out="$(run_cleanup "$e")"
         assert_absent "defect4-cased-worktree-not-treated-as-orphan" \

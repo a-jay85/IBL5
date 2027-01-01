@@ -233,6 +233,7 @@ VARYING = [(re.compile(pattern), new) for pattern, new in (
     # check-conflicting-utility-classes under --stats
     (r"(?m)^stats: files=\d+ class_attrs=\d+ literals=\d+", "stats: <n>"),
     (r"(?m)^(check-git-name-only-quoting: )files=\d+ statements=\d+", r"\1<n>"),
+    (r"(?m)^(check-git-repo-root-arg: )files=\d+ statements=\d+", r"\1<n>"),
     (r"\(\d+ invocation\(s\) scanned in \d+ shell file\(s\)\)", "(<n>)"),  # check-lsof-usage
     (r"(?m)^(check-workflow-concurrency-key: scanned )\d+ files, \d+ in-scope blocks$", r"\1<n>"),
     # check-orphan-css

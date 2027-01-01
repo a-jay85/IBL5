@@ -32,6 +32,7 @@ MARKER_RE = re.compile(r"^<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=
 # or writes one copies it under a parity test.
 REVIEW_WAIT_PREFIX = "REVIEW-WAIT: "
 REVIEW_HOLD_PREFIX = "REVIEW-HOLD: "
+REVIEW_EXEMPT_PREFIX = "REVIEW-EXEMPT: "
 DEGRADED_REASON = "/pr-review degraded"
 
 # The post-plan sticky (harness/fidelity.py STICKY_MARKER) and its slim review hold line
@@ -270,12 +271,68 @@ def sticky_verdict(comments: list[dict], current_tree: str | None,
     return None
 
 
+def exemption_blocker(markers, comments) -> str | None:
+    """Why an earlier review result forbids the patch-bump exemption, on any tree."""
+    if markers:
+        m = markers[-1]
+        if m["important"] > 0 or m["unanchored"] > 0 or m["degraded"]:
+            return "the newest /pr-review marker reports findings or a degraded review"
+    body = trusted_sticky(comments)
+    counts = slim_counts(body) if body is not None else None
+    if counts == "unreadable" or (isinstance(counts, tuple) and (counts[0] > 0 or counts[1])):
+        return "the post-plan slim review holds"
+    return None
+
+
+def held_marker_unmatchable(markers, current_fp) -> bool:
+    """True when the diff fingerprint is unreadable and a held marker carries one. That
+    marker may be for the current diff, so the exemption must not apply."""
+    if isinstance(current_fp, str) and _TREE_RE.fullmatch(current_fp):
+        return False
+    return any(m.get("fp") and (m["unanchored"] > 0 or m["degraded"]) for m in markers)
+
+
+def with_exemption(verdict, markers, comments, current_tree, found) -> dict:
+    """Turn a `wait` into a pass for a proven patch-level bump. All else is unchanged."""
+    if verdict["state"] != "wait" or not isinstance(found, dict):
+        return verdict
+    if found.get("boring") is not True or found.get("tree") != current_tree:
+        return verdict
+    if exemption_blocker(markers, comments):
+        return verdict
+    return {"state": "pass", "exempt": True,
+            "why": "patch-level dependency bump, no /pr-review needed"}
+
+
+def live_exemption(verdict, gh, pr, markers, comments, current_tree, log) -> dict:
+    """with_exemption for the harness. A failed read holds: a quiet wait would wait for
+    a review that the status gate may already have waived."""
+    reader = getattr(gh, "pr_boring_bump", None)
+    if verdict["state"] != "wait" or reader is None or exemption_blocker(markers, comments):
+        return verdict
+    try:
+        found = reader(pr)
+    except Exception as exc:  # noqa: BLE001 - fail-closed
+        found = {"error": True, "reason": type(exc).__name__}
+    if not isinstance(found, dict):
+        return verdict
+    moved = found.get("boring") is True and found.get("tree") != current_tree
+    if found.get("error") is True or moved:
+        return {"state": "hold", "why": "review exemption unreadable; "
+                                        "re-run bin/post-plan-now --auto"}
+    out = with_exemption(verdict, markers, comments, current_tree, found)
+    if out.get("exempt"):
+        log(f"review-done: PR #{pr} exempt, {out['why']} (no marker written)")
+    return out
+
+
 def settle_status(verdict: dict) -> dict:
     """The `All checks settled` status for a green head: success, or pending with a reason."""
     if verdict["state"] != "pass":
         prefix = REVIEW_WAIT_PREFIX if verdict["state"] == "wait" else REVIEW_HOLD_PREFIX
         return {"state": "pending", "description": (prefix + verdict["why"])[:140]}
-    return {"state": "success", "description": ""}
+    desc = (REVIEW_EXEMPT_PREFIX + verdict["why"])[:140] if verdict.get("exempt") else ""
+    return {"state": "success", "description": desc}
 
 
 def gate_state(gh, pr: int, log) -> dict:
@@ -286,21 +343,30 @@ def gate_state(gh, pr: int, log) -> dict:
         return {"state": "pass", "why": "gh adapter has no review-done reader"}
     try:
         inputs = reader(pr)
-        return marker_verdict(inputs["current_tree"], trusted_markers(inputs["comments"]), inputs.get("current_fp"))
+        markers = trusted_markers(inputs["comments"])
+        verdict = marker_verdict(inputs["current_tree"], markers, inputs.get("current_fp"))
+        if held_marker_unmatchable(markers, inputs.get("current_fp")):
+            return verdict
+        return live_exemption(verdict, gh, pr, markers, inputs["comments"],
+                              inputs["current_tree"], log)
     except Exception as exc:  # noqa: BLE001 - an unreadable marker holds (fail-closed)
         return {"state": "hold", "why": f"review-done marker unreadable ({type(exc).__name__})"}
 
 
 def _settle_main(argv: list[str]) -> int:
     """`settle`: one JSON object {current_tree, current_fp, comments} on stdin, one
-    {state, description} object on stdout. Bad input prints nothing there and returns 2."""
+    {state, description} object on stdout. Bad input prints nothing there and returns 2.
+    The optional key `exempt` holds the JSON that `boring_bump.py classify` printed."""
     if argv != ["settle"]:
         print("usage: review_done.py settle < inputs.json", file=sys.stderr)
         return 2
     try:
         data = json.load(sys.stdin)
-        verdict = marker_verdict(data["current_tree"], trusted_markers(data["comments"]),
-                                 data["current_fp"])
+        markers = trusted_markers(data["comments"])
+        verdict = marker_verdict(data["current_tree"], markers, data["current_fp"])
+        if not held_marker_unmatchable(markers, data["current_fp"]):
+            verdict = with_exemption(verdict, markers, data["comments"],
+                                     data["current_tree"], data.get("exempt"))
         if verdict["state"] == "pass":
             verdict = sticky_verdict(data["comments"], data["current_tree"],
                                      data["current_fp"]) or verdict

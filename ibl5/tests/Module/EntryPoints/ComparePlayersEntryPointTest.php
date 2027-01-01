@@ -28,18 +28,18 @@ class ComparePlayersEntryPointTest extends ModuleEntryPointTestCase
     public function testPostWithBothPlayersRunsComparison(): void
     {
         $player1 = TestDataFactory::createPlayer([
-            'pid' => 1, 'name' => 'Player One', 'pos' => 'G', 'teamid' => 1,
+            'pid' => 1, 'name' => 'Player One', 'pos' => 'G', 'teamid' => 1, 'name_count' => 1,
             'color1' => '000000', 'color2' => 'FFFFFF',
         ]);
         $player2 = TestDataFactory::createPlayer([
-            'pid' => 2, 'name' => 'Player Two', 'pos' => 'F', 'teamid' => 2,
+            'pid' => 2, 'name' => 'Player Two', 'pos' => 'F', 'teamid' => 2, 'name_count' => 1,
             'color1' => 'FF0000', 'color2' => '000000',
         ]);
         // MockPreparedStatement interpolates bound params into SQL, so 'Player One' appears
         // literally in the WHERE clause — onQuery routes each lookup to a distinct row.
         $this->mockDb->onQuery('Player One', [$player1]);
         $this->mockDb->onQuery('Player Two', [$player2]);
-        $this->mockDb->setMockData([$player1, $player2]); // for getAllPlayerNames()
+        $this->mockDb->setMockData([$player1, $player2]); // for getListedPlayers()
         $this->mockDb->onQuery('ibl_hist', [[
             'car_gm' => 150, 'car_min' => 5200, 'car_fgm' => 1100, 'car_fga' => 2400, 'car_ftm' => 500,
             'car_fta' => 610, 'car_3gm' => 190, 'car_3ga' => 510, 'car_orb' => 135, 'car_drb' => 540,

@@ -23,6 +23,13 @@ use League\LeagueContext;
  */
 class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgencyAdminRepositoryInterface
 {
+    protected function rewriteTableNames(string $query): string
+    {
+        // backlog#2688: Free agency is IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     private \Clock\ClockInterface $clock;
 
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null, ?\Clock\ClockInterface $clock = null)

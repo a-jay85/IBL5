@@ -88,6 +88,7 @@ class Scanner:
         self.line_of = line_of
         self.frames = []
         self.comments = []
+        self.arith = []  # (start, end) of each $((...)), read by git-repo-root-arg.py
         self.balanced = True
         self.cont = False
         self.top = self.new_frame("top", 0)
@@ -136,14 +137,14 @@ class Scanner:
         start = self.pos
         while self.pos < self.n:
             c = self.text[self.pos]
+            self.pos += 1
             if c == "(":
                 depth += 1
             elif c == ")":
                 depth -= 1
                 if depth == 0:
-                    self.pos += 1
-                    return self.text[start:self.pos]
-            self.pos += 1
+                    break
+        self.arith.append((start, self.pos))
         return self.text[start:self.pos]
 
     def open_subst(self, off, skip):
@@ -628,30 +629,36 @@ def yaml_groups(lines):
     return groups
 
 
+def iter_statements(group):
+    """Yield (buf, (scanner, text)) per statement of a line group, heredoc bodies skipped."""
+    i = 0
+    skip_delims = []
+    while i < len(group):
+        if skip_delims:
+            if group[i][1].strip() == skip_delims[0]:
+                skip_delims.pop(0)
+            i += 1
+            continue
+        buf = []
+        while True:
+            buf.append(group[i])
+            i += 1
+            sc, text = scan_lines(buf)
+            if (sc.balanced and not sc.cont) or len(buf) >= MAX_JOIN or i >= len(group):
+                break
+            if sc.heredoc_delimiters():
+                break  # the body starts on the next line, even inside an open $(
+        for delim in sc.heredoc_delimiters():
+            if any(t.strip() == delim for _, t in group[i:]):
+                skip_delims.append(delim)
+        yield buf, (sc, text)
+
+
 def scan_shell_file(display, lines, touched, out_hits, counters):
     for group in shell_groups_for(display, lines):
-        i = 0
-        skip_delims = []
-        while i < len(group):
-            if skip_delims:
-                if group[i][1].strip() == skip_delims[0]:
-                    skip_delims.pop(0)
-                i += 1
-                continue
-            buf = []
-            while True:
-                buf.append(group[i])
-                i += 1
-                sc, text = scan_lines(buf)
-                if (sc.balanced and not sc.cont) or len(buf) >= MAX_JOIN or i >= len(group):
-                    break
-                if sc.heredoc_delimiters():
-                    break  # the body starts on the next line, even inside an open $(
+        for buf, (sc, text) in iter_statements(group):
             counters["statements"] += 1
             stmt_lines = [ln for ln, _ in buf]
-            for delim in sc.heredoc_delimiters():
-                if any(t.strip() == delim for _, t in group[i:]):
-                    skip_delims.append(delim)
             hit_lines = shell_statement_hits(buf, (sc, text))
             stmt_hits = []
             suppressed = apply_opt_out(sc.comments, display, stmt_hits, hit_lines)

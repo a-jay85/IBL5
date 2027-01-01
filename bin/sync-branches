@@ -30,6 +30,14 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$REPO_ROOT/bin/lib/wt-guards.sh"
+
+# The git calls below act on the caller's repo and the worktree lookups act on this
+# script's repo. Mixing two repos can hard-reset the wrong checkout.
+if [ "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" != "$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)" ]; then
+    echo "sync-branches: run this from inside $REPO_ROOT or one of its worktrees" >&2
+    exit 2
+fi
+
 CURRENT=$(git branch --show-current)
 
 # Stash uncommitted changes upfront so they survive the reset
@@ -56,7 +64,7 @@ SYNCED=0
 SKIPPED=0
 
 # Branches checked out in any worktree can't be force-updated
-WORKTREE_BRANCHES=$(git worktree list --porcelain | grep '^branch ' | sed 's|^branch refs/heads/||')
+WORKTREE_BRANCHES=$(git -C "$REPO_ROOT" worktree list --porcelain | grep '^branch ' | sed 's|^branch refs/heads/||')
 
 is_in_worktree() {
     echo "$WORKTREE_BRANCHES" | grep -qx "$1"
@@ -81,7 +89,7 @@ while IFS= read -r branch; do
 
     # Sync branches checked out in a worktree from within the worktree
     if [[ "$branch" != "$CURRENT" ]] && is_in_worktree "$branch"; then
-        wt_path=$(get_worktree_path "$branch")
+        wt_path=$(get_worktree_path "$branch" "$REPO_ROOT")
         if [ -n "$wt_path" ]; then
             # Skip if worktree is actively in use
             if is_worktree_in_use "$wt_path"; then

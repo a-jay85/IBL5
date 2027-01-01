@@ -458,10 +458,10 @@ jobs:
           cleanup() {
             docker exec php-base chown -R "$(id -u):$(id -g)" /var/www/html/ibl5 >/dev/null 2>&1 || true
             docker rm -f php-base >/dev/null 2>&1 || true
-            git worktree remove --force "$BASE" || true
+            git worktree remove --force "$BASE" || true  # git-cwd-ok: the job checkout is the cwd
           }
           trap cleanup EXIT
-          git worktree add --detach "$BASE" "$VRCTX_BASE_SHA"
+          git worktree add --detach "$BASE" "$VRCTX_BASE_SHA"  # git-cwd-ok: the job checkout is the cwd
           git ls-files -z --others --ignored --exclude-standard --directory -- ibl5 \
             | grep -zvE '^ibl5/((node_modules|vr-[^/]*|test-results|playwright-report)/?$|logs/|themes/IBL/style/style\.css$)' \
             | rsync -a -r --from0 --files-from=- ./ "$BASE/"

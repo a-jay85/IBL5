@@ -18,11 +18,14 @@ interface ComparePlayersServiceInterface
      * Validates player names exist, retrieves their complete data,
      * and structures it for side-by-side comparison display.
      * 
+     * Each argument is a player name or a label from getPlayerLabels().
+     * A plain shared name picks the active player, or the highest pid when several match.
+     *
      * Returns null if either player doesn't exist (validation failure).
      * Returns comparison array with both players' data if valid.
      * 
-     * @param string $player1Name Name of first player to compare
-     * @param string $player2Name Name of second player to compare
+     * @param string $player1Name Name or label of first player to compare
+     * @param string $player2Name Name or label of second player to compare
      * @return array{player1: array<string, mixed>, player2: array<string, mixed>}|null
      *     Comparison data or null if either player not found
      * 
@@ -62,7 +65,7 @@ interface ComparePlayersServiceInterface
      * VALIDATION RULES:
      *  - Player names trimmed of whitespace
      *  - Empty strings after trim treated as invalid
-     *  - Names must exist in database (exact match)
+     *  - Names must exist in database (whole name, or an exact label)
      *  - Both players required (no single-player mode)
      * 
      * Examples:
@@ -79,4 +82,17 @@ interface ComparePlayersServiceInterface
      *  // Returns comparison (handles apostrophes safely)
      */
     public function comparePlayers(string $player1Name, string $player2Name): ?array;
+
+    /**
+     * Text for each entry of the player datalist, in getListedPlayers() order.
+     *
+     * A unique name is returned as stored. A shared name carries status and age when known,
+     * for example "Clyde Drexler (retired, age 38)". Players who also share status and age get
+     * their draft year when known, for example "Twin Name (retired, age 40, drafted 1983)".
+     * Players whose labels still match are listed once, and that entry picks the highest pid.
+     * A label never shows the pid.
+     *
+     * @return list<string>
+     */
+    public function getPlayerLabels(): array;
 }

@@ -177,7 +177,7 @@ class StandingsRepository extends \Database\BaseMysqliRepository implements Stan
                 s.games_unplayed,
                 s.conf_magic_number, s.div_magic_number,
                 s.clinched_conference, s.clinched_division, s.clinched_playoffs, s.clinched_league,
-                s.wins,
+                s.wins, s.losses,
                 (s.home_wins + s.home_losses) AS homeGames,
                 (s.away_wins + s.away_losses) AS awayGames,
                 s.conference, s.division,

@@ -19,23 +19,6 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->repository = new ComparePlayersRepository($this->mockDb);
     }
 
-    public function testGetAllPlayerNamesReturnsArrayOfNames(): void
-    {
-        $result = $this->repository->getAllPlayerNames();
-
-        $this->assertIsArray($result);
-        foreach ($result as $item) {
-            $this->assertIsString($item);
-        }
-    }
-
-    public function testGetAllPlayerNamesOrdersByNameThenPid(): void
-    {
-        $this->repository->getAllPlayerNames();
-
-        self::assertStringContainsString('ORDER BY name ASC, pid ASC', implode("\n", $this->mockDb->getExecutedQueries()));
-    }
-
     public function testGetPlayerByNameReturnsPlayerData(): void
     {
         $playerName = 'Michael Jordan';
@@ -136,6 +119,62 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->expectException(\RuntimeException::class);
 
         $this->repository->getPlayerByName('Michael Jordan');
+    }
+
+    public function testGetListedPlayersOrdersByNameThenPid(): void
+    {
+        $this->repository->getListedPlayers();
+
+        self::assertStringContainsString('ORDER BY name ASC, pid ASC', implode("\n", $this->mockDb->getExecutedQueries()));
+    }
+
+    public function testGetListedPlayersReturnsEveryRow(): void
+    {
+        $rows = [
+            ['pid' => 228, 'name' => 'Twin Name', 'retired' => 1, 'age' => 36, 'draftyear' => 1983, 'name_count' => 2],
+            ['pid' => 6321, 'name' => 'Twin Name', 'retired' => 0, 'age' => 24, 'draftyear' => 2004, 'name_count' => 2],
+        ];
+        $this->mockDb->onQuery('name_count', $rows);
+
+        self::assertSame($rows, $this->repository->getListedPlayers());
+    }
+
+    public function testGetPlayerByPidKeepsPlayerWithoutTeam(): void
+    {
+        $this->mockDb->onQuery('p\.pid = 999', []);
+
+        $this->repository->getPlayerByPid(999);
+
+        $queries = array_map(
+            static fn (string $sql): string => trim((string) preg_replace('/\s+/', ' ', str_replace('`', '', $sql))),
+            $this->mockDb->getExecutedQueries()
+        );
+        self::assertSame([
+            'SELECT p.*, t.team_name AS teamname, t.team_city, t.color1, t.color2 FROM ibl_plr p'
+                . ' LEFT JOIN ibl_team_info t ON p.teamid = t.teamid WHERE p.pid = 999',
+        ], $queries);
+    }
+
+    public function testGetPlayerByPidBindsPidAndAddsCareerTotals(): void
+    {
+        $this->mockDb->onQuery('ibl_hist', [['car_gm' => 7]]);
+        $this->mockDb->onQuery('p\.pid = 123', [['pid' => 123, 'name' => 'Twin Name', 'car_gm' => 1]]);
+
+        $result = $this->repository->getPlayerByPid(123);
+
+        self::assertStringContainsString('WHERE p.pid = ?', implode("\n", $this->mockDb->getPreparedQueries()));
+        self::assertNotNull($result);
+        self::assertSame(7, $result['car_gm']);
+    }
+
+    public function testGetPlayerByPidReturnsNullForUnknownPid(): void
+    {
+        $this->mockDb->onQuery('p\.pid = 999', []);
+
+        $result = $this->repository->getPlayerByPid(999);
+
+        self::assertNull($result);
+        self::assertStringNotContainsString('ibl_hist', implode("\n", $this->mockDb->getExecutedQueries()));
     }
 
     private function createMockDatabase(): MockDatabase

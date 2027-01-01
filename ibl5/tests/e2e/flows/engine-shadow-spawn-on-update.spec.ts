@@ -28,7 +28,8 @@ const YEAR = 2026;
  * process (ShadowProcessLauncher → runEngineShadow.php) that writes the droppable
  * shadow box-score tables. The unplayed game gives it something to simulate, so
  * the run must end in `N games shadow-simmed`. A `locked` line means an earlier
- * run still holds the lock, and the test presses again.
+ * run still holds the lock, and only then does the test press again. A press that
+ * starts no run, or whose run dies before its last line, fails the test.
  *
  * In CI a missing binary, a flag that is off or a read-only backups folder fails
  * the run. Only a local *.localhost stack may skip: a worktree stack mounts
@@ -85,6 +86,29 @@ async function readShadowLog(request: APIRequestContext, offset: number): Promis
   return (await resp.json()) as ShadowLog;
 }
 
+/** Wait for a terminal line among the bytes logged after `from`, and return them. */
+async function waitForShadowRun(
+  request: APIRequestContext,
+  from: number,
+  press: string,
+): Promise<string> {
+  let tail = '';
+  await expect
+    .poll(
+      async () => {
+        tail = (await readShadowLog(request, from)).tail;
+        return classifyShadowLog(tail);
+      },
+      {
+        timeout: 15_000,
+        intervals: [250, 500, 1_000],
+        message: `no terminal runEngineShadow line within 15 s of ${press}: the spawn never ran, or its run died`,
+      },
+    )
+    .not.toBe('pending');
+  return tail;
+}
+
 test.describe('Engine shadow: out-of-band spawn on admin update', () => {
   test('classifies each terminal shadow-log line', () => {
     expect(classifyShadowLog('')).toBe('pending');
@@ -120,6 +144,8 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
   test.describe('with a planted sim save', () => {
     let save: SimSave;
     let planted = false;
+    // Log size before the load test's press. Null when that test did not run (--grep).
+    let loadPressFrom: number | null = null;
 
     test.beforeAll(async ({ request, baseURL }) => {
       // Hooks do not inherit the file timeout, and the table copy is slow.
@@ -151,6 +177,7 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
       expect(await getSavedRows(request, 'box-score-teams-date', { date })).toHaveLength(0);
       expect(await getSavedRows(request, 'box-score-players-date', { date })).toHaveLength(0);
 
+      loadPressFrom = (await readShadowLog(request, 0)).size;
       await triggerUpdater(request);
 
       const games = await getSavedRows(request, 'schedule-date', { date });
@@ -281,32 +308,31 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
       // Trigger the admin update via a CSRF-validated POST (token fetched from the
       // LCP form). We POST rather than click the phase-gated button so this spec
       // never mutates the shared season-phase row. The detached shadow spawn fires
-      // at the end of the pipeline. A run that finds the lock held is retried.
-      let tail = '';
-      // The load test above already ran the engine once, so empty its rows first.
-      await expect(async () => {
+      // at the end of the pipeline.
+      //
+      // The load test's press spawned a run too. Check how it ended first, so a failed
+      // run cannot hide behind this press and its late line cannot count for this press.
+      if (loadPressFrom !== null) {
+        const loadTail = await waitForShadowRun(request, loadPressFrom, 'the load press');
+        expect(['simmed', 'locked'], loadTail).toContain(classifyShadowLog(loadTail));
+      }
+
+      // The load press filled the shadow tables, so empty them before each press.
+      const pressOnce = async (): Promise<string> => {
         const cleared = await request.delete('test-state.php?action=clear-shadow-rows');
         expect(cleared.ok()).toBeTruthy();
         const from = (await readShadowLog(request, 0)).size;
         await triggerUpdater(request);
+        return waitForShadowRun(request, from, 'the updater press');
+      };
 
-        // Read only the bytes appended since `from` until a terminal line shows up.
-        await expect
-          .poll(
-            async () => {
-              tail = (await readShadowLog(request, from)).tail;
-              return classifyShadowLog(tail);
-            },
-            {
-              timeout: 15_000,
-              intervals: [250, 500, 1_000],
-              message:
-                'no terminal runEngineShadow line in the shadow log within 15 s: the detached spawn never ran',
-            },
-          )
-          .not.toBe('pending');
-        expect(classifyShadowLog(tail), tail).not.toBe('locked');
-      }).toPass({ timeout: 120_000 });
+      // Press again only while the log says another run holds the lock. Any other
+      // failure, such as a press that starts no run, throws out of this loop.
+      const deadline = Date.now() + 120_000;
+      let tail = await pressOnce();
+      while (classifyShadowLog(tail) === 'locked' && Date.now() < deadline) {
+        tail = await pressOnce();
+      }
 
       const outcome = classifyShadowLog(tail);
       expect(outcome, `shadow run did not sim; log tail:\n${tail}`).toBe('simmed');

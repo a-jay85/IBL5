@@ -1343,6 +1343,17 @@ run_heartbeat_watcher() {
                 # "done" before it returns, so cleanup_watcher cannot cut this short.
                 local survivors
                 echo "busy stall" > "$pid_file.treekill"
+                # kill_process_tree sends nothing when ps cannot list the tree.
+                # Signal the recorded pid alone, so a stall never goes unanswered.
+                if ! _tree_entries "$target_pid" >/dev/null 2>&1; then
+                    kill -TERM "$target_pid" 2>/dev/null || true
+                    sleep "$KILL_GRACE_SECS"
+                    if kill -0 "$target_pid" 2>/dev/null; then
+                        printf '[%s] %s STALL-KILL: %s — pid %s survived SIGTERM, sending SIGKILL\n' \
+                            "$(date +%H:%M:%S)" "$slug" "$label" "$target_pid" >> "$log_file"
+                        kill -KILL "$target_pid" 2>/dev/null || true
+                    fi
+                fi
                 survivors=$(kill_process_tree "$target_pid" "$KILL_GRACE_SECS") || true
                 if [ -n "$survivors" ]; then
                     printf '[%s] %s STALL-KILL: %s — pid %s survived SIGTERM, sending SIGKILL\n' \

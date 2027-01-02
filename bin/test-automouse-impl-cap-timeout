@@ -447,6 +447,18 @@ kt_stranger() {                                # a pid file that names another r
     kill "$w" "$(cat "$d/pid")" 2>/dev/null; wait "$w" 2>/dev/null
 }
 kt_stranger & KT_JOBS+=("$!")
+kt_nolist() {                                  # ps cannot list the tree
+    local d="$KT/nolist" w; mkdir -p "$d"; echo 1 > "$d/hb"; : > "$d/log"
+    sleep 40 & echo "$!" > "$d/pid"
+    # shellcheck disable=SC2034  # read by run_heartbeat_watcher
+    HEARTBEAT_TICK_SECS=1 STALL_KILL_SECS=1 KILL_GRACE_SECS=1
+    ( _tree_entries() { return 1; }
+      pid_descends_from() { return 0; }
+      run_heartbeat_watcher "$d/hb" "$d/log" impl "$d/pid" slug ) & w=$!
+    sleep 5; kill "$(cat "$d/pid")" 2>/dev/null && echo alive > "$d/state" || echo dead > "$d/state"
+    kill "$w" 2>/dev/null; wait 2>/dev/null
+}
+kt_nolist & KT_JOBS+=("$!")
 wait "${KT_JOBS[@]}" 2>/dev/null
 
 kt_is "tk1-cap-kills-grandchild-shim1" dead "$(cat "$KT/cap1/leaf.state")"
@@ -455,6 +467,7 @@ kt_is "tk1-cap-status-unchanged" 143 "$(cat "$KT/cap1/rc")"
 kt_is "tk2-stall-kills-grandchild" dead "$(cat "$KT/stall/leaf.state")"
 if grep -qF 'survived SIGTERM, sending SIGKILL' "$KT/stall/log"; then
     h_pass "tk2-stall-logs-sigkill"; else h_fail "tk2-stall-logs-sigkill" "$(cat "$KT/stall/log")"; fi
+kt_is "tk11-unlistable-tree-still-stall-kills" dead "$(cat "$KT/nolist/state")"
 # tk3: the wrapper exits at once, the harness needs 1s to write its line.
 kt_is "tk3-harness-writes-killed-line-before-return" yes "$(cat "$KT/harness/killed.state")"
 kt_is "tk3-wrapper-exit-1-reported-as-cap" 124 "$(cat "$KT/harness/rc")"

@@ -183,6 +183,7 @@ class TradeNoteViewTest extends TestCase
             self::createStub(TradeCashRepositoryInterface::class),
             $grouper,
             static fn (): int => 2026,
+            static fn (): bool => false,
         );
 
         $offer = $finder->findDead([[

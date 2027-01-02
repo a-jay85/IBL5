@@ -380,13 +380,13 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         $throwingAsset = new class ($this->db) extends \Trading\TradeAssetRepository {
             public int $playerUpdateCalls = 0;
 
-            public function updatePlayerTeam(int $playerId, int $teamId, int $fromTeamId): int
+            public function updatePlayerTeam(int $playerId, int $teamId, int $fromTeamId, bool $contractYearsAdvanced): int
             {
                 $this->playerUpdateCalls++;
                 if ($this->playerUpdateCalls >= 2) {
                     throw new \RuntimeException('forced mid-trade failure');
                 }
-                return parent::updatePlayerTeam($playerId, $teamId, $fromTeamId);
+                return parent::updatePlayerTeam($playerId, $teamId, $fromTeamId, $contractYearsAdvanced);
             }
         };
 
@@ -647,6 +647,26 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pidY));
     }
 
+    public function testPlayerWithAnExpiredContractCannotBeTradedInTheOffseason(): void
+    {
+        $processor = $this->processorInPhase('Free Agency');
+        $pidX = 200043501;
+        $pidY = 200043502;
+        $this->seedPlayer($pidY, 'Expiring Test Y', 2, 'SG');
+        $this->insertTestPlayer($pidX, 'Expiring Test X', ['teamid' => 1, 'cy' => 1, 'salary_yr1' => 1500, 'salary_yr2' => 0]);
+        $this->createdPids[] = $pidX;
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+
+        $result = $processor->processTrade($offerId);
+
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidX));
+        self::assertSame(2, $this->getPlayerTeamId($pidY));
+    }
+
     // ── Scenario 11: the accept UPDATE itself refuses a waived player ──
 
     public function testAcceptUpdateMatchesNoRowForAWaivedPlayer(): void
@@ -656,13 +676,13 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         $this->setOrdinal($pid, \League\JsbConstants::WAIVERS_ORDINAL + 1);
         $repository = new \Trading\TradeAssetRepository($this->db);
 
-        self::assertSame(0, $repository->updatePlayerTeam($pid, 2, 1));
+        self::assertSame(0, $repository->updatePlayerTeam($pid, 2, 1, false));
         self::assertSame(1, $this->getPlayerTeamId($pid));
 
         // Same call succeeds once only the ordinal changes, so the ordinal is what refused it.
         $this->setOrdinal($pid, \League\JsbConstants::WAIVERS_ORDINAL);
 
-        self::assertSame(1, $repository->updatePlayerTeam($pid, 2, 1));
+        self::assertSame(1, $repository->updatePlayerTeam($pid, 2, 1, false));
         self::assertSame(2, $this->getPlayerTeamId($pid));
     }
 

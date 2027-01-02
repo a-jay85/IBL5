@@ -840,6 +840,20 @@ jg_check "jg-unreadable-held: report says why" \
 jg_check "jg-unreadable-held: not an environment stop" \
     "$(jh_text "$JG_D/run.log" 'Environmental failure during judge')" no
 
+# The plan exists but cannot be read. Root reads mode 000, so it cannot run this.
+jg_setup jg-mode000-held "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+chmod 000 "$JG_D/plans/jg.md"
+if [ -r "$JG_D/plans/jg.md" ]; then
+    echo "SKIP: jg-mode000-held (this user reads mode-000 files)"
+else
+    jg_run "$JG_D" claude-opus-5-6
+    jg_check "jg-mode000-held: no judge" "$(jh_has "$JG_D/argv")" no
+    jg_check "jg-mode000-held: handoff removed" "$(jh_has "$JG_D/night/handoff/jg.md.json")" no
+    jg_check "jg-mode000-held: log says why" \
+        "$(grep -cxF "JUDGE NOT RUN — jg.md: could not read its judge rows from $JG_D/plans/jg.md; the plan is held." "$JG_D/run.log" || true)" 1
+fi
+chmod 644 "$JG_D/plans/jg.md"
+
 if [ "$ONLY" = judge-gate ]; then
     if [ "$FAILED" -ne 0 ]; then
         echo "RESULT: FAILED"

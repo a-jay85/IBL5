@@ -3033,7 +3033,9 @@ parse_judge_verdict() {
 # without manual_judge, so the gate never depends on the queue check.
 plan_requires_judge() {
     local plan_path=$1 base_model=$2 jr_out count
-    if ! jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null); then
+    # -r: the script reads an unreadable plan as "no matrix" and exits 0.
+    if [ ! -r "$plan_path" ] \
+        || ! jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null); then
         return 0
     fi
     if grep -qx 'MANUAL_JUDGE=opus' <<< "$jr_out"; then
@@ -3054,7 +3056,8 @@ run_manual_judge() {
     local plan_path=$1 wt=$2 out_file=$3 prompt jr_out rows head_sha base branch cap remaining judge_prompt log_before
     shopt -u patsub_replacement 2>/dev/null || true
     prompt=$(cat "$SELF_DIR/prompt-judge")
-    jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null) || {
+    { [ -r "$plan_path" ] \
+        && jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null); } || {
         # Never hand the judge "(none)" for a plan nobody could read. The result line
         # carries no verdict, so the caller sees `missing` and holds the plan.
         echo "JUDGE NOT RUN — $PLAN_NAME: could not read its judge rows from $plan_path; the plan is held." >> "$LOG"

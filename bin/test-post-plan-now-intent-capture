@@ -198,17 +198,7 @@ else
     h_fail "closes_malformed_store: $(dbg)"
 fi
 
-# --rebase-only and --red-ci-rescue can fall through to the full path, which writes the body.
-for mode in --rebase-only --red-ci-rescue; do
-    cfire --foreground "$mode" --closes 2576
-    if [ "$(stored)" = "2576" ] && says "adds no Closes line for: 2576" && says "a full run writes it" \
-        && ! says "this PR will close" && ! says "lists as refs"; then
-        h_pass "closes_rescue_mode: $mode says only an early stop adds no line"
-    else
-        h_fail "closes_rescue_mode: $mode: $(dbg)"
-    fi
-done
-# --thread-rescue never falls through.
+# --thread-rescue writes no PR body.
 cfire --foreground --thread-rescue --closes 2576
 if says "adds no Closes line for: 2576" && ! says "full run" && ! says "this PR will close"; then
     h_pass "closes_rescue_mode: --thread-rescue says it adds no line"

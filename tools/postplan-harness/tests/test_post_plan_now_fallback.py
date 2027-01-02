@@ -1079,39 +1079,12 @@ def test_guard_force_flag_overrides_exit_5(tmp_path):
     assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
 
 
-def _holdrepeat_harness(tmp_path):
-    """A stub HARNESS whose `harness.holdrepeat check` exits 10 (decline). Also carries `run`."""
-    h = tmp_path / "hr-harness"
-    (h / "harness").mkdir(parents=True)
-    (h / "harness" / "__init__.py").write_text("")
-    (h / "harness" / "holdrepeat.py").write_text(
-        "import sys\n"
-        "if sys.argv[1:2] == ['check']:\n"
-        "    print('held on the same reason; nothing changed')\n"
-        "    sys.exit(10)\n")
-    (h / "run").write_text("#!/bin/sh\nexit 0\n")
-    (h / "run").chmod(0o755)
-    return h
-
-
 def test_char_unknown_argument_rejected_loudly(tmp_path):
     """Characterization: an unrecognised flag exits nonzero and names the flag. Catches
     deleting the `*)` arm's exit."""
     r = _run_ppn(tmp_path, args=("--bogus",))
     assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
     assert "unknown argument '--bogus'" in r.stderr, f"stderr={r.stderr!r}"
-
-
-def test_holdrepeat_decline_removed(tmp_path):
-    """bin/post-plan-now no longer consults `harness.holdrepeat check`: every PR is armed and
-    CI decides the merge. A stub that would decline (exit 10) is ignored, so a plain run,
-    a --force run and an --allow-test-only run all fire. Catches the exit-8 decline coming back."""
-    h = _holdrepeat_harness(tmp_path)
-    for name, args in (("plain", ()), ("forced", ("--force",)),
-                       ("allow", ("--allow-test-only",))):
-        r = _run_ppn(tmp_path / name, args=args, extra_env={"HARNESS": str(h)})
-        assert r.returncode == 0, f"{name}: stdout={r.stdout!r} stderr={r.stderr!r}"
-        assert "post-plan DECLINED" not in r.stdout
 
 
 def test_guard_allow_test_only_skips_exit_5(tmp_path):
@@ -1413,16 +1386,6 @@ def test_state_changed_threads_env_to_harness(tmp_path, monkeypatch):
     assert probe.read_text() == "1"
 
 
-def test_rebase_only_threads_state_changed_env_to_harness(tmp_path, monkeypatch):
-    """--rebase-only implies --state-changed, so the harness also sees POSTPLAN_STATE_CHANGED=1."""
-    probe = tmp_path / "sc-probe.txt"
-    monkeypatch.setenv("FORCE_PROBE", str(probe))
-    monkeypatch.delenv("POSTPLAN_STATE_CHANGED", raising=False)
-    _run_foreground(tmp_path, 0, with_claude_stub=True, extra_args=("--rebase-only",),
-                    harness_body=_STATE_CHANGED_PROBE_HARNESS)
-    assert probe.read_text() == "1"
-
-
 def test_no_state_changed_passes_zero_not_ambient(tmp_path, monkeypatch):
     """Without the flag the harness sees POSTPLAN_STATE_CHANGED=0 even if the caller exported 1."""
     probe = tmp_path / "sc-probe.txt"
@@ -1438,8 +1401,6 @@ def test_detached_cmd_carries_postplan_state_changed(tmp_path):
     cmd = _generate_cmd(tmp_path, args=("--state-changed",))
     tail = "POSTPLAN_FIRED_BY='post-plan-now' POSTPLAN_CLOSES='' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH="
     assert f"POSTPLAN_STATE_CHANGED=1 POSTPLAN_FORCE=0 {tail}" in cmd
-    rebase = _generate_cmd(tmp_path / "rebase", args=("--rebase-only",))
-    assert f"POSTPLAN_STATE_CHANGED=1 POSTPLAN_FORCE=0 {tail}" in rebase
     plain = _generate_cmd(tmp_path / "plain")
     assert f"POSTPLAN_STATE_CHANGED=0 POSTPLAN_FORCE=0 {tail}" in plain
     assert "POSTPLAN_STATE_CHANGED=1" not in plain

@@ -54,11 +54,6 @@ def counts(score) -> dict:
             "degraded": int(score.degraded)}
 
 
-def harness_root() -> str:
-    """The checkout holding this harness copy (the main checkout at run time, ADR-0092)."""
-    return str(Path(__file__).resolve().parents[3])
-
-
 def default_record_path() -> str:
     """The main checkout's harness state dir, so every worktree reads one record."""
     from . import outcome_log

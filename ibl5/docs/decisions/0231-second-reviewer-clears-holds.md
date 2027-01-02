@@ -1,6 +1,6 @@
 ---
 description: ADR-0231. A blind Opus seat may clear arming conditions 7, 10, 12 and 17 when every blocked condition is one of them. The verdict binds to the tree it reviewed, and the owner keeps one-way and merge-rule changes. A PR that changes a UI path gets no seat for any of the four.
-last_verified: 2026-12-13
+last_verified: 2026-12-31
 ---
 
 # ADR-0231: A second reviewer clears the non-UI owner holds
@@ -69,7 +69,7 @@ The seat runs before the preview so that a cleared PR still reaches the add-only
 - `tools/postplan-harness/tests/test_second_review_shell_parity.py`
 - `tools/postplan-harness/tests/test_second_review_backtest.py`
 - `.claude/agents/pr-second-reviewer.md` (example)
-- `.claude/review-shared/_plan-fidelity-review.md`
+- `.claude/review-shared/_plan-fidelity-review.md` (example)
 - `.claude/skills/plan/_validate-and-write.md`
 - `bin/lib/pr-armable.sh`
 

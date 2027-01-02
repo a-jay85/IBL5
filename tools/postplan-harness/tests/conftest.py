@@ -189,7 +189,7 @@ def _slim_review_ready_default(monkeypatch):
     """Give every FixtureLlm a clean slim-review reply, so a runner test that expects
     arming still arms. A test that sets its own `slim-review` canned reply keeps it.
     Also point the operator DM at /usr/bin/true, so a held or degraded slim review in a
-    test never sends a real DM; tests that count DMs set HOLDREPEAT_DM_CMD themselves."""
+    test never sends a real DM; tests that count DMs set POSTPLAN_DM_CMD themselves."""
     from harness.adapters import llm as _llm
     orig_init = _llm.FixtureLlm.__init__
 
@@ -199,7 +199,7 @@ def _slim_review_ready_default(monkeypatch):
             self.canned.setdefault("slim-review", SLIM_REVIEW_READY)
 
     monkeypatch.setattr(_llm.FixtureLlm, "__init__", _init)
-    monkeypatch.setenv("HOLDREPEAT_DM_CMD", "/usr/bin/true")
+    monkeypatch.setenv("POSTPLAN_DM_CMD", "/usr/bin/true")
 
 
 # Real-timeout reap witness (backlog#1801). A timeout test passes attempt(timeout); the

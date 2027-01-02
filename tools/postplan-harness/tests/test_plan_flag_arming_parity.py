@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
-from harness import classify, holdrepeat
+from harness import classify
 from harness.adapters.llm import FixtureLlm
 from harness.state import UsageLedger
 
@@ -63,11 +63,6 @@ def _fixture(plan):
         "verify": {"phpunit": "OK (1 test)", "phpstan": "[OK] No errors"},
         "plan_content": plan,
     }
-
-
-@pytest.fixture(autouse=True)
-def _const_fingerprint(monkeypatch):
-    monkeypatch.setattr(holdrepeat, "fingerprint", lambda *a, **k: "fp-const")
 
 
 def _arm_calls(out):

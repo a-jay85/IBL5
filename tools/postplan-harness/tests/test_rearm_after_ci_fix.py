@@ -140,7 +140,7 @@ _GREEN = [{"exit": 0, "failed": []}]
 
 
 def _run_held(monkeypatch, out, fixture, canned_extra=None, **run_kw):
-    """`_drive` plus the state_dir seam, so hold-repeat records can be asserted."""
+    """`_drive` plus the state_dir seam, for runs that need a state dir."""
     from harness.adapters.probe import FixtureProbe
     monkeypatch.setattr(runner, "ReplayGit", _LiveShapedGit)
     monkeypatch.setattr(ciwatch, "start_background_watch", lambda *a, **k: None)

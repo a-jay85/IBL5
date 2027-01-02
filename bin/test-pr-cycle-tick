@@ -1164,34 +1164,9 @@ no_file "$STATE_DIR/attempts/101" || fail "launch-failure-no-record: recorded an
 end_case launch-failure-no-record
 fi
 
-# --- pending launches, reconcile, and the declined / strike states -------------------------
+# --- pending launches, reconcile, and the strike states -------------------------
 # Tick 1 launches. The stub writes the canned result at once, as a finished worker would, and
 # the fake job list shows no live worker, so tick 2 reconciles it.
-if should_run "holdrepeat-skip-no-attempt"; then
-reset; begin_case
-set_prs '112|b12|bbb2222|BLOCKED|false'; set_checks bbb2222 red
-set_result "112\tholdrepeat\t-\t-"
-run_tick
-[[ "$(launch_count)" == "1" ]] || fail "holdrepeat-skip-no-attempt: tick 1 did not launch"
-run_tick
-[[ "$(cat "$STATE_DIR/declined/112" 2>/dev/null)" == "$(key_of bbb2222)" ]] \
-    || fail "holdrepeat-skip-no-attempt: declined/112 is '$(cat "$STATE_DIR/declined/112" 2>/dev/null)'"
-no_file "$STATE_DIR/attempts/112" || fail "holdrepeat-skip-no-attempt: a declined PR was charged an attempt"
-[[ "$(dm_count)" == "1" ]] || fail "holdrepeat-skip-no-attempt: want 1 DM, got $(dm_count)"
-grep -qF 'pr-cycle-watch: PR #112 on head bbb2222 was not rescued: post-plan holdrepeat declines it (held twice on the same reason, nothing changed). Skipping it until its diff changes.' "$SCRATCH/dm.log" \
-    || fail "holdrepeat-skip-no-attempt: declined DM wording: $(cat "$SCRATCH/dm.log")"
-grep -qF -- '--error' "$SCRATCH/dm.log" && fail "holdrepeat-skip-no-attempt: declined DM carries --error"
-grep -qF -- 'pr-cycle-watch: PR #112 on head bbb2222 was not rescued' "$SCRATCH/dm.log" \
-    && [[ "$(head -c 14 "$SCRATCH/dm.log")" == "pr-cycle-watch" ]] \
-    || fail "holdrepeat-skip-no-attempt: declined DM is not a plain send: $(cat "$SCRATCH/dm.log")"
-[[ "$(pending_count)" == "0" ]] || fail "holdrepeat-skip-no-attempt: settled entry still pending"
-run_tick
-[[ "$(launch_count)" == "1" ]] || fail "holdrepeat-skip-no-attempt: relaunched a declined head"
-[[ "$(dm_count)" == "1" ]] || fail "holdrepeat-skip-no-attempt: second DM for the same head"
-out_has 'holdrepeat declined (head bbb2222)' || fail "holdrepeat-skip-no-attempt: no skip log line: $OUT"
-end_case holdrepeat-skip-no-attempt
-fi
-
 if should_run "fleet-no-result-strike"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 red
@@ -1337,22 +1312,21 @@ out_has 'rescue skipped at launch, DIRTY snapshot stale (not-dirty:CLEAN)' \
 end_case stale-dirty-no-burn
 fi
 
-# A rebase-only run merged master and stays held for a human: log it, charge nothing.
+# A rebased run that is not a thread rescue stays held for a human: log it, charge nothing.
 if should_run "rebased-no-attempt-no-strike"; then
 reset; begin_case
 set_prs '101|branch-one|aaa1111|DIRTY|false'
-set_result "101\tfired\trebased\trebase-only"
+set_result "101\tfired\trebased\t-"
 run_tick
 # The rebase cleaned the PR, so it no longer qualifies and tick 2 only reconciles.
 set_prs '101|branch-one|aaa1111|CLEAN|false'; set_checks aaa1111 green
 run_tick
-[[ "$(attempt 101)" == "" ]] || fail "rebased-no-attempt-no-strike: a rebase-only run was charged an attempt"
+[[ "$(attempt 101)" == "" ]] || fail "rebased-no-attempt-no-strike: a rebased run was charged an attempt"
 no_file "$STATE_DIR/attempts/101" || fail "rebased-no-attempt-no-strike: attempts/101 exists"
-no_file "$STATE_DIR/declined/101" || fail "rebased-no-attempt-no-strike: declined/101 exists"
-no_file "$STATE_DIR/strikes/101" || fail "rebased-no-attempt-no-strike: a rebase-only run was struck"
+no_file "$STATE_DIR/strikes/101" || fail "rebased-no-attempt-no-strike: a rebased run was struck"
 [[ "$(dm_count)" == "0" ]] || fail "rebased-no-attempt-no-strike: want 0 DMs, got $(dm_count)"
-out_has 'rebase-only ran (merged master, still held for a human)' \
-    || fail "rebased-no-attempt-no-strike: no rebase-only log line: $OUT"
+out_has 'thread rescue ran, still held for a human' \
+    || fail "rebased-no-attempt-no-strike: no still-held log line: $OUT"
 [[ "$(pending_count)" == "0" ]] || fail "rebased-no-attempt-no-strike: want 0 pending entries after reconcile, got $(pending_count)"
 end_case rebased-no-attempt-no-strike
 fi
@@ -1361,13 +1335,12 @@ fi
 if should_run "unknown-pr-no-attempt"; then
 reset; begin_case
 set_prs '101|branch-one|aaa1111|DIRTY|false'
-set_result "101\tfired\trebased\trebase-only" "999\tfired\tshipped\t-"
+set_result "101\tfired\trebased\t-" "999\tfired\tshipped\t-"
 run_tick
 set_prs '101|branch-one|aaa1111|CLEAN|false'; set_checks aaa1111 green
 run_tick
 no_file "$STATE_DIR/attempts/999" || fail "unknown-pr-no-attempt: attempts/999 written for a PR the tick never launched"
 no_file "$STATE_DIR/strikes/999" || fail "unknown-pr-no-attempt: strikes/999 written for an unknown PR"
-no_file "$STATE_DIR/declined/999" || fail "unknown-pr-no-attempt: declined/999 written for an unknown PR"
 no_file "$STATE_DIR/attempts/101" || fail "unknown-pr-no-attempt: attempts/101 exists"
 out_has 'PR 999' && fail "unknown-pr-no-attempt: tick logged a settlement for unknown PR 999: $OUT"
 [[ "$(pending_count)" == "0" ]] || fail "unknown-pr-no-attempt: want 0 pending entries after reconcile, got $(pending_count)"
@@ -1392,7 +1365,7 @@ fi
 if should_run "prune-cleans-new-dirs"; then
 reset; begin_case
 set_prs '101|branch-one|aaa1111|BLOCKED|false'; set_checks aaa1111 green
-for d in attempts dm-sent declined strikes dm-declined dm-strikes; do
+for d in attempts dm-sent strikes dm-strikes; do
     mkdir -p "$STATE_DIR/$d"
     echo x > "$STATE_DIR/$d/999"; echo x > "$STATE_DIR/$d/101"
 done
@@ -1400,7 +1373,7 @@ mkdir -p "$STATE_DIR/results"
 echo x > "$STATE_DIR/results/old.tsv"; touch -t 202601010000 "$STATE_DIR/results/old.tsv"
 echo x > "$STATE_DIR/results/new.tsv"
 run_tick
-for d in attempts dm-sent declined strikes dm-declined dm-strikes; do
+for d in attempts dm-sent strikes dm-strikes; do
     no_file "$STATE_DIR/$d/999" || fail "prune-cleans-new-dirs: $d/999 (closed PR) survived"
     [[ -f "$STATE_DIR/$d/101" ]] || fail "prune-cleans-new-dirs: $d/101 (open PR) was pruned"
 done
@@ -1410,7 +1383,7 @@ end_case prune-cleans-new-dirs
 fi
 
 # The wrapper runs the REAL bin/pr-cycle --worker, synchronously, with fake attack, triage,
-# ready and gh tools. 11 fires and its fleet log says failed/kind=test; 12's says declined.
+# ready and gh tools. 11 fires and its fleet log says failed/kind=test; 12's says shipped.
 # Tick 2 must read the file the real worker wrote, not one the stub invented.
 if should_run "integration-real-worker-reconcile"; then
 reset; begin_case
@@ -1426,7 +1399,7 @@ cat > "$RW/bin/ready" <<RDY_EOF
 #!/usr/bin/env bash
 mkdir -p "$RW/fleetlogs"
 printf 'post-plan-fleet: %s\n' outcome=failed reason=kind=test > "$RW/fleetlogs/post-plan-fleet-11.log"
-printf 'post-plan-fleet: %s\n' outcome=declined reason=holdrepeat > "$RW/fleetlogs/post-plan-fleet-12.log"
+printf 'post-plan-fleet: %s\n' outcome=shipped 'reason=PR #12' > "$RW/fleetlogs/post-plan-fleet-12.log"
 exit 0
 RDY_EOF
 printf '#!/usr/bin/env bash\ncase "$*" in *autoMergeRequest*) echo "[]" ;; esac\nexit 0\n' > "$RW/bin/gh"
@@ -1443,9 +1416,7 @@ exec env HOME="$RW/home" \\
     PR_CYCLE_READY_CMD="$RW/bin/ready" PR_CYCLE_DM_CMD="$RW/bin/dm" \\
     PR_CYCLE_GH_CMD="$RW/bin/gh" PR_CYCLE_MAIN_CHECKOUT="$RW_TOP" \\
     PR_CYCLE_STOP_FILE="$RW/stop" PR_CYCLE_TS="tpt\$\$" PR_CYCLE_AUTH_PROBE_CMD=true \\
-    PR_CYCLE_PATCH_ID_CMD=false PR_CYCLE_HARNESS_OUT="$RW/harness-out" \\
-    PR_CYCLE_FLEET_LOG_DIR="$RW/fleetlogs" PR_CYCLE_HOLDREPEAT_HARNESS="$RW/hr-none" \\
-    PR_CYCLE_HOLDREPEAT_STATE_DIR="$RW/hrstate" \\
+    PR_CYCLE_PATCH_ID_CMD=false PR_CYCLE_FLEET_LOG_DIR="$RW/fleetlogs" \\
     "$SCRIPT_DIR/pr-cycle" "\${args[@]}"
 WR_EOF
 chmod +x "$RW/bin"/* "$RW/wrapper"
@@ -1459,8 +1430,8 @@ rf="$(find "$STATE_DIR/results" -type f 2>/dev/null | head -1)"
     || fail "integration-real-worker-reconcile: the real worker wrote no result file (out: $OUT)"
 run_tick
 [[ "$(attempt 11)" == "$(key_of aaa1111)" ]] || fail "integration-real-worker-reconcile: attempts/11 is '$(attempt 11)' (file: $(cat "$rf" 2>/dev/null))"
-[[ "$(cat "$STATE_DIR/declined/12" 2>/dev/null)" == "$(key_of bbb2222)" ]] \
-    || fail "integration-real-worker-reconcile: declined/12 is '$(cat "$STATE_DIR/declined/12" 2>/dev/null)'"
+[[ "$(attempt 12)" == "$(key_of bbb2222)" ]] \
+    || fail "integration-real-worker-reconcile: attempts/12 is '$(attempt 12)' (file: $(cat "$rf" 2>/dev/null))"
 no_file "$STATE_DIR/strikes/11" || fail "integration-real-worker-reconcile: 11 was struck"
 rm -rf "$RW" /tmp/pr-cycle-tpt*
 end_case integration-real-worker-reconcile
@@ -2116,24 +2087,6 @@ run_tick
 end_case settle-uses-launch-key
 fi
 
-if should_run "declined-survives-rebase"; then
-reset; begin_case
-E_PATCHID="$SCRATCH/patchid-file"; K1="$(key_of 1111111)"
-set_prs '112|b12|bbb2222|BLOCKED|false'; set_checks bbb2222 red; set_key 112 "$K1"
-set_result "112\tfired\tdeclined\tholdrepeat"
-run_tick
-run_tick
-[[ "$(cat "$STATE_DIR/declined/112" 2>/dev/null)" == "$K1" ]] \
-    || fail "declined-survives-rebase: declined/112 is '$(cat "$STATE_DIR/declined/112" 2>/dev/null)', want the key"
-[[ "$(dm_count)" == "1" ]] || fail "declined-survives-rebase: want 1 decline DM, got $(dm_count)"
-set_prs '112|b12|fff6666|BLOCKED|false'; set_checks fff6666 red
-run_tick
-[[ "$(launch_count)" == "1" ]] || fail "declined-survives-rebase: relaunched a declined PR after a rebase"
-out_has 'holdrepeat declined' || fail "declined-survives-rebase: no decline skip line: $OUT"
-[[ "$(dm_count)" == "1" ]] || fail "declined-survives-rebase: decline DM resent ($(dm_count))"
-end_case declined-survives-rebase
-fi
-
 if should_run "strikes-survive-rebase"; then
 reset; begin_case
 E_PATCHID="$SCRATCH/patchid-file"; K1="$(key_of 1111111)"
@@ -2723,21 +2676,6 @@ for mode in no-row malformed no-file fleet-skip; do
     retries_is 101 2 || fail "unsettled-rescue-keeps-count($mode): retries/101 is '$(retries 101)', want 2"
     end_case unsettled-rescue-keeps-count
 done
-fi
-
-# conflict-declined-still-skipped (invocation-2-only: a state reachable only across many runs):
-# the bypass opens only the attempted-key skip, the declined skip still holds.
-if should_run "conflict-declined-still-skipped"; then
-reset; begin_case
-mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/declined" "$STATE_DIR/conflict-hold"
-key_of aaa1111 > "$STATE_DIR/attempts/101"; key_of aaa1111 > "$STATE_DIR/declined/101"
-key_of e0001 > "$STATE_DIR/conflict-hold/101"
-set_prs "$DIRTY101"
-set_tip e0002
-run_tick
-no_file "$SCRATCH/pr-cycle.log" || fail "conflict-declined-still-skipped: launched a declined head"
-out_has 'holdrepeat declined (head aaa1111)' || fail "conflict-declined-still-skipped: no declined note: $OUT"
-end_case conflict-declined-still-skipped
 fi
 
 # conflict-tip-unset-and-empty: an unset or empty seam selects the git default, the fixture has
@@ -3536,25 +3474,11 @@ out_has 'stuck PR 101: gate-path-edit' || fail "stuck-worktree-run: no stuck lin
 end_case stuck-worktree-run
 fi
 
-# stuck-holdrepeat-declined (negative): a decline newer than the failed result hides the PR.
-if should_run "stuck-holdrepeat-declined"; then
-reset; begin_case; set_out_root
-set_prs "$UNARMED101"; set_checks aaa1111 green
-_stuck_run "$REPO" branch-one "$FAILED_JSON" 60
-mkdir -p "$STATE_DIR/declined"; echo k > "$STATE_DIR/declined/101"
-touch -t "$(_stamp_at $(( $(date +%s) - 30 * 60 )))" "$STATE_DIR/declined/101"
-run_tick --dry-run
-! out_has 'stuck PR 101' || fail "stuck-holdrepeat-declined: declined PR listed: $OUT"
-end_case stuck-holdrepeat-declined
-fi
-
-# stuck-failed-after-decline (boundary): a failed result newer than the decline is listed.
+# stuck-failed-after-decline (boundary): a failed result on an unarmed PR is listed.
 if should_run "stuck-failed-after-decline"; then
 reset; begin_case; set_out_root
 set_prs "$UNARMED101"; set_checks aaa1111 green
 _stuck_run "$REPO" branch-one "$FAILED_JSON" 60
-mkdir -p "$STATE_DIR/declined"; echo k > "$STATE_DIR/declined/101"
-touch -t "$(_stamp_at $(( $(date +%s) - 120 * 60 )))" "$STATE_DIR/declined/101"
 run_tick --dry-run
 out_has 'stuck PR 101: gate-path-edit' || fail "stuck-failed-after-decline: no stuck line: $OUT"
 end_case stuck-failed-after-decline
@@ -4765,17 +4689,6 @@ no_file "$STATE_DIR/strikes/101" || fail "stale_hold_held_again_settle: a held r
 out_has 'skip PR 101: retry cap' || fail "stale_hold_held_again_settle: no retry-cap skip: $OUT"
 grep -qF 'PR #101 is still' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_held_again_settle: retry-cap DM sent: $(cat "$SCRATCH/dm.log")"
 end_case stale_hold_held_again_settle
-fi
-
-if should_run "stale_hold_declined_settle"; then
-sh_setup
-set_result "101\tfired\tdeclined\t-"
-run_tick; run_tick
-[[ "$(launch_count)" == 1 ]] || fail "stale_hold_declined_settle: want 1 launch, got $(launch_count): $OUT"
-out_has 'stale-hold re-run declined' || fail "stale_hold_declined_settle: no declined line: $OUT"
-no_file "$STATE_DIR/declined/101" || fail "stale_hold_declined_settle: wrote declined/101"
-grep -qF '101' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_declined_settle: a DM names 101: $(cat "$SCRATCH/dm.log")"
-end_case stale_hold_declined_settle
 fi
 
 if should_run "stale_hold_rebased_settle"; then

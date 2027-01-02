@@ -1,7 +1,7 @@
 """Plain-words text for each auto-merge hold, for the sticky verdict comment only.
 
 `armable.evaluate` writes terse machine reasons (`state=ONE-WAY`, `fidelity
-verdict='NOT READY' (source: ...)`). result.json, the fleet DM, holdrepeat and the fix
+verdict='NOT READY' (source: ...)`). result.json, the fleet DM and the fix
 round read those, so they stay as they are. This module turns one held
 `ConditionResult` into a single sentence a person can act on. It keeps the useful
 detail (paths, PR numbers, check names) and drops the codes.

@@ -367,10 +367,10 @@ case_fleet_callsites() {
         | grep -cE 'run_timed "\$[A-Z_]+_SECS" "\$(POST_PLAN_NOW_BIN|POSTPLAN_FIX_BIN)"' || true)"
     bare="$(printf '%s\n' "$code" \
         | grep -cE '(^|[^_A-Za-z-])g?timeout( -[^ ]+)* [^ ]+ "\$(POST_PLAN_NOW_BIN|POSTPLAN_FIX_BIN)"' || true)"
-    if [ "$relayed" = 4 ] && [ "$bare" = 0 ]; then
+    if [ "$relayed" = 3 ] && [ "$bare" = 0 ]; then
         pass "fleet-callsites"
     else
-        fail "fleet-callsites: wanted 4 run_timed calls and 0 bare timeout calls, got $relayed and $bare"
+        fail "fleet-callsites: wanted 3 run_timed calls and 0 bare timeout calls, got $relayed and $bare"
     fi
 }
 

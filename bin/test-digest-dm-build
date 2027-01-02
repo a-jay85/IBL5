@@ -8,8 +8,8 @@
 #
 # Usage: bin/test-digest-dm-build
 #
-# No network, no gh, no Discord. Everything is stdin fixtures plus one real invocation
-# of .claude/review-shared/scripts/digest.sh (the producer).
+# No network, no gh, no Discord. Everything is stdin fixtures plus real stickies composed
+# by tools/postplan-harness/harness/fidelity.py (the producer).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -20,7 +20,8 @@ H_FAIL_FD=2  # FAIL: lines stay on stderr, as before migration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DRIVER="$SCRIPT_DIR/digest-dm-build"
-PRODUCER="$ROOT/.claude/review-shared/scripts/digest.sh"
+# TDDB_HARNESS_DIR points the sticky cases at a scratch copy of the harness.
+HDIR="${TDDB_HARNESS_DIR:-$ROOT/tools/postplan-harness}"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/tddb.XXXXXX")"
 trap 'rm -rf "$SCRATCH"; h_cleanup' EXIT
@@ -53,10 +54,10 @@ run() {
 }
 
 [ -f "$DRIVER" ]   || { echo "STOP: no driver at $DRIVER" >&2; exit 1; }
-[ -f "$PRODUCER" ] || { echo "STOP: no producer at $PRODUCER" >&2; exit 1; }
+[ -f "$HDIR/harness/fidelity.py" ] || { echo "STOP: no producer at $HDIR/harness/fidelity.py" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 1 — the production shape: bare-bold labels, as digest.sh emits them.
+# 1 — the production shape: bare-bold labels, as the harness emits them.
 # ---------------------------------------------------------------------------
 begin_case "1 bare-bold digest"
 cat > "$SCRATCH/f1" <<'FIX'
@@ -300,36 +301,6 @@ OUT="$(bash "$DRIVER" --help 2>&1)"; RC=$?
 eq "--help exits 0" "$RC" "0"
 want "help shows usage" "$OUT" 'Usage: bin/digest-dm-build'
 
-# ---------------------------------------------------------------------------
-# 13 — REAL producer round trip. digest.sh emits the four lines; we paste them
-#      under the contract heading and re-parse. This is the case that would have
-#      caught the "every live row read `digest: unavailable`" regression.
-# ---------------------------------------------------------------------------
-begin_case "13 producer round trip"
-cat > "$SCRATCH/p6" <<'FIX'
-Phase 6 verdict prose that must not leak into the digest.
-
-## DIGEST
-**What changed:** Real producer value.
-**Why:** Real producer why.
-**Watch:** Real producer watch.
-**Machine-authored fixes:** none
-FIX
-LINES="$(bash "$PRODUCER" "$SCRATCH/p6")"
-eq "producer emitted four lines" "$(printf '%s\n' "$LINES" | wc -l | tr -d ' ')" "4"
-{ printf '### Merge digest\n'; printf '%s\n' "$LINES"; } > "$SCRATCH/f13"
-run "$SCRATCH/f13"
-want "round-trip what"  "$OUT" '**What changed:** Real producer value.'
-want "round-trip watch" "$OUT" '**Watch:** Real producer watch.'
-wantnot "no verdict prose" "$OUT" 'must not leak'
-
-begin_case "13b degraded producer round trip"
-: > "$SCRATCH/p6empty"
-LINES="$(bash "$PRODUCER" "$SCRATCH/p6empty")"
-{ printf '### Merge digest\n'; printf '%s\n' "$LINES"; } > "$SCRATCH/f13b"
-run "$SCRATCH/f13b"
-eq "exit 0" "$RC" "0"
-want "degrade reason reaches the DM" "$OUT" 'unavailable —'
 
 # ---------------------------------------------------------------------------
 # harness_sticky_round_trip — the REAL harness sticky (fidelity.compose_sticky with
@@ -354,6 +325,8 @@ slim = {"verdict": "READY", "important": [], "nits": [], "degraded": "",
             "**Why:** GMs asked to see cap room before they offer a trade.",
             "**Watch:** Check the trade page renders for a team over the cap."],
             "degraded": ""}}
+if sys.argv[1:] == ["degraded"]:
+    slim["digest"] = {"rows": [], "degraded": "no digest rows in the fixture"}
 rows = fidelity.slim_digest_rows(slim, {}, {})
 tmp = tempfile.mkdtemp()
 inputs = sticky_shapes.pr3267_inputs(tmp, v1="READY", v2=None)
@@ -367,10 +340,12 @@ print(fidelity.compose_sticky(
     diff_id=fid["diff_id"], plan_hash=fid["plan_hash"],
     posted_at=inputs["posted_at"], slim=slim), end="")
 PY
-HDIR="${TDDB_HARNESS_DIR:-$ROOT/tools/postplan-harness}"
 (cd "$HDIR" && python3 "$SCRATCH/sticky.py") > "$SCRATCH/fsticky"
 eq "harness composed the sticky" "$?" "0"
 want "sticky carries the digest heading" "$(cat "$SCRATCH/fsticky")" '### Merge digest'
+# skip-review.sh and review-owed.sh match this exact line in a posted sticky.
+eq "sticky carries one Reviewed tree line" \
+    "$(grep -cE '^\*\*Reviewed tree:\*\* [0-9a-f]{40}$' "$SCRATCH/fsticky")" "1"
 run "$SCRATCH/fsticky"
 eq "exit 0" "$RC" "0"
 want "DM carries What changed" "$OUT" 'The trade page now lists cap room per team.'
@@ -394,6 +369,16 @@ wantnot "no audit trail in any record" "$HS_LABELS" 'Audit trail'
 wantnot "no reviewed tree in any record" "$HS_LABELS" 'Reviewed tree'
 wantnot "no coverage line in any record" "$HS_LABELS" 'REVIEW-COVERAGE'
 
+begin_case "harness_sticky_degraded_round_trip"
+(cd "$HDIR" && python3 "$SCRATCH/sticky.py" degraded) > "$SCRATCH/fsticky-degraded"
+eq "harness composed the degraded sticky" "$?" "0"
+run "$SCRATCH/fsticky-degraded"
+eq "exit 0" "$RC" "0"
+want "degrade reason reaches the DM" "$OUT" 'unavailable —'
+wantnot "no value from the healthy fixture" "$OUT" 'cap room per team'
+eq "four label/value records" "$(_digest_labels < "$SCRATCH/fsticky-degraded" | cut -f1 | tr '\n' '|')" \
+    'What changed|Why|Watch|Machine-authored fixes|'
+
 # ---------------------------------------------------------------------------
 # 14 — the guards above are not vacuous.
 # ---------------------------------------------------------------------------
@@ -415,10 +400,10 @@ FIX
 run "$SCRATCH/f14b"
 want "above-heading ignored" "$OUT" '(No merge digest for this PR.)'
 
-# The producer really does emit bare-bold, not bulleted — case 2 must stay honest.
+# The producer really does emit bare-bold, not bulleted: case 2 must stay honest.
 begin_case "14c producer emits bare bold"
-grep -q '^\*\*What changed:\*\*' <<< "$LINES" \
-    && ok || fail "digest.sh no longer emits bare-bold labels; case 2 may be vacuous"
+grep -q '^\*\*What changed:\*\*' "$SCRATCH/fsticky" \
+    && ok || fail "compose_sticky no longer emits bare-bold labels; case 2 may be vacuous"
 
 # ---------------------------------------------------------------------------
 # 15 — CI actually runs this harness.

@@ -24,10 +24,7 @@ class TerminalState(str, Enum):
     DEGRADED = "degraded"                    # PR open+held; >=1 review agent unparseable
     NOTHING_TO_SHIP = "nothing-to-ship"      # clean tree, empty diff vs master
     ALREADY_SHIPPED = "already-shipped"      # branch PR already MERGED: diff vs master went empty, or it merged at the lease
-    HOLD_REPEAT_DECLINED = "hold-repeat-declined"  # condition-3 MISSING set equals the prior hold's; stopped before any LLM call
-    REBASED_HELD = "rebased-held"            # rebase-only (prior hold human-only {3,7,8}, plus 12 or 18 with their owner-only
-                                             # kind, fingerprint unchanged) or red-CI rescue (prior hold owner-only or human-only,
-                                             # fingerprint unchanged); merged master, pushed, no review, never armed
+    REBASED_HELD = "rebased-held"            # thread rescue ended with the PR still held
     FAILED = "failed"                        # typed failure aborted the run
 
 
@@ -338,10 +335,7 @@ class RunResult:
     review_delta: list[str] = field(default_factory=list)  # interdiff-reviewed paths; popped when empty
     prefire_carry: str = ""  # pre-fire review run id the Phase 4 review carried; popped when empty
     rearm: dict | None = None  # RunResult.rearm: Phase 7 re-arm outcome after the fix loop; None = never ran
-    hold_repeat: dict | None = None  # Phase 6.5 advisory record (action, key, repeat_count, reasons, dm); arming never reads it
     review_owed: dict | None = None  # review-owed decision (fidelity.fire_review_owed); omitted from result.json when unset
-    rebase_only: dict | None = None  # rebase-only mode record (eligible, hold, pre/post patch-id, pushed, noop, record_refreshed); omitted from result.json when unset
-    red_ci_rescue: dict | None = None  # red-CI rescue record (outcome, ci_fix_ran, ci_fix_commits, ci_fix_local_commits, final_ci_exit, attempt_marked); omitted from result.json when unset
     jsb_proof: object | None = None  # jsb_proof.check StageResult; None = the check did not run; omitted from result.json when unset
     thread_rescue: dict | None = None  # thread-rescue record (outcome, held_for_owner, fixed, pushed_head); omitted from result.json when unset
     fired_by: str = "unknown"  # POSTPLAN_FIRED_BY caller label (attribution only; never read by a decision)
@@ -351,7 +345,7 @@ class RunResult:
     def to_json(self) -> str:
         d = asdict(self)
         for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "slim_review",
-                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "review_owed", "red_ci_rescue", "thread_rescue", "jsb_proof", "backlog_closes"):   # unset → result.json byte-identical
+                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "review_owed", "thread_rescue", "jsb_proof", "backlog_closes"):   # unset → result.json byte-identical
             if not d.get(key):
                 d.pop(key, None)
         if self.classification:

@@ -20,7 +20,7 @@ PCW_MAX_PER_TICK=3     # PRs handed to one pr-cycle run (also its --max-ready)
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
 PCW_STRIKE_CAP=2       # no-op rescues per (PR, head SHA) before the tick stops relaunching
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
-PCW_RESCUE_CHAIN_CAP=2 # red-CI rescues per chain before the tick stops and DMs once
+PCW_RESCUE_CHAIN_CAP=2 # rescues per chain before the tick stops and DMs once
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
 PCW_HALT_BACKOFF_S=7200 # no launch for 2 h after a run halted before Stage 1 fired
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
@@ -325,18 +325,11 @@ pcw_last_result() {
 # pcw_stuck_reason <state-dir> <pr> <branch> <out-dir>...: prints the one-word reason a PR is
 # stuck, or nothing. Stuck means the newest post-plan run's terminal is failed or conflict
 # (reason = pcw_last_result's reason), or else the PR sits in conflict-hold/ (reason
-# "conflict"). A holdrepeat decline already reached the user as "your turn" (DECLINED_MSG),
-# so declined/<pr> hides the PR until a run finishes after the decline. The caller filters
-# drafts and armed PRs.
+# "conflict"). The caller filters drafts and armed PRs.
 pcw_stuck_reason() {
-    local dir="$1" pr="$2" branch="$3" safe run="" row="" terminal=""
+    local dir="$1" pr="$2" branch="$3" row="" terminal=""
     shift 3
-    safe="$(ljob_safe_slug "$branch")"
-    [[ -z "$safe" ]] || run="$(_pcw_newest_run "$safe" "$@")"
     row="$(pcw_last_result "$branch" "$@")"
-    if [[ -f "$dir/declined/$pr" ]]; then
-        [[ -n "$row" && "$run/result.json" -nt "$dir/declined/$pr" ]] || return 0
-    fi
     terminal="${row%%$'\t'*}"
     case "$terminal" in
         failed|conflict) printf '%s\n' "${row#*$'\t'}"; return 0 ;;
@@ -380,10 +373,6 @@ pcw_attempted_head() { _pcw_holds "$1/attempts/$2" "$3" "${4:-}"; }
 pcw_record_attempt() { _pcw_write "$1/attempts/$2" "$3"; }
 pcw_dm_due()         { ! _pcw_holds "$1/dm-sent/$2" "$3" "${4:-}"; }
 pcw_mark_dm()        { _pcw_write "$1/dm-sent/$2" "$3"; }
-# declined/<pr> holds the key post-plan holdrepeat declined. A declined key is not an
-# attempt: nothing ran, and a push that changes the PR's diff clears it by changing the key.
-pcw_declined_head()  { _pcw_holds "$1/declined/$2" "$3" "${4:-}"; }
-pcw_record_declined() { _pcw_write "$1/declined/$2" "$3"; }
 # strikes/<pr> holds "<key> <n>": rescues that never reached post-plan for that key.
 # _pcw_keyed_count <file> <key> [<alt-key>]: the n of a "<key> <n>" ledger line when its key
 # equals <key> or <alt-key>, else 0. Shared by strikes/ and gate-reruns/.
@@ -404,10 +393,10 @@ pcw_add_strike() {     # <dir> <pr> <key> [<sha>]: writes "<key> <count+1>" and 
     n=$(( $(pcw_strike_count "$1" "$2" "$3" "${4:-}") + 1 ))
     _pcw_write "$1/strikes/$2" "$3 $n" && printf '%s\n' "$n"
 }
-# rescue-chain/<pr> holds "<n> <head> <plan> <await> <inflight> <dm>": n red-CI rescues on the
+# rescue-chain/<pr> holds "<n> <head> <plan> <await> <inflight> <dm>": n rescues on the
 # current chain, the head the chain owns, the plan hash (pcw_plan_hash), await=1 when a settled
 # rescue may have pushed (the next head and plan the tick sees are its own), inflight = the head
-# of a launched red-CI rescue, "~<head>" for a conflict rescue, or "-", and dm=1 once the cap DM
+# of a launched CI rescue, "~<head>" for a conflict rescue, or "-", and dm=1 once the cap DM
 # went out. An outside push or a plan change starts a new chain.
 _pcw_chain_read() {   # <file>: the six fields, defaults for a missing or garbled file
     local n="" h="" p="" a="" i="" d=""
@@ -491,7 +480,7 @@ pcw_add_conflict_fix() {  # <dir> <pr> <sha>: writes "<sha> <count+1>", prints t
     _pcw_write "$1/conflict-fix/$2" "$3 $n" && printf '%s\n' "$n"
 }
 # Per-kind DM ledger, same shape as dm-sent/: dm-<kind>/<pr> holds the key last DM'd about.
-# Kinds: declined, strikes, patchid, stuck, ready. The patchid ledger stores the head SHA, because it
+# Kinds: strikes, patchid, stuck, ready. The patchid ledger stores the head SHA, because it
 # fires exactly when there is no patch-id. The stuck ledger stores "<reason>@<head-sha>", so a
 # new head or a new reason re-DMs and a repeat of both stays quiet. The ready ledger has the same
 # shape for the tick's "ready to merge" rows. A PR can be stuck and ready at once, and one shared
@@ -699,8 +688,8 @@ _pcw_write() {   # atomic: temp file then rename, so a killed tick never leaves 
 # pcw_prune <state-dir> <newline-separated open PR numbers>: drop state for closed PRs.
 pcw_prune() {
     local dir="$1" open="$2" f
-    for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
-             "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
+    for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/strikes/* \
+             "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
              "$dir"/dm-stuck/* "$dir"/dm-ready/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
              "$dir"/thread/strikes/* "$dir"/thread/dm-strikes/* \
              "$dir"/stale-hold/attempts/* \

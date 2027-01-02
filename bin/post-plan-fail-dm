@@ -78,7 +78,7 @@ fi
 ROOT=$1 SAFE_SLUG=$2 LOG=$3 MSG=$4
 
 # bin/post-plan-fleet sets this on the runs it fires. It DMs the owner itself once its
-# conflict or holdrepeat autofix is done, so a DM here would only report a failure the
+# conflict autofix is done, so a DM here would only report a failure the
 # autofix may still fix.
 if [ "${POSTPLAN_FAILDM_OWNER:-}" = post-plan-fleet ]; then
     echo "post-plan-fail-dm: post-plan-fleet sends the DM for this run; skipped."

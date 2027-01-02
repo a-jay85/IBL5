@@ -807,7 +807,7 @@ class LiveGit:
         return resolved or None
 
     def merge_target(self) -> str:
-        """The ref Phase 2, rebase-only and the retry refresh merge in: the PR's declared
+        """The ref Phase 2 and the retry refresh merge in: the PR's declared
         base from bin/lib/branch-base.sh branch_base_merge_target (iblBase config, then gh
         baseRefName). "origin/master" for an unstacked branch or a detached HEAD.
         Raises HarnessError("base-resolve") when the branch records an iblBase that no

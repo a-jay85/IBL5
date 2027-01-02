@@ -19,9 +19,9 @@ sys.path.insert(0, HARNESS_ROOT)
 
 import runner
 from harness import review_done
-from harness.adapters.ghad import RecordingGh
+from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.llm import FixtureLlm
-from harness.state import RunResult, TerminalState, UsageLedger
+from harness.state import HarnessError, RunResult, TerminalState, UsageLedger
 from harness.thread_ingestion import PURPOSE
 
 SLUG = "thread-rescue-slug"
@@ -338,23 +338,98 @@ def test_thread_rescue_second_query_failure_is_a_retry(tmp_path, stubs):
     assert gh.order == [] and stubs.fires == []
 
 
-def test_thread_rescue_flag_conflicts_rejected(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["runner.py", "--mode", "isolated", "--worktree",
-                                      str(tmp_path), "--live", "--thread-rescue",
-                                      "--red-ci-rescue"])
-    with pytest.raises(SystemExit) as exc:
-        runner.main()
-    assert exc.value.code == 2
-    assert "cannot be combined" in capsys.readouterr().err
-
-
 def test_thread_rescue_result_line():
     res = RunResult(terminal=TerminalState.REBASED_HELD, pr_number=PR,
                     thread_rescue={"outcome": "held-for-owner"})
     line = runner.verdict_line(res, 0)
-    assert "terminal=rebased-held" in line
-    assert "thread rescue: held-for-owner" in line
-    assert "rebased onto" not in line
+    assert line == (f"RESULT: post-plan REBASED — terminal=rebased-held PR #{PR}; thread rescue: held-for-owner; "
+                    "rebased only if a push needed it, auto-merge not armed by this run.")
     assert json.loads(res.to_json())["thread_rescue"] == {"outcome": "held-for-owner"}
     assert "thread_rescue" not in json.loads(
         RunResult(terminal=TerminalState.REBASED_HELD).to_json())
+
+
+# The real functions that `stubs` replaces, and the fail-safe paths around them.
+
+def _g(repo, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null",
+         "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit_file(repo, name, subject):
+    (repo / name).write_text(subject)
+    _g(repo, "add", "-A")
+    _g(repo, "commit", "-qm", subject)
+    return _g(repo, "rev-parse", "HEAD")
+
+
+def test_pr_auto_merge_armed_fails_closed(tmp_path, monkeypatch):
+    gh = LiveGh(str(tmp_path), str(tmp_path), "b")
+    monkeypatch.setattr(LiveGh, "_gh", lambda self, *a, **k: '{"autoMergeRequest": null}')
+    assert gh.pr_auto_merge_armed(1) is False
+    for text in ("{}", "not json", '{"autoMergeRequest": {"mergeMethod": "SQUASH"}}'):
+        monkeypatch.setattr(LiveGh, "_gh", lambda self, *a, _t=text, **k: _t)
+        assert gh.pr_auto_merge_armed(1) is True, text
+
+    def boom(self, *a, **k):
+        raise HarnessError("gh-failed", "x")
+    monkeypatch.setattr(LiveGh, "_gh", boom)
+    assert gh.pr_auto_merge_armed(1) is True
+
+
+def test_first_parent_commits_error_is_visible(tmp_path):
+    assert runner._first_parent_commits(str(tmp_path), HEAD0, HEAD1) == [runner.RED_CI_COMMITS_UNKNOWN]
+
+
+def test_first_parent_commits_skips_master_after_rebase(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _g(repo, "init", "-q", "-b", "master")
+    _commit_file(repo, "a", "base")
+    _g(repo, "checkout", "-qb", "f")
+    pre = _commit_file(repo, "p", "pr")
+    _g(repo, "checkout", "-q", "master")
+    _commit_file(repo, "m", "m1")
+    _g(repo, "update-ref", "refs/remotes/origin/master", "master")
+    _g(repo, "checkout", "-q", "f")
+    _commit_file(repo, "x", "fix")
+    _g(repo, "-c", "rebase.autoStash=false", "rebase", "-q", "origin/master")
+    got = runner._first_parent_commits(str(repo), pre, _g(repo, "rev-parse", "HEAD"),
+                                       master="origin/master")
+    assert [line.split(" ", 1)[1] for line in got] == ["fix"]
+
+
+@pytest.mark.parametrize("commits", [[runner.RED_CI_COMMITS_UNKNOWN], ["deadbee fix: x"]])
+def test_rescue_interdiff_failure_is_degraded(tmp_path, commits):
+    out = runner._rescue_interdiff_review(
+        None, None, None, str(tmp_path), None, commits, 1, lambda m: None)
+    assert out["degraded"] is True
+
+
+def test_delta_review_keeps_a_degraded_seat(monkeypatch):
+    monkeypatch.setattr(runner, "_merge_target", lambda git: "origin/master")
+    monkeypatch.setattr(runner, "_left_out_files", lambda *a: [])
+    monkeypatch.setattr(runner, "_jsb_proof_check", lambda *a: None)
+    monkeypatch.setattr(runner, "_slim_plan_text", lambda *a: "")
+    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda proof: "")
+    monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, proof: rec)
+    monkeypatch.setattr(runner.slim_review, "run", lambda *a, **k: {"important": [], "degraded": "x"})
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="diff\n"))
+    gh = types.SimpleNamespace(pr_meta=lambda: {}, pr_body=lambda: "")
+    out = runner._delta_files_review(types.SimpleNamespace(branch=lambda: "b"), gh, None, ".",
+                                     None, ["x"], lambda m: None, tag="t", pr=1)
+    assert out["degraded"] is True
+
+
+def test_stacked_conflict_never_rebases_onto_master():
+    class StackedGit:
+        def branch(self): return "f"
+        def head(self): return HEAD0
+        def merge_target(self): return "origin/parent"
+        def fetch_base(self, base): pass
+        def rebase_onto(self, base="origin/master"): raise HarnessError("rebase-conflict", "d")
+        def autoresolve_stacked_rebase(self): raise AssertionError("fell back to origin/master")
+
+    with pytest.raises(HarnessError):
+        runner._phase2_rebase(StackedGit(), RunResult(terminal=TerminalState.FAILED), lambda m: None)

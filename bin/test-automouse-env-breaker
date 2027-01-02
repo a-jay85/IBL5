@@ -1781,12 +1781,14 @@ cp "$E2_ROOT/ppn-before-pf" "$PF_PPN"
 # its orphan-exit behavior. The function is extracted from the runner, like
 # should_impl_env_stop above, so the test cannot drift from the implementation.
 HB_FN_SRC="$(awk '
-    /^run_heartbeat_watcher\(\) \{/ { capture = 1 }
+    /^(_tree_entries|pid_descends_from|kill_process_tree|run_heartbeat_watcher)\(\) \{/ { capture = 1 }
     capture { print }
-    capture && /^\}/ { exit }
+    capture && /^\}/ { capture = 0 }
 ' "$RUNNER")"
-[ -n "$HB_FN_SRC" ] || { fail "HB: could not extract run_heartbeat_watcher from $RUNNER"; h_done; }
 eval "$HB_FN_SRC"
+for fn in _tree_entries pid_descends_from kill_process_tree run_heartbeat_watcher; do
+    declare -F "$fn" >/dev/null || { fail "HB: could not extract $fn from $RUNNER"; h_done; }
+done
 
 # Backgrounded subshells inherit shell functions, so the eval'd watcher calls this
 # shim instead of /bin/sleep. It records each requested duration and shortens the
@@ -1817,8 +1819,10 @@ hb_wait_gone() {
 # HB1: stale heartbeat + live target => STALL-KILL, target terminated, watcher returns.
 mkdir -p "$TMP/hb1"
 echo $(( $(date +%s) - 1000 )) > "$TMP/hb1/hb"
-( command sleep 300 & echo $! > "$TMP/hb1/cmdpid" )
-HB1_TARGET="$(cat "$TMP/hb1/cmdpid")"
+# The target must be a child of this shell: the watcher only kills its own run's processes.
+command sleep 300 &
+HB1_TARGET=$!
+echo "$HB1_TARGET" > "$TMP/hb1/cmdpid"
 run_heartbeat_watcher "$TMP/hb1/hb" "$TMP/hb1/log" impl "$TMP/hb1/cmdpid" hb1slug &
 HB1_W=$!
 if hb_wait_gone "$HB1_W" 10; then ok "HB1: watcher returns after STALL-KILL"

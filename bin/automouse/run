@@ -467,50 +467,195 @@ if [ "${NIGHTLY_BURST:-}" = "1" ] && [ -n "${NIGHTLY_BURST_CUTOFF:-}" ]; then
     fi
 fi
 
+# --- Process-tree kill, shared by both timeout shims and the stall watcher ---
+# An entry is "<pid>@<start time>". The start time stops a later signal from
+# hitting an unrelated process that took over a dead child's pid.
+#
+# _tree_entries <pid|entry>...: entries for every live process in the trees under
+# the given roots, roots included, parents first. A root given as an entry counts
+# only when its start time still matches. Exits 3 when ps printed nothing.
+_tree_entries() {
+    LC_ALL=C ps -A -o pid= -o ppid= -o stat= -o lstart= 2>/dev/null | awk -v roots="$*" '
+        {
+            started[$1] = $4 "_" $5 "_" $6 "_" $7 "_" $8
+            if ($3 ~ /^Z/) zombie[$1] = 1
+            kids[$2] = kids[$2] " " $1
+        }
+        END {
+            if (NR == 0) exit 3
+            n = split(roots, r, " ")
+            for (i = 1; i <= n; i++) {
+                at = index(r[i], "@")
+                pid = at ? substr(r[i], 1, at - 1) : r[i]
+                if (!(pid in started) || (pid in seen)) continue
+                if (at && substr(r[i], at + 1) != started[pid]) continue
+                seen[pid] = 1; queue[++tail] = pid
+            }
+            for (head = 1; head <= tail; head++) {
+                pid = queue[head]
+                if (!(pid in zombie)) printf "%s@%s ", pid, started[pid]
+                m = split(kids[pid], k, " ")
+                for (j = 1; j <= m; j++)
+                    if (!(k[j] in seen)) { seen[k[j]] = 1; queue[++tail] = k[j] }
+            }
+        }'
+}
+
+# pid_descends_from <pid> <ancestor>: 0 when the parent chain of <pid> reaches <ancestor>.
+pid_descends_from() {
+    LC_ALL=C ps -A -o pid= -o ppid= 2>/dev/null | awk -v pid="$1" -v top="$2" '
+        { parent[$1] = $2 }
+        END {
+            while ((pid in parent) && pid > 1 && hops++ < 200) {
+                pid = parent[pid]
+                if (pid == top) exit 0
+            }
+            exit 1
+        }'
+}
+
+# kill_process_tree <pid> <grace secs>: TERM the whole tree, then KILL what is
+# left after the grace. Returns as soon as the tree is gone. Prints the entries it
+# had to KILL. Returns 1, with no signal sent, when it cannot list the tree.
+# The list is taken before the first TERM: a wrapper that dies on TERM hands its
+# children to pid 1, and a later walk from the wrapper finds nothing.
+kill_process_tree() {
+    local root=$1 grace=${2:-15} list next entry waited=0 try announced=0
+    case "$root" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "$root" != "$$" ] || return 1
+    list=$(_tree_entries "$root") || return 1
+    [ -n "$list" ] || return 1
+    for entry in $list; do kill -TERM "${entry%%@*}" 2>/dev/null || true; done
+    while [ "$waited" -lt "$grace" ]; do
+        # Re-walk from the survivors: this keeps orphans on the list and adds
+        # processes started during the grace. Those get no TERM, only the KILL,
+        # so a cleanup command such as `git rebase --abort` can finish.
+        if next=$(_tree_entries $list); then list=$next; fi
+        [ -n "$list" ] || return 0
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    for try in 1 2 3; do
+        # No fresh ps listing means no proof of identity, so send no KILL.
+        if next=$(_tree_entries $list); then
+            list=$next
+            [ -n "$list" ] || return 0
+            if [ "$announced" -eq 0 ]; then printf '%s' "$list"; announced=1; fi
+            for entry in $list; do kill -KILL "${entry%%@*}" 2>/dev/null || true; done
+        fi
+        sleep 1
+    done
+    return 0
+}
+
+# await_tree_kill <state file> <max secs>: block while a tree kill is in progress.
+await_tree_kill() {
+    local state=$1 left=${2:-30}
+    while [ "$left" -gt 0 ]; do
+        case "$(cat "$state" 2>/dev/null)" in busy*) ;; *) return 0 ;; esac
+        sleep 1
+        left=$(( left - 1 ))
+    done
+    return 0
+}
+
 # macOS doesn't ship GNU timeout — prefer coreutils gtimeout, else use a shim.
 # The shim must close inherited pipeline fds inside the timer subshell (bash 3.2
 # doesn't reliably apply external redirects on backgrounded subshells in pipes).
 if command -v gtimeout &>/dev/null; then
     timeout() {
-        local secs=$1; shift
+        local secs=$1 kill_state; shift
+        # Empty: no kill. "busy <why>" / "done <why>": a tree kill runs / has ended.
+        # The stall watcher writes the same file, so this wait covers both kills.
+        if [ -n "${NIGHTLY_CMDPID_FILE:-}" ]; then
+            kill_state="$NIGHTLY_CMDPID_FILE.treekill"
+            : > "$kill_state"
+        else
+            kill_state=$(mktemp "${TMPDIR:-/tmp}/automouse-treekill.XXXXXX") || kill_state=/dev/null
+        fi
         "$@" &
         local cmd_pid=$!
         if [ -n "${NIGHTLY_CMDPID_FILE:-}" ]; then
             echo "$cmd_pid" > "$NIGHTLY_CMDPID_FILE"
         fi
         ( exec 0</dev/null 1>/dev/null 2>&1
-          sleep "$secs" && kill -TERM "$cmd_pid" 2>/dev/null \
-            && sleep "${KILL_GRACE_SECS:-15}" && kill -KILL "$cmd_pid" 2>/dev/null
+          sleep "$secs" || exit 0
+          [ ! -s "$kill_state" ] || exit 0
+          echo "busy cap" > "$kill_state"
+          if kill_process_tree "$cmd_pid" "${KILL_GRACE_SECS:-15}"; then
+              echo "done cap" > "$kill_state"
+          else
+              # The tree could not be listed: signal the direct child alone.
+              : > "$kill_state"
+              kill -TERM "$cmd_pid" 2>/dev/null \
+                && sleep "${KILL_GRACE_SECS:-15}" && kill -KILL "$cmd_pid" 2>/dev/null
+          fi
         ) &
         local timer_pid=$!
         local status=0
         wait "$cmd_pid" || status=$?
+        # The direct child can die first. Do not return, or cancel the timer, while
+        # its descendants are still being stopped.
+        await_tree_kill "$kill_state" "$(( ${KILL_GRACE_SECS:-15} + 15 ))" 2>/dev/null || true
+        # A capped wrapper may now outlive its killed child and exit with a code of
+        # its own. Report the cap as 124, as GNU timeout does.
+        case "$(cat "$kill_state" 2>/dev/null):$status" in
+            *cap:0|*cap:124|*cap:137|*cap:143) ;;
+            *cap:*) status=124 ;;
+        esac
         pkill -P "$timer_pid" 2>/dev/null || true
         kill "$timer_pid" 2>/dev/null || true
         wait "$timer_pid" 2>/dev/null || true
+        [ "$kill_state" = /dev/null ] || rm -f "$kill_state"
         return "$status"
     }
 elif ! command -v timeout &>/dev/null; then
     # NIGHTLY_CMDPID_FILE: if set, the timeout shim writes the backgrounded
     # command's PID there so the heartbeat watcher can stall-kill it.
     timeout() {
-        local secs=$1; shift
+        local secs=$1 kill_state; shift
+        # Empty: no kill. "busy <why>" / "done <why>": a tree kill runs / has ended.
+        # The stall watcher writes the same file, so this wait covers both kills.
+        if [ -n "${NIGHTLY_CMDPID_FILE:-}" ]; then
+            kill_state="$NIGHTLY_CMDPID_FILE.treekill"
+            : > "$kill_state"
+        else
+            kill_state=$(mktemp "${TMPDIR:-/tmp}/automouse-treekill.XXXXXX") || kill_state=/dev/null
+        fi
         "$@" &
         local cmd_pid=$!
         if [ -n "${NIGHTLY_CMDPID_FILE:-}" ]; then
             echo "$cmd_pid" > "$NIGHTLY_CMDPID_FILE"
         fi
-        # exec inside subshell guarantees fd closure (bash 3.2 pipeline compat)
         ( exec 0</dev/null 1>/dev/null 2>&1
-          sleep "$secs" && kill -TERM "$cmd_pid" 2>/dev/null \
-            && sleep "${KILL_GRACE_SECS:-15}" && kill -KILL "$cmd_pid" 2>/dev/null
+          sleep "$secs" || exit 0
+          [ ! -s "$kill_state" ] || exit 0
+          echo "busy cap" > "$kill_state"
+          if kill_process_tree "$cmd_pid" "${KILL_GRACE_SECS:-15}"; then
+              echo "done cap" > "$kill_state"
+          else
+              # The tree could not be listed: signal the direct child alone.
+              : > "$kill_state"
+              kill -TERM "$cmd_pid" 2>/dev/null \
+                && sleep "${KILL_GRACE_SECS:-15}" && kill -KILL "$cmd_pid" 2>/dev/null
+          fi
         ) &
         local timer_pid=$!
         local status=0
         wait "$cmd_pid" || status=$?
+        # The direct child can die first. Do not return, or cancel the timer, while
+        # its descendants are still being stopped.
+        await_tree_kill "$kill_state" "$(( ${KILL_GRACE_SECS:-15} + 15 ))" 2>/dev/null || true
+        # A capped wrapper may now outlive its killed child and exit with a code of
+        # its own. Report the cap as 124, as GNU timeout does.
+        case "$(cat "$kill_state" 2>/dev/null):$status" in
+            *cap:0|*cap:124|*cap:137|*cap:143) ;;
+            *cap:*) status=124 ;;
+        esac
         pkill -P "$timer_pid" 2>/dev/null || true
         kill "$timer_pid" 2>/dev/null || true
         wait "$timer_pid" 2>/dev/null || true
+        [ "$kill_state" = /dev/null ] || rm -f "$kill_state"
         return "$status"
     }
 fi
@@ -680,7 +825,11 @@ STALL_KILL_SECS=1800 # kill phase if no stream events for 30 minutes.
                      # `timeout "$REMAINING_SECS"` (<= MAX_IMPL_SECS_LONG/MAX_PP_SECS)
                      # is the hard ceiling, so raising this trades detection latency
                      # for correctness and can never extend a phase past its cap.
-KILL_GRACE_SECS=15   # after SIGTERM, wait this long then SIGKILL — a phase wedged
+# Seconds between TERM and KILL for a whole process tree. The post-plan harness
+# aborts a rebase and may run rescue cleanup after TERM, so this must exceed its
+# _RESCUE_CLEANUP_WAIT_SECS by 15 or more (case tk9 checks it). A tree that exits
+# sooner does not wait the full time.
+KILL_GRACE_SECS=105   # after SIGTERM, wait this long then SIGKILL — a phase wedged
                      # on a dead inference stream traps SIGTERM and ignores it
                      # (the 2026-06-11 run hung 7h on a SIGTERM that never landed)
 ARCHIVE_AGE_DAYS="${NIGHTLY_ARCHIVE_AGE_DAYS:-7}"  # startup-archive entries idle this many days
@@ -1178,20 +1327,29 @@ run_heartbeat_watcher() {
             local target_pid
             target_pid=$(cat "$pid_file" 2>/dev/null) || true
             if [ -n "$target_pid" ] && kill -0 "$target_pid" 2>/dev/null; then
+                # The cap's own tree kill is already running on this command.
+                if [ -s "$pid_file.treekill" ]; then return; fi
+                # Pids are reused. Never tree-kill a process this run did not start,
+                # such as a sibling lane. The phase cap still bounds the phase.
+                if ! pid_descends_from "$target_pid" "$$"; then
+                    printf '[%s] %s WARNING: %s — no events for %ds, pid %s was not started by this run, not killing it\n' \
+                        "$ts" "$slug" "$label" "$age" "$target_pid" >> "$log_file"
+                    continue
+                fi
                 printf '[%s] %s STALL-KILL: %s — no events for %ds, killing pid %s and children\n' \
                     "$ts" "$slug" "$label" "$age" "$target_pid" >> "$log_file"
-                pkill -TERM -P "$target_pid" 2>/dev/null || true
-                kill -TERM "$target_pid" 2>/dev/null || true
                 # SIGTERM can be trapped/ignored by a phase wedged on a dead
-                # inference stream (this hung the 2026-06-11 run for 7h);
-                # escalate to SIGKILL after a grace period.
-                sleep "$KILL_GRACE_SECS"
-                if kill -0 "$target_pid" 2>/dev/null; then
+                # inference stream (this hung the 2026-06-11 run for 7h), so the
+                # helper escalates to SIGKILL after the grace. The shim waits for
+                # "done" before it returns, so cleanup_watcher cannot cut this short.
+                local survivors
+                echo "busy stall" > "$pid_file.treekill"
+                survivors=$(kill_process_tree "$target_pid" "$KILL_GRACE_SECS") || true
+                if [ -n "$survivors" ]; then
                     printf '[%s] %s STALL-KILL: %s — pid %s survived SIGTERM, sending SIGKILL\n' \
-                        "$(date +%H:%M:%S)" "$slug" "$label" "$target_pid" >> "$log_file"
-                    pkill -KILL -P "$target_pid" 2>/dev/null || true
-                    kill -KILL "$target_pid" 2>/dev/null || true
+                        "$(date +%H:%M:%S)" "$slug" "$label" "$survivors" >> "$log_file"
                 fi
+                echo "done stall" > "$pid_file.treekill"
                 return
             else
                 printf '[%s] %s WARNING: %s — no events for %ds (stalled, pid gone)\n' \

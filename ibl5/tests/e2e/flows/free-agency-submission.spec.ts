@@ -1,9 +1,11 @@
 import type { Page } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
 import { assertNoPhpErrors, detectPhpError } from '../helpers/php-errors';
 import { offerForm } from '../helpers/free-agency';
 import { resetFaSignings } from '../helpers/cleanup';
+import { getSavedRows, type SavedRow } from '../helpers/test-state';
 
 // Free Agency submission tests — create, amend, delete offers + quick offer buttons
 // + admin clear_offers (block.php).
@@ -52,7 +54,11 @@ test.describe('Free Agency -- submit and manage offers', () => {
   test('submit valid 1-year custom offer', async ({ page }) => {
     await page.goto('modules.php?name=FreeAgency&pa=negotiate&pid=11');
     const form = offerForm(page);
-    await form.locator('input[name="offeryear1"]').fill('200');
+    const year1 = form.locator('input[name="offeryear1"]');
+    await expect(year1).toBeVisible();
+    await expect(year1, 'no offer is saved before the press').not.toHaveValue('200');
+    await expect(page.getByRole('button', { name: /Delete This Offer/i })).toHaveCount(0);
+    await year1.fill('200');
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
@@ -66,6 +72,7 @@ test.describe('Free Agency -- submit and manage offers', () => {
         await page.goto('modules.php?name=FreeAgency&pa=negotiate&pid=11');
         const deleteBtn = page.getByRole('button', { name: /Delete This Offer/i });
         await expect(deleteBtn).toBeVisible();
+        await expect(offerForm(page).locator('input[name="offeryear1"]')).toHaveValue('200');
       },
     });
   });
@@ -435,6 +442,19 @@ test.describe('Free Agency admin: assign free agents', () => {
   let capturedNewsHometext = '';
   let capturedNewsBodytext = '';
 
+  interface Signing {
+    playerId: number;
+    teamId: number;
+    offers: Record<'offer1' | 'offer2' | 'offer3' | 'offer4' | 'offer5' | 'offer6', number>;
+    offerYears: number;
+  }
+
+  const playerRow = async (request: APIRequestContext, pid: number): Promise<SavedRow> => {
+    const rows = await getSavedRows(request, 'player', { pid });
+    expect(rows, `player ${pid} must exist`).toHaveLength(1);
+    return rows[0];
+  };
+
   test.beforeAll(async ({ request }) => {
     // Re-seed offers so processDay(1) has data to compute signings from.
     // (The outer file-level beforeAll cleared them; this describe needs them present.)
@@ -506,7 +526,7 @@ test.describe('Free Agency admin: assign free agents', () => {
     await switchToIbl(page);
   });
 
-  test('assign_free_agents reaches completed state', async ({ page, appState }) => {
+  test('assign_free_agents reaches completed state', async ({ page, appState, request }) => {
     await appState({ 'Current Season Phase': 'Free Agency', 'Current Season Ending Year': '2026' });
 
     // Load block.php with day=1. Day 1 is the default and applies a demand multiplier
@@ -515,6 +535,12 @@ test.describe('Free Agency admin: assign free agents', () => {
     // assertion on #signingsDataInput below.
     await page.goto('block.php?day=1');
     await assertNoPhpErrors(page, 'on block.php?day=1 before assign');
+    await expect(page.locator('#dayProcessedBanner'), 'day 1 is open before the press').toHaveCount(0);
+    const countStories = async (): Promise<number> => {
+      const response = await request.get('test-state.php?action=count-fa-stories');
+      return ((await response.json()) as { count: number }).count;
+    };
+    expect(await countStories(), 'no assign story before the press').toBe(0);
 
     // Read the server-rendered form values. signings_data is JSON-encoded in the
     // hidden input by block.php:127,341. news_hometext/bodytext are rendered into
@@ -540,6 +566,13 @@ test.describe('Free Agency admin: assign free agents', () => {
     capturedSigningsData = signingsData!;
     capturedNewsHometext = newsHometext;
     capturedNewsBodytext = newsBodytext;
+
+    const signings = JSON.parse(signingsData!) as Signing[];
+    expect(signings.length, 'day=1 must produce at least one signing').toBeGreaterThan(0);
+    for (const signing of signings) {
+      const before = await playerRow(request, signing.playerId);
+      expect(Number(before.fa_signing_flag), `player ${signing.playerId} before assign`).toBe(0);
+    }
 
     // POST the assign action. page.request shares the pinned PHPSESSID with the page
     // context, so CSRF validation passes (same session as the GET that generated the token).
@@ -570,6 +603,35 @@ test.describe('Free Agency admin: assign free agents', () => {
     // (Message/button state is per-request and is not re-asserted here — see comment above.)
     await page.goto('block.php?day=1');
     await assertNoPhpErrors(page, 'on block.php?day=1 after assign');
+    // The banner reads the saved marker row, so it needs no executed=1 in the URL.
+    await expect(page.locator('#dayProcessedBanner')).toBeVisible();
+    expect(await countStories(), 'the press saved one story').toBe(1);
+
+    // Read-back: every signing was written to the player's contract.
+    for (const signing of signings) {
+      const after = await playerRow(request, signing.playerId);
+      const saved = {
+        teamid: Number(after.teamid),
+        fa_signing_flag: Number(after.fa_signing_flag),
+        cy: Number(after.cy),
+        cyt: Number(after.cyt),
+        salaries: [1, 2, 3, 4, 5, 6].map((year) => Number(after[`salary_yr${year}`])),
+      };
+      expect(saved, `player ${signing.playerId} after assign`).toEqual({
+        teamid: signing.teamId,
+        fa_signing_flag: 1,
+        cy: 0,
+        cyt: signing.offerYears,
+        salaries: [
+          signing.offers.offer1,
+          signing.offers.offer2,
+          signing.offers.offer3,
+          signing.offers.offer4,
+          signing.offers.offer5,
+          signing.offers.offer6,
+        ],
+      });
+    }
   });
 
   // New test: verify block.php renders #executedBanner when executed=1 is present
@@ -602,6 +664,13 @@ test.describe('Free Agency admin: assign free agents', () => {
     const csrfToken = await page.locator('input[name="_csrf_token"]').first().getAttribute('value');
     expect(csrfToken, 'CSRF token must be present on block.php for the duplicate-submit test').toBeTruthy();
 
+    const signings = JSON.parse(capturedSigningsData) as Signing[];
+    expect(signings.length).toBeGreaterThan(0);
+    const rowsBefore: SavedRow[] = [];
+    for (const signing of signings) {
+      rowsBefore.push(await playerRow(request, signing.playerId));
+    }
+
     const response = await page.request.post('block.php?day=1', {
       form: {
         action: 'assign_free_agents',
@@ -621,6 +690,11 @@ test.describe('Free Agency admin: assign free agents', () => {
     const countResponse = await request.get('test-state.php?action=count-fa-stories');
     const countData = await countResponse.json() as { count: number };
     expect(countData.count, 'nuke_stories must have exactly one FA story row (no duplicate)').toBe(1);
+
+    // The refused replay changed no player row.
+    for (const [index, signing] of signings.entries()) {
+      expect(await playerRow(request, signing.playerId)).toEqual(rowsBefore[index]);
+    }
   });
 
   test.afterAll(async ({ request }) => {

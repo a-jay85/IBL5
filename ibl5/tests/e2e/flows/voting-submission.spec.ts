@@ -3,7 +3,7 @@ import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { expandVotingCategory } from '../helpers/voting';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
-import { getVotes, resetVote } from '../helpers/test-state';
+import { getSavedRows, getVotes, resetVote } from '../helpers/test-state';
 
 /** Value of the ballot form's hidden CSRF input. Scoped to the ballot form so the nav login form's token is never read. */
 async function ballotCsrfToken(page: Page, formName: string): Promise<string> {
@@ -36,7 +36,7 @@ test.describe.configure({ mode: 'serial' });
 
 test.describe('ASG Voting: submission', () => {
   test.beforeEach(async ({ request }) => {
-    await resetVote(request, 'Metros', 'asg');
+    await resetVote(request, 'Metros', 'asg', { blankBallot: true });
   });
 
   test('submit valid ASG votes', async ({ appState, page, request }) => {
@@ -50,6 +50,15 @@ test.describe('ASG Voting: submission', () => {
     // Expand all categories and select 4 players per category
     const categories = ['ECF', 'ECB', 'WCF', 'WCB'];
 
+    // Ballot columns each category fills, in checkbox order.
+    const slotPrefix: Record<string, string> = {
+      ECF: 'east_f',
+      ECB: 'east_b',
+      WCF: 'west_f',
+      WCB: 'west_b',
+    };
+    const picks: Record<string, string> = {};
+
     for (const cat of categories) {
       await expandVotingCategory(page, cat);
 
@@ -61,11 +70,14 @@ test.describe('ASG Voting: submission', () => {
       const checkboxes = table.locator('input[type="checkbox"]');
       const count = await checkboxes.count();
       const toCheck = Math.min(count, 4);
+      expect(toCheck, `${cat} needs 4 candidates`).toBe(4);
       for (let i = 0; i < toCheck; i++) {
         await checkboxes.nth(i).check();
+        picks[`${slotPrefix[cat]}${i + 1}`] = await checkboxes.nth(i).inputValue();
       }
     }
 
+    expect((await getVotes(request, 'Metros')).asg_voted, 'no ASG vote before the press').toBe(false);
     const submitBtn = page.locator('button').filter({
       hasText: /submit votes/i,
     });
@@ -82,6 +94,9 @@ test.describe('ASG Voting: submission', () => {
       readBack: async () => {
         const votes = await getVotes(request, 'Metros');
         expect(votes.asg_voted, 'ASG vote should be recorded in DB').toBe(true);
+        const ballot = await getSavedRows(request, 'asg-ballot', { team: 'Metros' });
+        expect(ballot).toHaveLength(1);
+        expect(ballot[0]).toMatchObject(picks);
       },
     });
   });
@@ -391,7 +406,7 @@ test.describe('EOY Voting: validation errors', () => {
 
 test.describe('EOY Voting: submission', () => {
   test.beforeEach(async ({ request }) => {
-    await resetVote(request, 'Metros', 'eoy');
+    await resetVote(request, 'Metros', 'eoy', { blankBallot: true });
   });
 
   test('submit valid EOY votes', async ({ appState, page, request }) => {
@@ -405,6 +420,10 @@ test.describe('EOY Voting: submission', () => {
     // Expand all categories and select 1st/2nd/3rd for each
     const categories = ['MVP', 'Six', 'ROY', 'GM'];
 
+    // Ballot columns each category fills, by slot number.
+    const columnPrefix: Record<string, string> = { MVP: 'mvp_', Six: 'six_', ROY: 'roy_', GM: 'gm_' };
+    const picks: Record<string, string> = {};
+
     for (const cat of categories) {
       await expandVotingCategory(page, cat);
 
@@ -414,13 +433,15 @@ test.describe('EOY Voting: submission', () => {
       // For each slot (1st, 2nd, 3rd), pick a different candidate
       for (let slot = 1; slot <= 3; slot++) {
         const radios = table.locator(`input[type="radio"][name="${cat}[${slot}]"]`);
-        const count = await radios.count();
-        if (count >= slot) {
-          await radios.nth(slot - 1).check();
-        }
+        await expect
+          .poll(() => radios.count(), { message: `${cat} slot ${slot} needs ${slot} candidates` })
+          .toBeGreaterThanOrEqual(slot);
+        await radios.nth(slot - 1).check();
+        picks[`${columnPrefix[cat]}${slot}`] = await radios.nth(slot - 1).inputValue();
       }
     }
 
+    expect((await getVotes(request, 'Metros')).eoy_voted, 'no EOY vote before the press').toBe(false);
     const submitBtn = page.locator('button').filter({
       hasText: /submit votes/i,
     });
@@ -437,6 +458,9 @@ test.describe('EOY Voting: submission', () => {
       readBack: async () => {
         const votes = await getVotes(request, 'Metros');
         expect(votes.eoy_voted, 'EOY vote should be recorded in DB').toBe(true);
+        const ballot = await getSavedRows(request, 'eoy-ballot', { team: 'Metros' });
+        expect(ballot).toHaveLength(1);
+        expect(ballot[0]).toMatchObject(picks);
       },
     });
   });

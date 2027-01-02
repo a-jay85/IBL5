@@ -3,13 +3,17 @@ import { assertNoPhpErrors } from '../helpers/php-errors';
 import {
   deleteAwardsAfter,
   getAwards,
+  getSavedRows,
+  plantTradition,
+  restoreTradition,
   setAward,
   setEoyVotes,
   setLeadersHtm,
   setLeadersHtmWithAwardTeams,
   setState,
 } from '../helpers/test-state';
-import type { AwardRow } from '../helpers/test-state';
+import type { AwardRow, PlantedTradition } from '../helpers/test-state';
+import type { Locator, Page } from '@playwright/test';
 import { publicStorageState } from '../helpers/public-storage-state';
 
 // Finals MVP flow — sets Finals MVP for the current season year.
@@ -38,6 +42,12 @@ test.describe.configure({ mode: 'serial' });
 test.describe('LeagueControlPanel — Finals MVP flow', () => {
   test.describe.configure({ mode: 'serial' });
 
+  // A failed run can leave the phase on Playoffs. The panel reads the phase from the
+  // database, so the cookie override cannot set it.
+  test.beforeEach(async ({ request }) => {
+    await setState(request, { 'Current Season Phase': 'Free Agency' });
+  });
+
   test.afterEach(async ({ request }) => {
     // Remove the Finals MVP award this flow inserts so it cannot contaminate
     // updater-awards (which requires the 2026 'IBL Finals MVP' row to be absent).
@@ -53,12 +63,19 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
     await expect(page.locator('form')).toBeVisible();
   });
 
-  test('submits Finals MVP and hides input on reload', async ({ page }) => {
+  test('submits Finals MVP and hides input on reload', async ({ page, request }) => {
+    const finalsMvpRows = async (): Promise<string[]> =>
+      (await getAwards(request, SEASON_YEAR)).awards
+        .filter((row) => row.award === 'IBL Finals MVP')
+        .map((row) => row.name);
     // Step 1: Set phase to Playoffs so awards controls appear
     await page.goto('modules.php?name=LeagueControlPanel');
     await assertNoPhpErrors(page, 'before phase change');
 
     const phaseSelect = page.locator('select[name="SeasonPhase"]');
+    await expect(phaseSelect).toHaveValue('Free Agency');
+    await expect(page.locator('input[name="finals_mvp_name"]')).toHaveCount(0);
+    expect(await finalsMvpRows(), 'no Finals MVP is saved before the press').toEqual([]);
     await phaseSelect.selectOption('Playoffs');
     const phaseButton = page.locator('button[value="set_season_phase"]');
     await Promise.all([
@@ -66,6 +83,8 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
       phaseButton.click(),
     ]);
     await assertNoPhpErrors(page, 'after setting phase to Playoffs');
+    await page.goto('modules.php?name=LeagueControlPanel');
+    await expect(phaseSelect, 'the phase was saved').toHaveValue('Playoffs');
 
     // Step 2: Assert Finals MVP input is visible
     const mvpInput = page.locator('input[name="finals_mvp_name"]');
@@ -96,6 +115,7 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
     await page.reload();
     await assertNoPhpErrors(page, 'after reload');
     await expect(page.locator('input[name="finals_mvp_name"]')).toHaveCount(0);
+    expect(await finalsMvpRows()).toEqual(['__e2e_test']);
 
     // Step 6: Restore phase to Free Agency (CI seed default)
     const restoreSelect = page.locator('select[name="SeasonPhase"]');
@@ -115,33 +135,80 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
 // comes from the Processor return string, so it is engine-/seed-independent.
 
 test.describe('LeagueControlPanel — Update Tradition', () => {
-  test('update_tradition button submits and shows success flash', async ({
-    page,
-  }) => {
-    // Ensure Free Agency phase so the FA controls (incl. this button) render
+  // The planted seasons are visible to the whole database. CI runs the `mutators`
+  // project with one worker, so no other spec sees them there.
+  let planted: PlantedTradition | null = null;
+
+  test.afterEach(async ({ request }) => {
+    if (planted !== null) {
+      await restoreTradition(request, planted);
+      planted = null;
+    }
+  });
+
+  /** Put the panel in Free Agency, where the Update Tradition button renders. */
+  const openTraditionButton = async (page: Page): Promise<Locator> => {
     await page.goto('modules.php?name=LeagueControlPanel');
-    const phaseSelect = page.locator('select[name="SeasonPhase"]');
-    await phaseSelect.selectOption('Free Agency');
-    const phaseButton = page.locator('button[value="set_season_phase"]');
+    await page.locator('select[name="SeasonPhase"]').selectOption('Free Agency');
     await Promise.all([
       page.waitForURL(/success=/),
-      phaseButton.click(),
+      page.locator('button[value="set_season_phase"]').click(),
     ]);
     await assertNoPhpErrors(page, 'after setting phase to Free Agency');
 
     const traditionButton = page.locator('button[value="update_tradition"]');
     await expect(traditionButton).toBeVisible();
+    return traditionButton;
+  };
+
+  test('update_tradition button submits and shows success flash', async ({
+    page,
+    request,
+  }) => {
+    planted = await plantTradition(request, 82);
+    const traditionButton = await openTraditionButton(page);
+    const before = await getSavedRows(request, 'tradition');
+    // (45 + 50) / 2 = 47.5 wins and (37 + 32) / 2 = 34.5 losses, rounded half up.
+    const expected: Record<number, { contract_avg_w: number; contract_avg_l: number }> = {
+      1: { contract_avg_w: 48, contract_avg_l: 35 },
+      2: { contract_avg_w: 35, contract_avg_l: 48 },
+    };
+    for (const [teamid, averages] of Object.entries(expected)) {
+      const row = before.find((saved) => Number(saved.teamid) === Number(teamid));
+      expect(row?.contract_avg_w, `team ${teamid} wins before`).not.toBe(averages.contract_avg_w);
+      expect(row?.contract_avg_l, `team ${teamid} losses before`).not.toBe(averages.contract_avg_l);
+    }
+
+    await traditionButton.click();
+
+    // Only the two planted teams have a complete season.
+    await expect(page.locator('.ibl-alert--success')).toContainText(
+      'tradition factors updated for 2 team(s)',
+    );
+    await assertNoPhpErrors(page, 'after update_tradition click');
+
+    const after = await getSavedRows(request, 'tradition');
+    expect(after).toEqual(
+      before.map((row) => ({ ...row, ...(expected[Number(row.teamid)] ?? {}) })),
+    );
+  });
+
+  test('update_tradition refuses an incomplete season and saves nothing', async ({
+    page,
+    request,
+  }) => {
+    planted = await plantTradition(request, 81);
+    const traditionButton = await openTraditionButton(page);
+    const before = await getSavedRows(request, 'tradition');
 
     await Promise.all([
-      page.waitForURL(/success=/),
+      page.waitForURL(/error=/),
       traditionButton.click(),
     ]);
 
-    await assertNoPhpErrors(page, 'after update_tradition click');
-    await expect(page.locator('.ibl-alert--success')).toBeVisible();
-
-    const body = await page.locator('body').textContent();
-    expect(body).toContain('tradition factors updated');
+    await expect(page.locator('body')).toContainText('Tradition update aborted');
+    await assertNoPhpErrors(page, 'after a refused update_tradition click');
+    expect(await getSavedRows(request, 'tradition')).toEqual(before);
   });
 });
 

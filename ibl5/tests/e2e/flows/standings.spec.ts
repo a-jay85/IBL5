@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/base';
 import { assertNoPhpErrors } from '../helpers/php-errors';
+import { getSavedRows } from '../helpers/test-state';
 import { publicStorageState } from '../helpers/public-storage-state';
 
 // Standings — public, no authentication required.
@@ -98,3 +99,30 @@ test.describe('Standings page flow', () => {
     await assertNoPhpErrors(page, 'on Standings page');
   });
 });
+
+test('each row prints the saved win-loss record and percentage', async ({ page, request }) => {
+  const saved = await getSavedRows(request, 'standings');
+  await page.goto('modules.php?name=Standings');
+
+  const seen = new Set<number>();
+  for (const table of await page.locator('table.ibl-data-table:has(tr[data-team-id])').all()) {
+    const headers = (await table.locator('thead th').allTextContents()).map((h) => h.trim());
+    const recordColumn = headers.indexOf('W-L');
+    const pctColumn = headers.indexOf('Win%');
+    expect(recordColumn).toBeGreaterThan(0);
+    expect(pctColumn).toBeGreaterThan(0);
+
+    for (const teamRow of await table.locator('tbody tr[data-team-id]').all()) {
+      const teamid = Number(await teamRow.getAttribute('data-team-id'));
+      const row = saved.find((r) => r.teamid === teamid);
+      expect(row, `saved standings for team ${teamid}`).toBeDefined();
+      await expect(teamRow.locator('td').nth(recordColumn)).toHaveText(String(row?.league_record));
+      // The page and the column may or may not print the leading zero.
+      const printed = (await teamRow.locator('td').nth(pctColumn).textContent()) ?? '';
+      expect(printed.trim().replace(/^0/, '')).toBe(Number(row?.pct).toFixed(3).replace(/^0/, ''));
+      seen.add(teamid);
+    }
+  }
+  expect(seen.size).toBe(28);
+});
+

@@ -390,6 +390,113 @@ export async function setDraftPickNotes(
   return body.previous;
 }
 
+export type SavedRowsKey =
+  | 'player'
+  | 'player-by-name'
+  | 'draft-pick'
+  | 'demands'
+  | 'trade-items'
+  | 'pick-owner'
+  | 'cash-considerations'
+  | 'trade-stories'
+  | 'draft-class-row'
+  | 'asg-ballot'
+  | 'eoy-ballot'
+  | 'tradition'
+  | 'standings'
+  | 'schedule-between'
+  | 'auth-user'
+  | 'schedule-date'
+  | 'box-score-teams-date'
+  | 'box-score-players-date'
+  | 'player-hist';
+
+export type SavedRow = Record<string, string | number | null>;
+
+/** Reads back the rows a control saved (test-state.php `saved-rows`). */
+export async function getSavedRows(
+  request: APIRequestContext,
+  of: SavedRowsKey,
+  params: Record<string, string | number> = {},
+): Promise<SavedRow[]> {
+  const query = new URLSearchParams({ action: 'saved-rows', of });
+  for (const [key, value] of Object.entries(params)) {
+    query.set(key, String(value));
+  }
+  const res = await request.get(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`saved-rows ${of} failed: ${res.status()} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { rows: SavedRow[] };
+  return body.rows;
+}
+
+/**
+ * Overwrites every saved standings record with 0-99, so a spec can prove the next
+ * updater press saved new ones. Call snapshotRollover first: restoreRollover puts
+ * the old rows back.
+ */
+export async function falsifyStandings(request: APIRequestContext): Promise<void> {
+  const res = await request.post('test-state.php?action=falsify-standings');
+  if (!res.ok()) {
+    throw new Error(`falsify-standings failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
+export interface ReadbackTrade {
+  offerId: number;
+  pid: number;
+  pickId: number;
+  partnerTeamid: number;
+  cash: number;
+  cashMaxId: number;
+  storyMaxId: number;
+}
+
+/** Plants offer 9050 (player, pick and cash) for the accept read-back. */
+export async function plantReadbackTrade(request: APIRequestContext): Promise<ReadbackTrade> {
+  const res = await request.post('test-state.php?action=trade-readback-plant');
+  if (!res.ok()) {
+    throw new Error(`trade-readback-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  return (await res.json()) as ReadbackTrade;
+}
+
+/**
+ * Undoes plantReadbackTrade. Deletes the offer's cash rows newer than `cashAfterId`, and
+ * the accept's news story only when `storyAfterId` (the plant's `storyMaxId`) is given.
+ */
+export async function restoreReadbackTrade(
+  request: APIRequestContext,
+  cashAfterId: number,
+  storyAfterId: number | null = null,
+): Promise<void> {
+  const story = storyAfterId === null ? '' : `&storyAfterId=${storyAfterId}`;
+  const res = await request.delete(
+    `test-state.php?action=trade-readback-restore&cashAfterId=${cashAfterId}${story}`,
+  );
+  if (!res.ok()) {
+    throw new Error(`trade-readback-restore failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
+/** Adds a trade story naming pid 6, as older trade history would. Returns its sid. */
+export async function plantOlderTradeStory(request: APIRequestContext): Promise<number> {
+  const res = await request.post('test-state.php?action=trade-readback-story');
+  if (!res.ok()) {
+    throw new Error(`trade-readback-story failed: ${res.status()} ${await res.text()}`);
+  }
+  return ((await res.json()) as { sid: number }).sid;
+}
+
+/** Deletes the story plantOlderTradeStory added. */
+export async function removeOlderTradeStory(request: APIRequestContext, sid: number): Promise<void> {
+  const res = await request.delete(`test-state.php?action=trade-readback-story&sid=${sid}`);
+  if (!res.ok()) {
+    throw new Error(`trade-readback-story delete failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
 export interface TeamVoteStatus {
   asg_vote: string;
   eoy_vote: string;
@@ -412,13 +519,18 @@ export async function getVotes(
   return (await response.json()) as TeamVoteStatus;
 }
 
+/**
+ * Resets the vote flag. Pass `blankBallot` only from a test that submits a new ballot:
+ * it wipes the saved one.
+ */
 export async function resetVote(
   request: APIRequestContext,
   team: string,
   type: 'asg' | 'eoy',
+  { blankBallot = false }: { blankBallot?: boolean } = {},
 ): Promise<void> {
   const response = await request.delete(
-    `test-state.php?action=reset-vote&team=${encodeURIComponent(team)}&type=${type}`,
+    `test-state.php?action=reset-vote&team=${encodeURIComponent(team)}&type=${type}${blankBallot ? '&ballot=1' : ''}`,
   );
   if (!response.ok()) {
     throw new Error(
@@ -566,6 +678,49 @@ export function createCookieStateFixture() {
     await use(setStateFn);
     // No teardown needed — cookies are scoped to the browser context
   };
+}
+
+export interface TraditionAverages {
+  teamid: number;
+  contract_avg_w: number;
+  contract_avg_l: number;
+}
+
+export interface PlantedTradition {
+  previous: TraditionAverages[];
+  /** Highest box score id before the plant. The restore deletes only above it. */
+  boxMaxId: number;
+}
+
+/** Plant two Metros-Stars seasons of `games` games; returns what restoreTradition needs. */
+export async function plantTradition(
+  request: APIRequestContext,
+  games: 81 | 82,
+): Promise<PlantedTradition> {
+  const res = await request.post(`test-state.php?action=tradition-plant&games=${games}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  return (await res.json()) as PlantedTradition;
+}
+
+/** Delete the planted seasons and write the saved averages back. */
+export async function restoreTradition(
+  request: APIRequestContext,
+  planted: PlantedTradition,
+): Promise<void> {
+  const query = new URLSearchParams({
+    action: 'tradition-restore',
+    boxAfterId: String(planted.boxMaxId),
+  });
+  for (const row of planted.previous) {
+    query.set(`w${row.teamid}`, String(row.contract_avg_w));
+    query.set(`l${row.teamid}`, String(row.contract_avg_l));
+  }
+  const res = await request.delete(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-restore failed: ${res.status()} ${await res.text()}`);
+  }
 }
 
 export interface TradeNoteOffer {

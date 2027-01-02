@@ -62,4 +62,123 @@ describe('test-state.php cleanup safety gates', () => {
     expect(body).toHaveProperty('cleared');
     expect(typeof body.cleared).toBe('number');
   });
+
+  test('tradition-plant rejects any game count except 81 and 82', async () => {
+    for (const games of [0, 83, 999999]) {
+      const res = await fetch(`${stateUrl}?action=tradition-plant&games=${games}`, { method: 'POST' });
+      expect(res.status, `games=${games} must be refused`).toBe(400);
+      expect(await res.json()).toHaveProperty('error');
+    }
+  });
+
+  test('trade-readback-restore keeps stories and cash the fixture did not plant', async () => {
+    const call = async (method: string, query: string) => {
+      const res = await fetch(`${stateUrl}?action=${query}`, { method });
+      expect(res.status, `${method} ${query}`).toBe(200);
+      return (await res.json()) as Record<string, number> & { rows: Array<Record<string, unknown>> };
+    };
+    const stories = async () => (await call('GET', 'saved-rows&of=trade-stories&pid=6')).rows;
+    const cash = async () => (await call('GET', 'saved-rows&of=cash-considerations')).rows;
+
+    const cashBefore = await cash();
+    expect(cashBefore.length, 'the seed holds a cash row').toBeGreaterThan(0);
+    const older = (await call('POST', 'trade-readback-story')).sid;
+    let newer = 0;
+    try {
+      const planted = await call('POST', 'trade-readback-plant');
+      newer = (await call('POST', 'trade-readback-story')).sid;
+      const both = await stories();
+      expect(both.map((r) => Number(r.sid))).toEqual(expect.arrayContaining([older, newer]));
+
+      // No planted story id on record, and a cash floor of 0.
+      await call('DELETE', 'trade-readback-restore&cashAfterId=0');
+      expect(await stories()).toEqual(both);
+      expect(await cash()).toEqual(cashBefore);
+
+      await call('POST', 'trade-readback-plant');
+      await call('DELETE', `trade-readback-restore&cashAfterId=0&storyAfterId=${planted.storyMaxId}`);
+      expect(await stories()).toEqual(both.filter((r) => Number(r.sid) !== newer));
+    } finally {
+      await call('DELETE', 'trade-readback-restore&cashAfterId=0');
+      await call('DELETE', `trade-readback-story&sid=${older}`);
+      await call('DELETE', `trade-readback-story&sid=${newer}`);
+    }
+  });
+
+  test('trade-readback-restore rejects a story id that is not a number', async () => {
+    const res = await fetch(`${stateUrl}?action=trade-readback-restore&cashAfterId=0&storyAfterId=x`, { method: 'DELETE' });
+    expect(res.status).toBe(400);
+  });
+
+  test('tradition-restore keeps box scores from before the plant', async () => {
+    const del = (query: string) => fetch(`${stateUrl}?action=${query}`, { method: 'DELETE' });
+    const plantRes = await fetch(`${stateUrl}?action=tradition-plant&games=82`, { method: 'POST' });
+    expect(plantRes.status).toBe(200);
+    const planted = (await plantRes.json()) as {
+      previous: Array<{ contract_avg_w: number; contract_avg_l: number }>;
+      boxMaxId: number;
+    };
+    const averages = planted.previous
+      .map((row, i) => `w${i + 1}=${row.contract_avg_w}&l${i + 1}=${row.contract_avg_l}`)
+      .join('&');
+    try {
+      expect((await del(`tradition-restore&${averages}`)).status, 'no floor').toBe(400);
+      // With a floor above them, the planted games stand in for games that were there first.
+      const kept = await del(`tradition-restore&${averages}&boxAfterId=999999999`);
+      expect(await kept.json()).toEqual({ deleted: 0 });
+    } finally {
+      // Two seasons of 82 games, two rows each.
+      const gone = await del(`tradition-restore&${averages}&boxAfterId=${planted.boxMaxId}`);
+      expect(await gone.json()).toEqual({ deleted: 328 });
+    }
+  });
+
+  test('clear-shadow-rows refuses without a database snapshot', async () => {
+    const res = await fetch(`${stateUrl}?action=clear-shadow-rows`, { method: 'DELETE' });
+    expect(res.status).toBe(409);
+  });
+
+  test('reset-vote keeps the saved ballot unless asked to blank it', async () => {
+    const ballot = async () => (await fetch(`${stateUrl}?action=saved-rows&of=eoy-ballot&team=Stars`)).json();
+    const before = (await ballot()) as { rows: Array<Record<string, unknown>> };
+    expect(String(before.rows[0]?.mvp_1 ?? ''), 'the seed holds a Stars ballot').not.toBe('');
+    const res = await fetch(`${stateUrl}?action=reset-vote&team=Stars&type=eoy`, { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(await ballot()).toEqual(before);
+  });
+
+  test('sim-save-remove deletes only its own archive', async (ctx) => {
+    // ci-seed.sql sets the current season ending year to 2026. The rollover
+    // actions for 2025 with folder=next write into that same season folder.
+    const post = (query: string) => fetch(`${stateUrl}?action=${query}`, { method: 'POST' });
+    const del = (query: string) => fetch(`${stateUrl}?action=${query}`, { method: 'DELETE' });
+    const folder = async (): Promise<string[]> => {
+      const res = await fetch(`${stateUrl}?action=rollover-status&year=2025`);
+      return ((await res.json()) as { next_folder: string[] }).next_folder;
+    };
+
+    const writableRes = await fetch(`${stateUrl}?action=rollover-backups-writable&year=2025`);
+    const { writable } = (await writableRes.json()) as { writable: boolean };
+    // A worktree stack mounts backups read-only, so nothing can be planted there.
+    // CI grants the write access, so there an unwritable folder is a failure.
+    if (process.env.CI) expect(writable, 'CI must be able to write backups').toBe(true);
+    if (!writable) ctx.skip();
+
+    try {
+      expect((await post('sim-save-plant&year=2026')).status).toBe(200);
+      expect(await folder()).toHaveLength(1);
+      expect((await del('sim-save-remove&year=2026')).status).toBe(200);
+      expect(await folder()).toEqual([]);
+
+      expect((await del('rollover-plant-save&year=2025&folder=next')).status).toBe(200);
+      const foreign = await folder();
+      expect(foreign).toHaveLength(1);
+      expect((await post('sim-save-plant&year=2026')).status).toBe(409);
+      expect((await del('sim-save-remove&year=2026')).status).toBe(200);
+      expect(await folder()).toEqual(foreign);
+    } finally {
+      await del('sim-save-remove&year=2026');
+      await del('rollover-restore&year=2025');
+    }
+  });
 });

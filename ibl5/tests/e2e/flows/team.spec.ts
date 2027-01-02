@@ -2,6 +2,7 @@ import { test, expect } from '../fixtures/base';
 import { test as publicTest, expect as publicExpect } from '../fixtures/public';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { publicStorageState } from '../helpers/public-storage-state';
+import { getSavedRows } from '../helpers/test-state';
 
 // Team page — public, no authentication required.
 // Current-season teams use a dropdown (.ibl-view-select), not tabs.
@@ -66,14 +67,6 @@ publicTest.describe('Team page: playoffs display mode', () => {
 test.describe('Team page: dropdown content changes', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('modules.php?name=Team&op=team&teamid=1');
-  });
-
-  test('switching to contracts shows salary columns', async ({ page }) => {
-    const dropdown = page.locator('.ibl-view-select').first();
-    await dropdown.selectOption('contracts');
-
-    // Dropdown triggers page reload — wait for salary headers to appear
-    await expect(page.locator('th.col-salary').first()).toBeVisible({ timeout: 10000 });
   });
 
   test('switching back to ratings shows rating columns', async ({ page }) => {
@@ -217,5 +210,29 @@ publicTest.describe('Team page: offense/defense footer stats', () => {
     const tfoot = page.locator('.ibl-data-table tfoot');
     await publicExpect(tfoot).toContainText(/\S.*\sOffense\b/);
     await publicExpect(tfoot).toContainText(/\S.*\sDefense\b/);
+  });
+});
+
+publicTest.describe('Team page: saved salaries', () => {
+  publicTest('switching to contracts shows salary columns', async ({ appState, page, request }) => {
+    const [saved] = await getSavedRows(request, 'player', { pid: 1 });
+    const salaries = page
+      .locator('tr')
+      .filter({ has: page.locator('a[href$="pid=1"]') })
+      .first()
+      .locator('td.col-salary');
+
+    await appState({ 'Current Season Phase': 'Regular Season', 'Current Season Ending Year': '2026' });
+    await page.goto('modules.php?name=Team&op=team&teamid=1');
+    await page.locator('.ibl-view-select').first().selectOption('contracts');
+    // Dropdown triggers page reload — wait for this season's salary header
+    await publicExpect(page.locator('th.col-salary').first()).toHaveText('25-26', { timeout: 10000 });
+    await publicExpect(salaries.nth(0)).toHaveText(String(saved.salary_yr1));
+    await publicExpect(salaries.nth(1)).toHaveText(String(saved.salary_yr2));
+
+    // In free agency the first column is next season's salary.
+    await appState({ 'Current Season Phase': 'Free Agency', 'Current Season Ending Year': '2026' });
+    await page.goto('modules.php?name=Team&op=team&teamid=1&display=contracts');
+    await publicExpect(salaries.nth(0)).toHaveText(String(saved.salary_yr2));
   });
 });

@@ -3,6 +3,7 @@ import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
 import { resetWaiverPlayer } from '../helpers/cleanup';
+import { getSavedRows } from '../helpers/test-state';
 
 // Waivers submission flow — tests that actually submit waiver moves.
 // Serial: add/waive mutate roster state. Runs in the `mutators` project
@@ -55,8 +56,13 @@ test.describe('Waivers: add player', () => {
     await expect.poll(() => playerOptions.count()).toBeGreaterThan(0);
   });
 
-  test('submit add: sign free agent', async ({ appState, page }) => {
+  test('submit add: sign free agent', async ({ appState, page, request }) => {
     await appState(OFFSEASON_STATE);
+    const savedTeam = async (): Promise<number[]> =>
+      (await getSavedRows(request, 'player', { pid: FREE_AGENT_PID })).map((row) =>
+        Number(row.teamid),
+      );
+    expect(await savedTeam(), 'the free agent has no team before the press').toEqual([0]);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
@@ -99,6 +105,7 @@ test.describe('Waivers: add player', () => {
         await assertNoPhpErrors(page, 'after waiver add');
       },
       readBack: async () => {
+        expect(await savedTeam()).toEqual([1]);
         await page.goto('modules.php?name=Team&op=team&teamid=1');
         await expect(page.locator('body')).toContainText(playerNameOnly, { timeout: 5000 });
       },

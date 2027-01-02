@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/auth';
-import type { Page, APIRequestContext } from '../fixtures/base';
+import type { Page, APIRequestContext, Locator } from '../fixtures/base';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { gotoWithRetry } from '../helpers/navigation';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
@@ -13,7 +13,12 @@ import {
 import {
   cleanUpTradeNoteOffer,
   createRivalOffer,
+  getSavedRows,
   getTradeNoteState,
+  plantOlderTradeStory,
+  plantReadbackTrade,
+  removeOlderTradeStory,
+  restoreReadbackTrade,
   setCashTradeOffer,
   setStaleTradeOffer,
   setWaivedTradeOffer,
@@ -215,6 +220,22 @@ async function submitOffer(
   return response.headers()['location'] ?? '';
 }
 
+/** The player id a roster checkbox stands for: the `index<k>` input beside `check<k>`. */
+async function checkedPlayerId(checkbox: Locator): Promise<number> {
+  return checkbox.evaluate((el) => {
+    const box = el as HTMLInputElement;
+    const k = box.name.replace('check', '');
+    const index = box.form?.querySelector<HTMLInputElement>(`input[name="index${k}"]`);
+    return Number(index?.value ?? 0);
+  });
+}
+
+/** Highest saved cash row id, so a restore only deletes rows written after it. */
+async function highestCashId(request: APIRequestContext): Promise<number> {
+  const rows = await getSavedRows(request, 'cash-considerations');
+  return rows.reduce((max, row) => Math.max(max, Number(row.id)), 0);
+}
+
 // ---------------------------------------------------------------------------
 // Block 1: Players-only trade (UI-driven)
 // ---------------------------------------------------------------------------
@@ -225,9 +246,11 @@ test.describe('Trade submission: players-only (UI)', () => {
   test('submit a player-for-player trade via the form', async ({
     appState,
     page,
+    request,
   }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
 
+    const offersBefore = await collectOfferIdSet(page);
     const fd = await findPartner(
       page,
       (fd) =>
@@ -244,6 +267,7 @@ test.describe('Trade submission: players-only (UI)', () => {
       .locator('input[type="checkbox"]')
       .first();
     await userCheckbox.check();
+    const userPid = await checkedPlayerId(userCheckbox);
 
     const partnerCheckbox = page
       .locator('.trading-roster.team-table')
@@ -251,6 +275,9 @@ test.describe('Trade submission: players-only (UI)', () => {
       .locator('input[type="checkbox"]')
       .first();
     await partnerCheckbox.check();
+    const partnerPid = await checkedPlayerId(partnerCheckbox);
+    expect(userPid, 'checked user player id').toBeGreaterThan(0);
+    expect(partnerPid, 'checked partner player id').toBeGreaterThan(0);
 
     const submitBtn = page.locator(
       'form[name="Trade_Offer"] button[type="submit"]',
@@ -268,16 +295,15 @@ test.describe('Trade submission: players-only (UI)', () => {
         await assertNoPhpErrors(page, 'after player trade submission');
       },
       readBack: async () => {
-        const buttons = page.locator('[data-preview-offer]');
-        const count = await buttons.count();
-        let maxId = 0;
-        for (let i = 0; i < count; i++) {
-          const idStr = await buttons.nth(i).getAttribute('data-preview-offer');
-          const id = parseInt(idStr ?? '0', 10);
-          if (id > maxId) maxId = id;
+        const wanted = [userPid, partnerPid].sort((a, b) => a - b);
+        const matches: number[] = [];
+        for (const id of await collectNewOfferIds(page, offersBefore)) {
+          const items = await getSavedRows(request, 'trade-items', { offer: id });
+          const itemIds = items.map((r) => Number(r.itemid)).sort((a, b) => a - b);
+          if (JSON.stringify(itemIds) === JSON.stringify(wanted)) matches.push(id);
         }
-        expect(maxId, 'new offer ID should be positive').toBeGreaterThan(0);
-        createdOfferIds.push(maxId);
+        expect(matches, 'exactly one new offer holds the two checked players').toHaveLength(1);
+        createdOfferIds.push(...matches);
       },
     });
   });
@@ -660,12 +686,26 @@ test.describe('Trade submission: accept and reject', () => {
   let offerAId = 0;
   let offerBId = 0;
   let setupDone = false;
+  let plantedCashMaxId: number | null = null;
+  let plantedStoryMaxId: number | null = null;
+  let olderStoryId: number | null = null;
+
   const rivalOffers: RivalOffer[] = [];
 
   test.afterEach(async ({ request }) => {
     for (const rival of rivalOffers.splice(0)) {
       await cleanUpTradeNoteOffer(request, rival);
     }
+  });
+
+  test.afterAll(async ({ request }) => {
+    await restoreReadbackTrade(
+      request,
+      plantedCashMaxId ?? (await highestCashId(request)),
+      plantedStoryMaxId,
+    );
+    if (olderStoryId !== null) await removeOlderTradeStory(request, olderStoryId);
+    await request.delete('test-state.php?action=reset-trade-offers');
   });
 
   test('create offers for accept/reject tests', async ({
@@ -784,6 +824,19 @@ test.describe('Trade submission: accept and reject', () => {
     const token = await getAcceptCsrfToken(page);
     expect(token, 'CI seed must provide offers with accept forms on review page').toBeTruthy();
 
+    const itemsBefore = await getSavedRows(request, 'trade-items', { offer: offerAId });
+    expect(itemsBefore.length, 'offer A has items').toBeGreaterThan(0);
+    const playerPids = itemsBefore.filter((r) => r.itemtype === '1').map((r) => Number(r.itemid));
+    const teamsOf = async (): Promise<number[]> => {
+      const teams: number[] = [];
+      for (const pid of playerPids) {
+        const [player] = await getSavedRows(request, 'player', { pid });
+        teams.push(Number(player?.teamid));
+      }
+      return teams;
+    };
+    const teamsBefore = await teamsOf();
+
     const response = await request.post(
       '/ibl5/modules/Trading/accepttradeoffer.php',
       {
@@ -802,30 +855,34 @@ test.describe('Trade submission: accept and reject', () => {
       has: page.locator(`[data-preview-offer="${offerAId}"]`),
     });
     await expect(offerACard, 'refused offer must stay pending').toBeVisible();
+    expect(await getSavedRows(request, 'trade-items', { offer: offerAId })).toEqual(itemsBefore);
+    expect(await teamsOf(), 'no offered player moved').toEqual(teamsBefore);
   });
 
   test('accept offer via UI', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    await restoreReadbackTrade(request, await highestCashId(request));
+    olderStoryId = await plantOlderTradeStory(request);
+    const planted = await plantReadbackTrade(request);
+    plantedCashMaxId = planted.cashMaxId;
+    plantedStoryMaxId = planted.storyMaxId;
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
-    // Find any offer card with an Accept button (user has the "hammer").
-    // Self-created offers show "Awaiting Approval" — only partner-created
-    // or seeded offers (where approval = user's team) have Accept.
-    // Skip the stale (9101), waived (9102) and cash (9103) cards in case one is left over.
-    const acceptableCard = page.locator('.trade-offer-card').filter({
-      has: page.locator('.ibl-btn--success'),
-      hasNot: page.locator('[data-preview-offer="9101"]'),
-    }).filter({
-      hasNot: page.locator('[data-preview-offer="9102"]'),
-    }).filter({
-      hasNot: page.locator('[data-preview-offer="9103"]'),
-    });
+    const acceptedOfferId = planted.offerId;
+    const acceptBtn = page
+      .locator('.trade-offer-card')
+      .filter({ has: page.locator(`[data-preview-offer="${acceptedOfferId}"]`) })
+      .locator('.ibl-btn--success');
+    await expect(acceptBtn, 'planted offer shows an Accept button').toHaveCount(1);
 
-    await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
+    const [playerBefore] = await getSavedRows(request, 'player', { pid: planted.pid });
+    expect(Number(playerBefore?.teamid)).toBe(planted.partnerTeamid);
+    const [pickBefore] = await getSavedRows(request, 'pick-owner', { pick: planted.pickId });
+    expect(Number(pickBefore?.owner_teamid)).toBe(1);
+    const cashBefore = await getSavedRows(request, 'cash-considerations');
+    expect(cashBefore.filter((r) => Number(r.id) > planted.cashMaxId)).toEqual([]);
 
-    const acceptBtn = acceptableCard.first().locator('.ibl-btn--success');
-    const acceptedOfferId = await acceptableCard.first().locator('[data-preview-offer]').getAttribute('data-preview-offer');
-    const rival = await createRivalOffer(request, Number(acceptedOfferId));
+    const rival = await createRivalOffer(request, acceptedOfferId);
     rivalOffers.push(rival);
     expect((await getTradeNoteState(request, rival)).offerRows).toBe(1);
 
@@ -847,6 +904,32 @@ test.describe('Trade submission: accept and reject', () => {
           has: page.locator(`[data-preview-offer="${acceptedOfferId}"]`),
         });
         await expect(acceptedCard, 'accepted offer card must be gone after trade is processed').toHaveCount(0);
+
+        const [player] = await getSavedRows(request, 'player', { pid: planted.pid });
+        expect(Number(player?.teamid), 'the player moved to Metros').toBe(1);
+        const [pick] = await getSavedRows(request, 'pick-owner', { pick: planted.pickId });
+        expect(Number(pick?.owner_teamid), 'the pick moved to the partner').toBe(planted.partnerTeamid);
+
+        const newCash = (await getSavedRows(request, 'cash-considerations'))
+          .filter((r) => Number(r.id) > planted.cashMaxId)
+          .map((r) => ({
+            teamid: Number(r.teamid),
+            counterparty: Number(r.counterparty_teamid),
+            offer: Number(r.trade_offer_id),
+            cy: Number(r.cy),
+            cyt: Number(r.cyt),
+            salary_yr1: Number(r.salary_yr1),
+            salary_yr2: Number(r.salary_yr2),
+          }));
+        const leg = { offer: acceptedOfferId, cy: 1, cyt: 1, salary_yr2: 0 };
+        expect(newCash).toEqual([
+          { ...leg, teamid: planted.partnerTeamid, counterparty: 1, salary_yr1: planted.cash },
+          { ...leg, teamid: 1, counterparty: planted.partnerTeamid, salary_yr1: -planted.cash },
+        ]);
+
+        const items = await getSavedRows(request, 'trade-items', { offer: acceptedOfferId });
+        expect(items.map((r) => r.approval)).toEqual(['completed', 'completed', 'completed']);
+
         const rivalState = await getTradeNoteState(request, rival);
         expect(rivalState.offerRows, 'the other offer for the traded player must be called off').toBe(0);
         expect(rivalState.noteTeams).toEqual([...rival.teams].sort());
@@ -857,6 +940,68 @@ test.describe('Trade submission: accept and reject', () => {
     if (setupDone && offerAId > 0) {
       await rejectOfferSafe(request, offerAId);
     }
+  });
+
+  test('restoring the accepted trade deletes its news story and keeps an older one', async ({ request }) => {
+    expect(olderStoryId, 'the accept test planted an older story').not.toBeNull();
+    const storyIds = async () =>
+      (await getSavedRows(request, 'trade-stories', { pid: 6 })).map((r) => Number(r.sid));
+    const before = await storyIds();
+    const older = before.filter((sid) => sid <= plantedStoryMaxId!);
+    expect(older).toContain(olderStoryId);
+    expect(before.length - older.length, 'the accept wrote one story').toBe(1);
+
+    await restoreReadbackTrade(request, plantedCashMaxId!, plantedStoryMaxId);
+    expect(await storyIds()).toEqual(older);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A dead run can leave either fixture planted, so neither may touch the other
+// ---------------------------------------------------------------------------
+
+test.describe('Trade fixtures: read-back and waived offers stay apart', () => {
+  let cashAfterId = 0;
+
+  test.beforeEach(async ({ request }) => {
+    cashAfterId = await highestCashId(request);
+  });
+
+  test.afterEach(async ({ request }) => {
+    await restoreReadbackTrade(request, cashAfterId);
+    await setWaivedTradeOffer(request, false);
+  });
+
+  test('planting and restoring the read-back offer leaves a leftover waived offer alone', async ({ request }) => {
+    const { teams } = await setWaivedTradeOffer(request, true);
+    const waivedRows = async () => ({
+      items: await getSavedRows(request, 'trade-items', { offer: 9102 }),
+      waived: await getSavedRows(request, 'player', { pid: 200002545 }),
+      other: await getSavedRows(request, 'player', { pid: 10 }),
+    });
+    const before = await waivedRows();
+    expect(before.items).toHaveLength(2);
+    expect(Number(before.waived[0]?.teamid)).toBe(teams.waived);
+
+    // The accept test starts with a restore, before it has planted anything.
+    await restoreReadbackTrade(request, cashAfterId);
+    expect(await waivedRows(), 'a restore with nothing planted').toEqual(before);
+
+    await plantReadbackTrade(request);
+    await restoreReadbackTrade(request, cashAfterId);
+    expect(await waivedRows(), 'a plant and restore').toEqual(before);
+  });
+
+  test('removing the waived offer leaves a leftover read-back offer alone', async ({ request }) => {
+    await restoreReadbackTrade(request, cashAfterId);
+    const planted = await plantReadbackTrade(request);
+    const before = await getSavedRows(request, 'trade-items', { offer: planted.offerId });
+    expect(before).toHaveLength(3);
+
+    await setWaivedTradeOffer(request, true);
+    await setWaivedTradeOffer(request, false);
+
+    expect(await getSavedRows(request, 'trade-items', { offer: planted.offerId })).toEqual(before);
   });
 });
 

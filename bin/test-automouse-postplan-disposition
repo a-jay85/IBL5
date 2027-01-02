@@ -2122,6 +2122,23 @@ if rl_run 137 4242; then echo "ok: rl3-gh-failure-is-best-effort"
 else echo "FAIL: rl3-gh-failure-is-best-effort"; FAILED=1; fi
 unset RL_GH_FAIL
 
+# rl5: the wrapper's TERM trap already commented in this phase, so the label goes
+# and no second comment is posted.
+printf '%s\n' 'earlier line' 'post-plan-now: failure-comment=https://x/1' > "$RL_DIR/log"
+PP_LOG_BEFORE=1 rl_run 137 4242
+if grep -qF 'issues/4242/labels/post-plan-running' "$RL_CALLS" \
+   && ! grep -qF 'pr comment' "$RL_CALLS"; then
+    echo "ok: rl5-wrapper-commented-no-second-comment"
+else echo "FAIL: rl5-wrapper-commented-no-second-comment — $(cat "$RL_CALLS")"; FAILED=1; fi
+
+# rl6: a comment line from an earlier phase, or a post that only logged "unknown",
+# still gets the runner's comment.
+printf '%s\n' 'post-plan-now: failure-comment=https://x/1' 'post-plan-now: failure-comment=unknown' > "$RL_DIR/log"
+PP_LOG_BEFORE=1 rl_run 137 4242
+if grep -qF 'pr comment 4242' "$RL_CALLS"; then
+    echo "ok: rl6-old-or-failed-comment-still-comments"
+else echo "FAIL: rl6-old-or-failed-comment-still-comments — $(cat "$RL_CALLS")"; FAILED=1; fi
+
 # rl4: wiring. The call sits right after PP_CAP and is gated on PP_CAP -eq 1.
 RL_WIRE=$(grep -A3 -F 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$REMAINING_SECS" && PP_CAP=1' "$RUNNER")
 if grep -qF 'if [ "$PP_CAP" -eq 1 ]; then' <<<"$RL_WIRE" \

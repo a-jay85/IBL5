@@ -15,10 +15,11 @@ use Trading\Contracts\TradeOfferGrouperInterface;
  * DeadTradeOfferFinder - The one place that decides whether an offer is dead or live
  *
  * An offer is dead when a player or pick in it can no longer be sent by the team
- * named as its sender, or when it names a team the league does not have. The page,
- * the stored note, the Discord message and the API reason all take their text from
- * here. Salary cap and roster size never make an offer dead. Missing cash and an
- * unknown item type do, but only after an accept has failed on them.
+ * named as its sender, when the offer form would no longer list it, or when it names
+ * a team the league does not have. The page, the stored note, the Discord message and
+ * the API reason all take their text from here. Salary cap and roster size never make
+ * an offer dead. Missing cash and an unknown item type do, but only after an accept
+ * has failed on them.
  *
  * @see DeadTradeOfferFinderInterface For method contracts
  *
@@ -31,6 +32,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 {
     /**
      * @param \Closure(): int $seasonEndingYear Read only when an offer is dead, to label its cash by season
+     * @param \Closure(): bool $contractYearsAdvanced True when a trade counts in next season
      */
     public function __construct(
         private readonly TradeAssetRepositoryInterface $assetRepository,
@@ -38,6 +40,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         private readonly TradeCashRepositoryInterface $cashRepository,
         private readonly TradeOfferGrouperInterface $offerGrouper,
         private readonly \Closure $seasonEndingYear,
+        private readonly \Closure $contractYearsAdvanced,
     ) {
     }
 
@@ -79,6 +82,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
         $players = $playerIds === [] ? [] : $this->assetRepository->getPlayersByIds(array_values(array_unique($playerIds)));
         $picks = $pickIds === [] ? [] : $this->assetRepository->getDraftPicksByIds(array_values(array_unique($pickIds)));
+        $advanced = $playerIds !== [] && ($this->contractYearsAdvanced)();
 
         $offers = [];
         foreach ($rows as $row) {
@@ -87,7 +91,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 
         $reasonsByOffer = [];
         foreach ($rows as $row) {
-            $reason = $this->reasonFor($row, $players, $picks)
+            $reason = $this->reasonFor($row, $players, $picks, $advanced)
                 ?? ($afterFailedAccept ? $this->unprocessableReason($row) : null);
             if ($reason !== null) {
                 $reasonsByOffer[$row['tradeofferid']][$reason] = $reason;
@@ -140,7 +144,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
      * @param array<int, DraftPickRow> $picks
      * @return string|null Null when this row is live
      */
-    private function reasonFor(array $row, array $players, array $picks): ?string
+    private function reasonFor(array $row, array $players, array $picks, bool $advanced): ?string
     {
         $from = $row['trade_from'];
         $fromId = $this->teamIdentityRepository->getTidFromTeamname($from);
@@ -151,7 +155,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
 
         return match (TradeItemType::tryFrom($row['itemtype'])) {
-            TradeItemType::Player => $this->playerReason($from, (int) $fromId, $players[$row['itemid']] ?? null),
+            TradeItemType::Player => $this->playerReason($from, (int) $fromId, $players[$row['itemid']] ?? null, $advanced),
             TradeItemType::DraftPick => $this->pickReason($from, (int) $fromId, $picks[$row['itemid']] ?? null),
             default => null,
         };
@@ -160,7 +164,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     /**
      * @param PlayerRow|null $player
      */
-    private function playerReason(string $from, int $fromId, ?array $player): ?string
+    private function playerReason(string $from, int $fromId, ?array $player, bool $advanced): ?string
     {
         if ($player === null) {
             return "The {$from} no longer have a player in this offer, who has left the league.";
@@ -184,6 +188,10 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         $ordinal = $player['ordinal'];
         if ($ordinal !== null && $ordinal > JsbConstants::WAIVERS_ORDINAL) {
             return "The {$from} put {$name} on waivers.";
+        }
+
+        if (TradePlayerContract::amount($player, $advanced) === 0) {
+            return "The {$from} can no longer send {$name}, whose contract is up.";
         }
 
         return null;

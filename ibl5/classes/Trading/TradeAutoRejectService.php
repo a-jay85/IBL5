@@ -65,6 +65,7 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
                 $cashRepository,
                 new TradeOfferGrouper($assetRepository, $cashRepository),
                 static fn (): int => \Season\SharedSeason::get($db)->endingYear,
+                static fn (): bool => \Season\SharedSeason::get($db)->advancesContractYears(),
             ),
             new TradeNoteRepository($db),
             $teamIdentityRepository,

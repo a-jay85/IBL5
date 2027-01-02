@@ -11,6 +11,8 @@ use Season\Season;
  *
  * Pure renderer that receives pre-computed data from TradingService.
  * All methods return HTML strings via output buffering.
+ *
+ * @phpstan-import-type TradeNote from \Trading\Contracts\TradeNoteRepositoryInterface
  */
 interface TradingViewInterface
 {
@@ -39,10 +41,15 @@ interface TradingViewInterface
     /**
      * Render the "trades not allowed" message
      *
+     * The GM's auto-reject notes and the result alert show above the message.
+     *
      * @param Season $season Season object for checking waiver status
+     * @param array<int, TradeNote> $tradeNotes Keyed by trade offer ID
+     * @param string|null $result Alert code from the URL
+     * @param string|null $error Error text from the URL
      * @return string HTML message about trading being closed
      */
-    public function renderTradesClosed(Season $season): string;
+    public function renderTradesClosed(Season $season, array $tradeNotes = [], ?string $result = null, ?string $error = null): string;
 
     /**
      * Render team selection links for trading partner selection

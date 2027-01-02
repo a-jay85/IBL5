@@ -489,6 +489,7 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
             new \Waivers\WaiversValidator(),
             new \Topics\News\NewsRepository($conn),
             $conn,
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             self::createStub(\Psr\Log\LoggerInterface::class),
             $season,
             null,

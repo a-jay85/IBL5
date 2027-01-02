@@ -42,6 +42,7 @@ class WaiversProcessorClockTest extends TestCase
             $validator,
             self::createStub(\Topics\News\NewsRepository::class),
             self::createStub(\mysqli::class),
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             null,
             new FixedClock($pinnedNow)

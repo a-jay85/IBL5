@@ -1,6 +1,6 @@
 ---
 description: Serve the accumulated per-SHA visual-review gh-pages tree via a workflow_run-triggered GitHub Actions Pages deploy (build_type: workflow), replacing the stuck legacy Jekyll branch-build that 404'd.
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 ---
 
 # ADR-0078: Serve the VR gallery via Actions (workflow_run → deploy-pages), not legacy Jekyll
@@ -72,7 +72,7 @@ retired, only its serving mechanism is amended, so no reciprocal `Status: Supers
 
 ## References
 
-- `.github/workflows/pages-deploy.yml` — the `workflow_run`-triggered Actions deploy that serves
+- `.github/workflows/pages-deploy.yml` is the dispatch-triggered Actions deploy that serves
   the whole `gh-pages` tree (this ADR).
 - `ibl5/docs/decisions/0068-visual-review-pr-publishing.md` — the amended decision.
 - `.github/workflows/e2e-tests.yml` — the `peaceiris` push and `vr-pages-cleanup` job that

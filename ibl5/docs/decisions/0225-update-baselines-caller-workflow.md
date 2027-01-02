@@ -1,6 +1,6 @@
 ---
 description: The update-baselines label starts its own caller workflow, so e2e-tests.yml never triggers on label events and cannot re-post the required E2E Tests check.
-last_verified: 2026-11-02
+last_verified: 2027-01-01
 owner: ajaynicolas
 ---
 

@@ -1,6 +1,6 @@
 ---
 description: bin/plan-tier-hint routes /plan tasks with one Opus 5.5 judge call that reads Step 3's check list at run time and fails safe to xhigh; supersedes ADR-0122's regex word lists.
-last_verified: 2026-11-02
+last_verified: 2027-01-01
 ---
 
 # ADR-0222: Opus 5.5 judge for `bin/plan-tier-hint`
@@ -92,3 +92,7 @@ The 14-row corpus was rerun on the prompt that ships, with the judge argv carryi
 **Superseded by:** ADR-0226 (`0226-plan-tier-hint-open-judgment.md`).
 
 The check-list extraction and the xhigh failsafe this ADR chose were replaced by one open Opus 5.5 question with no trigger list. Any judge failure now prints default, and every verdict is logged. The CLI, the stub seam, and the `bin/plan-now` exit-4 wiring above still hold.
+
+## Addendum — judge model (2027-01-01) <!-- slop-ok -->
+
+The Decision names `claude-opus-5-5` as the judge model. As of 2027-01-01 `bin/plan-tier-hint` sets `JUDGE_MODEL=claude-opus-5-6`. The model was moved to the newer Opus.

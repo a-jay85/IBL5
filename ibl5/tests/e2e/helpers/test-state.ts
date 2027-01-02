@@ -134,6 +134,23 @@ export async function setAward(
   }
 }
 
+/** Resets offer 9103 (Stars cash to the Metros) and returns what the last press left behind. */
+export async function setCashLegOffer(
+  request: APIRequestContext,
+  state: 'off' | 'good' | 'no-cash-row',
+): Promise<{
+  ledger: { team: string; salary_yr1: number }[];
+  approvals: string[];
+  /** The players `no-cash-row` put in the offer: one from the Stars, then one from the Metros. */
+  players: { pid: number; name: string; teamid: number }[];
+}> {
+  const response = await request.delete(`test-state.php?action=cash-leg-offer&state=${state}`);
+  if (!response.ok()) {
+    throw new Error(`cash-leg-offer failed: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
 export async function setSeasonDraftPick(
   request: APIRequestContext,
   year: number,

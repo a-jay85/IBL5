@@ -8,14 +8,17 @@ use League\JsbConstants;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\Contracts\DeadTradeOfferFinderInterface;
 use Trading\Contracts\TradeAssetRepositoryInterface;
+use Trading\Contracts\TradeCashRepositoryInterface;
+use Trading\Contracts\TradeOfferGrouperInterface;
 
 /**
  * DeadTradeOfferFinder - The one place that decides whether an offer is dead or live
  *
  * An offer is dead when a player or pick in it can no longer be sent by the team
- * named as its sender. The page, the stored note, the Discord message and the
- * API reason all take their text from here. Cash, salary cap and roster size
- * never make an offer dead.
+ * named as its sender, or when it names a team the league does not have. The page,
+ * the stored note, the Discord message and the API reason all take their text from
+ * here. Salary cap and roster size never make an offer dead. Missing cash and an
+ * unknown item type do, but only after an accept has failed on them.
  *
  * @see DeadTradeOfferFinderInterface For method contracts
  *
@@ -26,9 +29,15 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
  */
 class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 {
+    /**
+     * @param \Closure(): int $seasonEndingYear Read only when an offer is dead, to label its cash by season
+     */
     public function __construct(
         private readonly TradeAssetRepositoryInterface $assetRepository,
         private readonly TeamIdentityRepositoryInterface $teamIdentityRepository,
+        private readonly TradeCashRepositoryInterface $cashRepository,
+        private readonly TradeOfferGrouperInterface $offerGrouper,
+        private readonly \Closure $seasonEndingYear,
     ) {
     }
 
@@ -36,6 +45,23 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
      * @see DeadTradeOfferFinderInterface::findDead()
      */
     public function findDead(array $rows): array
+    {
+        return $this->find($rows, false);
+    }
+
+    /**
+     * @see DeadTradeOfferFinderInterface::findUnprocessable()
+     */
+    public function findUnprocessable(array $rows): array
+    {
+        return $this->find($rows, true);
+    }
+
+    /**
+     * @param list<TradeInfoRow> $rows
+     * @return array<int, DeadOffer>
+     */
+    private function find(array $rows, bool $afterFailedAccept): array
     {
         $rows = array_filter(
             $rows,
@@ -59,26 +85,53 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
             $offers[$row['tradeofferid']][] = $row;
         }
 
-        $dead = [];
-        foreach ($offers as $offerId => $offerRows) {
-            $reasons = [];
-            foreach ($offerRows as $row) {
-                $reason = $this->reasonFor($row, $players, $picks);
-                if ($reason !== null) {
-                    $reasons[$reason] = $reason;
-                }
+        $reasonsByOffer = [];
+        foreach ($rows as $row) {
+            $reason = $this->reasonFor($row, $players, $picks)
+                ?? ($afterFailedAccept ? $this->unprocessableReason($row) : null);
+            if ($reason !== null) {
+                $reasonsByOffer[$row['tradeofferid']][$reason] = $reason;
             }
+        }
+        if ($reasonsByOffer === []) {
+            return [];
+        }
 
-            if ($reasons !== []) {
-                $reasons = array_values($reasons);
-                $dead[$offerId] = [
-                    'reasons' => $reasons,
-                    'notes' => $this->buildNotes($offerId, $offerRows, $reasons, $players, $picks),
-                ];
-            }
+        $deadRows = array_merge(...array_intersect_key($offers, $reasonsByOffer));
+        $items = $this->offerGrouper->describeItems($deadRows, ($this->seasonEndingYear)());
+
+        $dead = [];
+        foreach ($reasonsByOffer as $offerId => $reasons) {
+            $reasons = array_values($reasons);
+            $dead[$offerId] = [
+                'reasons' => $reasons,
+                'notes' => $this->buildNotes($offers[$offerId], $reasons),
+                'items' => $items[$offerId] ?? [],
+            ];
         }
 
         return $dead;
+    }
+
+    /**
+     * @param TradeInfoRow $row
+     */
+    private function unprocessableReason(array $row): ?string
+    {
+        $from = $row['trade_from'];
+        $to = $row['trade_to'];
+        $type = TradeItemType::tryFrom($row['itemtype']);
+
+        if ($type === null) {
+            return "An item from the {$from} to the {$to} could not be moved, because the site does not recognize its type.";
+        }
+        if ($type === TradeItemType::Cash
+            && $this->cashRepository->getCashTransactionByOffer($row['tradeofferid'], $from) === null
+        ) {
+            return "The cash from the {$from} to the {$to} could not be paid, because the site has no saved amount for it.";
+        }
+
+        return null;
     }
 
     /**
@@ -89,20 +142,19 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
      */
     private function reasonFor(array $row, array $players, array $picks): ?string
     {
-        $type = TradeItemType::tryFrom($row['itemtype']);
-        if ($type !== TradeItemType::Player && $type !== TradeItemType::DraftPick) {
-            return null;
-        }
-
         $from = $row['trade_from'];
         $fromId = $this->teamIdentityRepository->getTidFromTeamname($from);
-        if ($fromId === null) {
-            return "The league has no team named {$from}.";
+        foreach ([$from => $fromId, $row['trade_to'] => $this->teamIdentityRepository->getTidFromTeamname($row['trade_to'])] as $team => $teamId) {
+            if ($teamId === null) {
+                return "The league has no team named {$team}. The team may have been renamed after the offer was made.";
+            }
         }
 
-        return $type === TradeItemType::Player
-            ? $this->playerReason($from, $fromId, $players[$row['itemid']] ?? null)
-            : $this->pickReason($from, $fromId, $picks[$row['itemid']] ?? null);
+        return match (TradeItemType::tryFrom($row['itemtype'])) {
+            TradeItemType::Player => $this->playerReason($from, (int) $fromId, $players[$row['itemid']] ?? null),
+            TradeItemType::DraftPick => $this->pickReason($from, (int) $fromId, $picks[$row['itemid']] ?? null),
+            default => null,
+        };
     }
 
     /**
@@ -161,18 +213,16 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     /**
      * @param non-empty-list<TradeInfoRow> $rows Rows of one offer
      * @param list<string> $reasons
-     * @param array<int, PlayerRow> $players
-     * @param array<int, DraftPickRow> $picks
      * @return array<int, string> Note text keyed by team id
      */
-    private function buildNotes(int $offerId, array $rows, array $reasons, array $players, array $picks): array
+    private function buildNotes(array $rows, array $reasons): array
     {
+        $note = implode("\n", [TradeDiscordText::NO_LONGER_VALID . ':', ...$reasons]);
+
         $teams = [];
-        $offerLines = [];
         foreach ($rows as $row) {
             $teams[$row['trade_from']] = $row['trade_from'];
             $teams[$row['trade_to']] = $row['trade_to'];
-            $offerLines[] = "The {$row['trade_from']} send {$this->itemLabel($row, $players, $picks)} to the {$row['trade_to']}.";
         }
 
         $notes = [];
@@ -182,38 +232,10 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
                 continue;
             }
 
-            $others = array_filter($teams, static fn (string $other): bool => $other !== $team);
-            $notes[$teamId] = implode("\n", [
-                "Trade offer #{$offerId} with {$this->teamList($others)} was called off.",
-                ...$reasons,
-                'The offer was:',
-                ...$offerLines,
-            ]);
+            $notes[$teamId] = $note;
         }
 
         return $notes;
-    }
-
-    /**
-     * @param TradeInfoRow $row
-     * @param array<int, PlayerRow> $players
-     * @param array<int, DraftPickRow> $picks
-     */
-    private function itemLabel(array $row, array $players, array $picks): string
-    {
-        if ($row['itemtype'] === TradeItemType::Player->value) {
-            $player = $players[$row['itemid']] ?? null;
-
-            return $player === null ? 'a player' : $player['name'];
-        }
-
-        if ($row['itemtype'] === TradeItemType::DraftPick->value) {
-            $pick = $picks[$row['itemid']] ?? null;
-
-            return $pick === null ? 'a draft pick' : 'the ' . $this->pickLabel($pick);
-        }
-
-        return 'cash';
     }
 
     /**
@@ -222,17 +244,6 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     private function pickLabel(array $pick): string
     {
         return "{$pick['year']} {$pick['teampick']} round {$pick['round']} pick";
-    }
-
-    /**
-     * @param array<string> $teams
-     */
-    private function teamList(array $teams): string
-    {
-        $named = array_map(static fn (string $team): string => "the {$team}", $teams);
-        $last = array_pop($named) ?? 'no other team';
-
-        return $named === [] ? $last : implode(', ', $named) . ' and ' . $last;
     }
 
     private function teamName(int $teamId): string

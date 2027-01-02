@@ -1101,8 +1101,8 @@ INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to
 
 -- One stored note for the Metros, so the review page shows a note card on every run.
 -- Its offer id matches no real offer, and no spec dismisses it.
-INSERT INTO `ibl_trade_notes` (`tradeofferid`, `teamid`, `note`)
-SELECT 900001, `teamid`, 'Trade offer #900001 with the Stars was called off.\nThe Stars put Sample Player on waivers.\nThe offer was:\nThe Stars send Sample Player to the Metros.'
+INSERT INTO `ibl_trade_notes` (`tradeofferid`, `teamid`, `note`, `items`)
+SELECT 900001, `teamid`, 'This trade is no longer valid:\nThe Stars put Sample Player on waivers.', '[{"type":"player","description":"The Stars send Sample Player to the Metros.","notes":null,"from":"Stars","to":"Metros"}]'
 FROM `ibl_team_info` WHERE `team_name` = 'Metros';
 
 -- ============================================================

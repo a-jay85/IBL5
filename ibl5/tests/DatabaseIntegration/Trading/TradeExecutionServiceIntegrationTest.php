@@ -171,7 +171,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
     }
 
     /** The offering team was renamed after it made the offer, so its old name matches no team. */
-    public function testAcceptNamingARenamedTeamMovesNothingAndStaysPending(): void
+    public function testAcceptNamingARenamedTeamMovesNothingAndCallsTheOfferOff(): void
     {
         $pid = 200040050;
         $this->seedEqualSalaryPlayer($pid, 'Exec A', 1, 'PG');
@@ -181,12 +181,11 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
 
         $result = $this->service->validateAndExecute($offerId, 'Metros');
 
-        self::assertFalse($result['success']);
-        $errors = $result['errors'] ?? [];
-        self::assertCount(1, $errors);
-        self::assertStringContainsString('"Renamed Away"', $errors[0]);
+        self::assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        self::assertStringContainsString('no team named Renamed Away', $result['notice'] ?? '');
         self::assertSame(1, $this->getPlayerTeamId($pid));
-        self::assertSame('Metros', (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId)[0]['approval']);
+        self::assertSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
+        self::assertStringContainsString('no team named Renamed Away', $this->noteFor($offerId, 1)['note']);
     }
 
     /**
@@ -282,7 +281,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects(self::once())
             ->method('error')
-            ->with(409, 'trade_illegal', TradeProcessorInterface::ASSET_NOT_OWNED_ERROR);
+            ->with(409, 'trade_try_again', TradeProcessorInterface::ASSET_NOT_OWNED_ERROR);
         $responder->expects(self::never())->method('success');
 
         $this->discordAcceptController(false, $processor)
@@ -291,6 +290,108 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
         self::assertSame(['Stars', 'Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
         self::assertFalse((new \Trading\TradeNoteRepository($this->db))->hasNote($offerId, 1));
+    }
+
+    /** @return array<string, array{string, int, string, string}> Broken item type, its id, the reason, its line on the card */
+    public static function unmovableItemProvider(): array
+    {
+        return [
+            'cash with no saved amount' => [
+                TradeItemType::Cash->value, 0,
+                'The cash from the Stars to the Metros could not be paid, because the site has no saved amount for it.',
+                'The Stars send cash to the Metros, but the site has no record of the amount.',
+            ],
+            'unknown item type' => [
+                'zz', 5,
+                'An item from the Stars to the Metros could not be moved, because the site does not recognize its type.',
+                'The Stars send an item the site does not recognize to the Metros.',
+            ],
+        ];
+    }
+
+    #[DataProvider('unmovableItemProvider')]
+    public function testUnmovableItemMovesNothingCallsTheOfferOffAndSavesTheWholeTrade(string $type, int $itemId, string $reason, string $line): void
+    {
+        $offerId = $this->seedOfferWithPlayersAndPick();
+        $this->db->query("UPDATE ibl_plr SET name = 'D''Angelo <b>A' WHERE pid = 200040066");
+        $this->insertTradeInfoRow($offerId, 0, TradeItemType::Cash->value, 'Metros', 'Stars', 'Stars');
+        $this->insertTradeCashRow($offerId, 'Metros', 'Stars', ['salary_yr1' => 150]);
+        $this->insertTradeInfoRow($offerId, $itemId, $type, 'Stars', 'Metros', 'Stars');
+        $before = $this->assetState();
+
+        $result = $this->service->validateAndExecute($offerId, 'Stars');
+
+        self::assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        self::assertStringContainsString($reason, $result['notice'] ?? '');
+        self::assertSame($before, $this->assetState(), 'no player, pick or cash row may change');
+        self::assertSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
+        foreach ([1, 2] as $teamId) {
+            $note = $this->noteFor($offerId, $teamId);
+            self::assertStringContainsString($reason, $note['note']);
+            $lines = implode("\n", array_column($note['items'] ?? [], 'description'));
+            self::assertCount(5, $note['items'] ?? []);
+            foreach (["D'Angelo <b>A", 'Moved B', '2030', '150', $line] as $expected) {
+                self::assertStringContainsString($expected, $lines);
+            }
+        }
+
+        $again = $this->service->validateAndExecute($offerId, 'Stars');
+
+        self::assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $again['error'] ?? null);
+        self::assertSame(2, $this->countNotes($offerId), 'a second accept writes no second note');
+    }
+
+    public function testDatabaseFaultKeepsTheOfferAndWritesNoNote(): void
+    {
+        $offerId = $this->seedOfferWithPlayersAndPick();
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willThrowException(new \mysqli_sql_exception('Deadlock found', 1213));
+
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::once())
+            ->method('error')
+            ->with(409, 'trade_try_again', TradeExecutionService::TRY_AGAIN_ERROR);
+
+        $this->discordAcceptController(false, $processor)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
+        self::assertSame(['Stars', 'Stars', 'Stars'], array_column($rows, 'approval'));
+        self::assertSame(0, $this->countNotes($offerId));
+    }
+
+    /** @return array{note: string, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>|null} */
+    private function noteFor(int $offerId, int $teamId): array
+    {
+        $note = (new \Trading\TradeNoteRepository($this->db))->getNotesForTeam($teamId)[$offerId] ?? null;
+        self::assertNotNull($note, "team $teamId has no note");
+
+        return $note;
+    }
+
+    private function countNotes(int $offerId): int
+    {
+        $result = $this->db->query("SELECT 1 FROM ibl_trade_notes WHERE tradeofferid = $offerId");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+
+        return (int) $result->num_rows;
+    }
+
+    /** @return list<array<string, mixed>> Every seeded player and pick, and every cash ledger row */
+    private function assetState(): array
+    {
+        $state = [];
+        foreach ([
+            'SELECT * FROM ibl_plr WHERE pid IN (200040066, 200040067) ORDER BY pid',
+            "SELECT * FROM ibl_draft_picks WHERE pickid = {$this->createdPickIds[0]}",
+            'SELECT * FROM ibl_cash_considerations ORDER BY id',
+        ] as $sql) {
+            $result = $this->db->query($sql);
+            self::assertInstanceOf(\mysqli_result::class, $result);
+            $state = [...$state, ...$result->fetch_all(MYSQLI_ASSOC)];
+        }
+
+        return $state;
     }
 
     private function seedOfferWithPlayersAndPick(): int

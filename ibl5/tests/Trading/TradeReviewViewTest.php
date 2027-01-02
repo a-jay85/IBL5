@@ -168,14 +168,14 @@ class TradeReviewViewTest extends TestCase
             'teams' => [],
             'result' => null,
             'error' => null,
-            'tradeNotes' => [7 => 'Trade offer #7 with the Heat was called off.'],
+            'tradeNotes' => [7 => ['note' => "This trade is no longer valid:\nThe Heat put Al Ash on waivers.", 'items' => []]],
         ]);
 
         $notePosition = strpos($html, 'data-trade-note="7"');
-        $offerPosition = strpos($html, 'trade-offer-card');
+        $offerPosition = strpos($html, 'data-preview-offer="1"');
         $this->assertNotFalse($notePosition);
         $this->assertNotFalse($offerPosition);
         $this->assertLessThan($offerPosition, $notePosition);
-        $this->assertStringContainsString('Trade offer #7 with the Heat was called off.', $html);
+        $this->assertStringContainsString('The Heat put Al Ash on waivers.', $html);
     }
 }

@@ -28,7 +28,7 @@ test.describe('Trade review: offers present vs empty', () => {
     await clearTradeOffers(request);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
     await expect(page.locator('.trading-review-wrapper')).toBeVisible();
-    await expect(page.locator('.trade-offer-card')).toHaveCount(0);
+    await expect(page.locator('.trade-offer-card:not([data-trade-note])')).toHaveCount(0);
     // The partner-selection table still renders below the empty offer list.
     await expect(page.locator('.trading-team-select tbody')).toContainText('Stars');
     await assertNoPhpErrors(page, 'trade review empty state');

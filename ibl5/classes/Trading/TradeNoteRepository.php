@@ -12,6 +12,8 @@ use Trading\Contracts\TradeNoteRepositoryInterface;
  *
  * @see TradeNoteRepositoryInterface For method contracts
  * @see BaseMysqliRepository For base class documentation and error codes
+ *
+ * @phpstan-import-type TradeItemLine from \Trading\Contracts\TradeOfferGrouperInterface
  */
 class TradeNoteRepository extends BaseMysqliRepository implements TradeNoteRepositoryInterface
 {
@@ -27,14 +29,15 @@ class TradeNoteRepository extends BaseMysqliRepository implements TradeNoteRepos
     /**
      * @see TradeNoteRepositoryInterface::insertNote()
      */
-    public function insertNote(int $offerId, int $teamId, string $note): int
+    public function insertNote(int $offerId, int $teamId, string $note, array $items): int
     {
         return $this->execute(
-            "INSERT INTO `ibl_trade_notes` (`tradeofferid`, `teamid`, `note`) VALUES (?, ?, ?)",
-            "iis",
+            "INSERT INTO `ibl_trade_notes` (`tradeofferid`, `teamid`, `note`, `items`) VALUES (?, ?, ?, ?)",
+            "iiss",
             $offerId,
             $teamId,
-            $note
+            $note,
+            json_encode($items, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)
         );
     }
 
@@ -43,19 +46,51 @@ class TradeNoteRepository extends BaseMysqliRepository implements TradeNoteRepos
      */
     public function getNotesForTeam(int $teamId): array
     {
-        /** @var list<array{tradeofferid: int, note: string}> $rows */
+        /** @var list<array{tradeofferid: int, note: string, items: string|null}> $rows */
         $rows = $this->fetchAll(
-            "SELECT tradeofferid, note FROM `ibl_trade_notes` WHERE teamid = ? ORDER BY id DESC",
+            "SELECT tradeofferid, note, items FROM `ibl_trade_notes` WHERE teamid = ? ORDER BY id DESC",
             "i",
             $teamId
         );
 
         $notes = [];
         foreach ($rows as $row) {
-            $notes[$row['tradeofferid']] = $row['note'];
+            $notes[$row['tradeofferid']] = ['note' => $row['note'], 'items' => self::decodeItems($row['items'])];
         }
 
         return $notes;
+    }
+
+    /**
+     * @return list<TradeItemLine>|null
+     */
+    private static function decodeItems(?string $json): ?array
+    {
+        try {
+            $decoded = $json === null ? null : json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        $items = [];
+        foreach ($decoded as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $text = static fn (string $key): string => is_string($item[$key] ?? null) ? $item[$key] : '';
+            $items[] = [
+                'type' => $text('type'),
+                'description' => $text('description'),
+                'notes' => is_string($item['notes'] ?? null) ? $item['notes'] : null,
+                'from' => $text('from'),
+                'to' => $text('to'),
+            ];
+        }
+
+        return $items;
     }
 
     /**

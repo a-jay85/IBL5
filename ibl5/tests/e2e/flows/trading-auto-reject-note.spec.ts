@@ -123,6 +123,54 @@ test.describe('Trade offers: auto-reject note', () => {
     expect(after.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
+  test('a called-off offer keeps the live card, with a gray Dismiss button of the same size', async ({ page, request }) => {
+    const live = await makeOffer(request, 'Stars', 'Metros', false);
+    const dead = await makeOffer(request, 'Stars', 'Metros', true);
+    await gotoWithRetry(page, REVIEW_URL);
+
+    const card = noteCard(page, dead.offerId);
+    await expect(card).toContainText(`Trade Offer #${dead.offerId}`);
+    await expect(card).toContainText(`The Stars put ${dead.name} on waivers.`);
+    const line = card.locator('p', { hasText: 'The Stars send' });
+    await expect(line).toContainText(dead.name);
+    // The card reads top to bottom: why, then what, then the button.
+    const paragraphs = card.locator('p');
+    await expect(paragraphs.nth(0)).toHaveText('This trade is no longer valid:');
+    await expect(paragraphs.nth(1)).toHaveText(`The Stars put ${dead.name} on waivers.`);
+    await expect(paragraphs.nth(2)).toHaveText('The offer was:');
+    const edges = await card.evaluate((el) => {
+      const paragraphs = el.querySelectorAll('p');
+      const rect = (node: Element) => node.getBoundingClientRect();
+      return {
+        headerBottom: rect(el.querySelector('.trade-offer-card__header')!).bottom,
+        firstTop: rect(paragraphs[0]).top,
+        lastBottom: rect(paragraphs[paragraphs.length - 1]).bottom,
+        buttonTop: rect(el.querySelector('button')!).top,
+        lineGap: rect(paragraphs[1]).top - rect(paragraphs[0]).bottom,
+        blockGap: rect(paragraphs[2]).top - rect(paragraphs[1]).bottom,
+        offerLineGap: rect(paragraphs[3]).top - rect(paragraphs[2]).bottom,
+      };
+    });
+    expect(edges.buttonTop).toBeGreaterThanOrEqual(edges.lastBottom);
+    expect(edges.firstTop - edges.headerBottom).toBeLessThan(24);
+    // The reasons and the offer read as two blocks: lines sit close, the blocks sit apart.
+    expect(edges.lineGap).toBeLessThanOrEqual(4);
+    expect(edges.offerLineGap).toBeLessThanOrEqual(4);
+    // The gap between the blocks matches the gap under the card title.
+    expect(Math.abs(edges.blockGap - (edges.firstTop - edges.headerBottom))).toBeLessThanOrEqual(1);
+    expect(edges.blockGap).toBeGreaterThan(edges.lineGap + 4);
+
+    const accept = offerForms(page, 'tradeaccept', live.offerId).getByRole('button', { name: 'Accept' });
+    const dismiss = card.getByRole('button', { name: 'Dismiss' });
+    await expect(dismiss).toHaveClass('ibl-btn ibl-btn--neutral');
+    const box = (button: typeof accept) =>
+      button.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [el.getBoundingClientRect().height, style.fontSize, style.padding];
+      });
+    expect(await box(dismiss)).toEqual(await box(accept));
+  });
+
   test('dismiss without a token is refused', async ({ page, request }) => {
     const offer = await makeOffer(request, 'Stars', 'Metros', true);
 

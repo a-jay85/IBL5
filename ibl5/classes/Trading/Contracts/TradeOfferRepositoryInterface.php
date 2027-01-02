@@ -13,6 +13,7 @@ namespace Trading\Contracts;
  * @phpstan-import-type TradeCashRow from TradeCashRepositoryInterface
  *
  * @phpstan-type TradeInfoRow array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, season_ending_year?: int|null, created_at: string, updated_at: string}
+ * @phpstan-import-type DeadOffer from DeadTradeOfferFinderInterface
  */
 interface TradeOfferRepositoryInterface
 {
@@ -124,9 +125,9 @@ interface TradeOfferRepositoryInterface
      * Remove a dead offer and store one note per team, all in one locked transaction.
      *
      * @param int $offerId Trade offer ID
-     * @param \Closure(list<TradeInfoRow>, list<TradeCashRow>): (array<int, string>|null) $buildNotes Gets the
-     *        locked pending rows and the offer's cash rows, read before anything is deleted. Returns notes keyed by team id, or null when the offer is live.
+     * @param \Closure(list<TradeInfoRow>, list<TradeCashRow>): (DeadOffer|null) $findDead Gets the locked
+     *        pending rows and the offer's cash rows, read before anything is deleted. Returns null when the offer is live.
      * @return bool true only for the one caller that removed the offer
      */
-    public function autoRejectOffer(int $offerId, \Closure $buildNotes): bool;
+    public function autoRejectOffer(int $offerId, \Closure $findDead): bool;
 }

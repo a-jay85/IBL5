@@ -33,6 +33,14 @@ class TradeExecutionService implements TradeExecutionServiceInterface
 {
     private const NOT_AUTHORIZED_ERROR = 'You are not authorized to act on this trade.';
 
+    /** processTrade() could not move an item and rolled the whole trade back. */
+    private const ITEM_ERRORS = [
+        TradeProcessorInterface::ASSET_NOT_OWNED_ERROR,
+        TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
+        TradeProcessorInterface::CASH_NOT_RECORDED_ERROR,
+        TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR,
+    ];
+
     public function __construct(
         private readonly TradeOfferRepositoryInterface $offerRepository,
         private readonly TradeProcessorInterface $processor,
@@ -81,6 +89,14 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      */
     public function validateAndExecute(int $offerId, string $actingTeam): array
     {
+        return $this->keepOfferOnFault($offerId, $actingTeam, fn (): array => $this->authorizeThenProcess($offerId, $actingTeam));
+    }
+
+    /**
+     * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}
+     */
+    private function authorizeThenProcess(int $offerId, string $actingTeam): array
+    {
         // Authz / IDOR gate FIRST — the acting GM's team must be a party.
         if (!$this->assertActingTeamIsParty($offerId, $actingTeam)) {
             // A swept offer has no rows, so a stale tab lands here. The note is keyed to the acting team.
@@ -111,12 +127,18 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      */
     public function executeAuthorizedOffer(int $offerId): array
     {
-        $rows = $this->pendingRows($offerId);
-        if ($rows === []) {
-            return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
-        }
+        $acceptingTeam = null;
 
-        return $this->validateThenProcess($offerId, $rows, $rows[0]['approval']);
+        return $this->keepOfferOnFault($offerId, $acceptingTeam, function () use ($offerId, &$acceptingTeam): array {
+            $rows = $this->pendingRows($offerId);
+            if ($rows === []) {
+                return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
+            }
+
+            $acceptingTeam = $rows[0]['approval'];
+
+            return $this->validateThenProcess($offerId, $rows, $acceptingTeam);
+        });
     }
 
     /**
@@ -138,8 +160,8 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      * The only route to processTrade(): both accept entry points pass through here,
      * so neither can execute a trade that breaks a cash, cap or roster limit.
      *
-     * processTrade() owns the trade's transaction. rejectIfDead() and
-     * sweepAfterTrade() open their own, before and after it, never inside it.
+     * processTrade() owns the trade's transaction. The auto-reject
+     * calls and sweepAfterTrade() open their own, before and after it, never inside it.
      *
      * @param list<TradeInfoRow> $rows pending rows only, non-empty
      * @param string $acceptingTeam the team a cash error calls "your team"
@@ -160,12 +182,19 @@ class TradeExecutionService implements TradeExecutionServiceInterface
 
         $result = $this->processor->processTrade($offerId);
 
-        // An asset moved between the check above and the trade.
-        $assetGoneErrors = [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR];
-        if (in_array($result['error'] ?? null, $assetGoneErrors, true)) {
-            $reasons = $this->autoReject->rejectIfDead($offerId);
+        if (in_array($result['error'] ?? null, self::ITEM_ERRORS, true)) {
+            // The trade rolled back. Find the cause again with the offer locked.
+            $reasons = $this->autoReject->rejectAfterFailedAccept($offerId);
+            if ($reasons !== null) {
+                return $this->autoRejectedResult($reasons);
+            }
 
-            return $reasons !== null ? $this->autoRejectedResult($reasons) : $result;
+            // Nothing is wrong with the offer, or another request ended it first.
+            return $this->pendingRows($offerId) === [] ? $this->offerGoneResult($offerId, $acceptingTeam) : $result;
+        }
+
+        if (($result['error'] ?? null) === TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
+            return $this->offerGoneResult($offerId, $acceptingTeam);
         }
 
         if ($result['success']) {
@@ -181,7 +210,49 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      */
     private function autoRejectedResult(array $reasons): array
     {
-        return ['success' => false, 'error' => self::OFFER_AUTO_REJECTED_ERROR, 'notice' => TradeDiscordText::fit($reasons, ' ')];
+        return ['success' => false, 'error' => self::OFFER_AUTO_REJECTED_ERROR, 'notice' => TradeDiscordText::calledOff($reasons)];
+    }
+
+    /**
+     * Another request accepted, declined or called off this offer first. The team's note tells which.
+     *
+     * @return array{success: false, error: string}
+     */
+    private function offerGoneResult(int $offerId, ?string $team): array
+    {
+        return [
+            'success' => false,
+            'error' => $team !== null && $this->autoReject->hasNote($offerId, $team)
+                ? self::OFFER_AUTO_REJECTED_ERROR
+                : TradeProcessorInterface::NO_TRADE_DATA_ERROR,
+        ];
+    }
+
+    /**
+     * A thrown fault says nothing about the offer itself, so it must never call the offer off.
+     *
+     * @param string|null $team The accepting team, once it is known
+     * @param \Closure(): array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string} $accept
+     * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}
+     */
+    private function keepOfferOnFault(int $offerId, ?string &$team, \Closure $accept): array
+    {
+        try {
+            return $accept();
+        } catch (\Throwable $e) {
+            \Logging\LoggerFactory::getChannel('trade')->error('Trade accept failed on a fault', ['offer_id' => $offerId, 'exception' => $e]);
+        }
+
+        try {
+            // The fault may have come after the offer ended, and then it is not open to try again.
+            if ($this->pendingRows($offerId) === []) {
+                return $this->offerGoneResult($offerId, $team);
+            }
+        } catch (\Throwable) {
+            // The database is still down. The transaction rolled back with its connection.
+        }
+
+        return ['success' => false, 'error' => self::TRY_AGAIN_ERROR];
     }
 
     /**
@@ -235,7 +306,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
         foreach ($parties as $party) {
             $teamId = $this->teamIdentityRepository->getTidFromTeamname($party);
             if ($teamId === null) {
-                $unknownTeamErrors[] = 'This trade names a team that does not exist: "' . $party . '". The team may have been renamed after the offer was made. On the website, Reject this offer to clear it. In Discord, press Decline.';
+                $unknownTeamErrors[] = 'This trade names a team that does not exist: "' . $party . '". The team may have been renamed after the offer was made.';
                 continue;
             }
             $teamIds[$party] = $teamId;

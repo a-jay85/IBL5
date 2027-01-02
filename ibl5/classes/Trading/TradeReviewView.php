@@ -18,7 +18,7 @@ class TradeReviewView
      */
     public function renderTradeReview(array $pageData): string
     {
-        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string, tradeNotes?: array<int, string>} $pageData */
+        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string, tradeNotes?: array<int, array{note: string, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>|null}>} $pageData */
 
         $userTeamId = $pageData['userTeamId'];
         $tradeOffers = $pageData['tradeOffers'];
@@ -83,7 +83,7 @@ class TradeReviewView
     }
 
     /**
-     * @param array<int, string> $notes Note text keyed by trade offer ID
+     * @param array<int, array{note: string, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>|null}> $notes Keyed by trade offer ID
      */
     private function renderTradeNotes(array $notes): string
     {
@@ -144,11 +144,6 @@ class TradeReviewView
     {
         ob_start();
         ?>
-<div class="trade-offer-card">
-    <div class="trade-offer-card__header">
-        <strong>Trade Offer #<?= HtmlSanitizer::e($offerId) ?></strong>
-    </div>
-    <div class="trade-offer-card__actions">
 <?php if ($offer['hasHammer']): ?>
         <form name="tradeaccept" method="post" action="/ibl5/modules/Trading/accepttradeoffer.php" class="trade-offer-card__form">
             <input type="hidden" name="_csrf_token" value="<?= HtmlSanitizer::e($acceptToken) ?>">
@@ -163,26 +158,20 @@ class TradeReviewView
             <input type="hidden" name="offer" value="<?= HtmlSanitizer::e($offerId) ?>">
             <button type="submit" class="ibl-btn ibl-btn--danger">Reject</button>
         </form>
-    </div>
-    <div class="trade-offer-items">
-<?php foreach ($offer['items'] as $item): ?>
-    <?php if ($item['description'] !== ''):
-    ?>
-        <p><?= HtmlSanitizer::safeHtmlOutput($item['description']) ?></p>
-        <?php if ($item['notes'] !== null):
+        <?php
+        $actionsHtml = rtrim((string) ob_get_clean(), ' ');
+
+        ob_start();
         ?>
-            <p class="trade-offer-card__notes"><?= HtmlSanitizer::safeHtmlOutput($item['notes']) ?></p>
-        <?php endif; ?>
-    <?php endif; ?>
-<?php endforeach; ?>
-    </div>
     <div class="trade-offer-card__preview-wrap">
         <button type="button" class="ibl-btn ibl-btn--neutral ibl-btn--sm" data-preview-offer="<?= HtmlSanitizer::e($offerId) ?>">Preview</button>
     </div>
-</div>
-<?= HtmlSanitizer::trusted($this->renderReviewRosterPreview($offerId, $offer['previewData'], $userTeamId)) ?>
         <?php
-        return (string) ob_get_clean();
+        $previewButtonHtml = rtrim((string) ob_get_clean(), ' ');
+        $card = new TradeOfferCardView();
+
+        return $card->render($offerId, $actionsHtml, $card->renderItems($offer['items']) . $previewButtonHtml)
+            . $this->renderReviewRosterPreview($offerId, $offer['previewData'], $userTeamId) . '        ';
     }
 
     /**

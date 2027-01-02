@@ -14,10 +14,13 @@ use Trading\TestApproval;
 
 class TradeAcceptController implements ControllerInterface
 {
-    /** The trade failed on a player or pick, but the dead-offer check found nothing wrong, so the offer is still pending. */
-    private const MOVED_ASSET_ERRORS = [
+    /** The trade rolled back and nothing is wrong with the offer, so it is still pending. */
+    private const TRY_AGAIN_ERRORS = [
+        \Trading\Contracts\TradeExecutionServiceInterface::TRY_AGAIN_ERROR,
         \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR,
         \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
+        \Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR,
+        \Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR,
     ];
 
     private TeamIdentityRepositoryInterface $commonRepository;
@@ -103,7 +106,7 @@ class TradeAcceptController implements ControllerInterface
 
         if ($result['success'] !== true) {
             if (($result['error'] ?? null) === \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR) {
-                $responder->error(409, 'trade_auto_rejected', 'This trade offer was called off. ' . ($result['notice'] ?? ''));
+                $responder->error(409, 'trade_auto_rejected', $result['notice'] ?? \Trading\TradeDiscordText::calledOff([]));
                 return;
             }
             // Another accept or a reject committed after the pending-rows read above.
@@ -112,9 +115,9 @@ class TradeAcceptController implements ControllerInterface
                 return;
             }
             $error = $result['error'] ?? null;
-            if (in_array($error, self::MOVED_ASSET_ERRORS, true)) {
-                // The bot shows a 409 message to the GM and keeps the Decline button.
-                $responder->error(409, 'trade_illegal', $error);
+            if (in_array($error, self::TRY_AGAIN_ERRORS, true)) {
+                // The bot shows a 409 message to the GM and keeps the buttons.
+                $responder->error(409, 'trade_try_again', $error);
                 return;
             }
             $responder->error(500, 'processing_error', $result['error'] ?? 'Failed to process trade.');

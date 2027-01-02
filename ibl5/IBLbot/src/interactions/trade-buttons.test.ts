@@ -52,19 +52,8 @@ describe('handleTradeButton', () => {
         expect(interaction.editReply).not.toHaveBeenCalled();
     });
 
-    it('posts any other refusal about a pick and keeps the buttons', async () => {
-        const reason = 'A draft pick in this trade is no longer available. In Discord, press Decline.';
-        const interaction = await pressAccept(
-            new Response(JSON.stringify({ error: { code: 'trade_illegal', message: reason } }), { status: 409 }),
-        );
-
-        expect(interaction.followUp).toHaveBeenCalledTimes(1);
-        expect(interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data.description).toBe(reason);
-        expect(interaction.editReply).not.toHaveBeenCalled();
-    });
-
     it.each(['accept', 'decline'] as const)('says why and removes the buttons when %s finds a called-off offer', async (action) => {
-        const reason = 'The Metros can no longer send Test Player, who is on waivers.';
+        const reason = 'This trade is no longer valid:\nThe Stars put Darius Cole on waivers.';
         const interaction = await press(
             action,
             new Response(JSON.stringify({ error: { code: 'trade_auto_rejected', message: reason } }), { status: 409 }),
@@ -84,18 +73,42 @@ describe('handleTradeButton', () => {
         );
 
         const message = interaction.editReply.mock.calls[0]?.[0];
-        expect(message?.embeds[0]?.data.description).toBe('A player or pick in this trade can no longer be traded.');
+        expect(message?.embeds[0]?.data.description).toBe('This trade is no longer valid.');
         expect(message?.components).toEqual([]);
     });
 
-    it('still replaces the message on a 500', async () => {
+    it('says to try again after a passing fault and keeps the buttons', async () => {
+        const reason = 'The site had a temporary problem. The offer is still open. Please try again.';
+        const interaction = await pressAccept(
+            new Response(JSON.stringify({ error: { code: 'trade_try_again', message: reason } }), { status: 409 }),
+        );
+
+        expect(interaction.followUp).toHaveBeenCalledTimes(1);
+        const embed = interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data;
+        expect(embed?.title).toBe('Trade Not Finished');
+        expect(embed?.description).toBe(reason);
+        expect(interaction.editReply).not.toHaveBeenCalled();
+    });
+
+    it('keeps the buttons on a 500', async () => {
         const interaction = await pressAccept(new Response('{}', { status: 500 }));
 
-        expect(interaction.editReply).toHaveBeenCalledTimes(1);
-        const message = interaction.editReply.mock.calls[0]?.[0];
-        expect(message?.embeds[0]?.data.title).toBe('Error');
-        expect(message?.components).toEqual([]);
-        expect(interaction.followUp).not.toHaveBeenCalled();
+        const embed = interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data;
+        expect(embed?.title).toBe('Error');
+        expect(embed?.description).toContain('Press the button again');
+        expect(interaction.editReply).not.toHaveBeenCalled();
+    });
+
+    it('keeps the buttons when the server cannot be reached', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const interaction = fakeInteraction('accept');
+        await handleTradeButton(interaction as unknown as ButtonInteraction);
+
+        const embed = interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data;
+        expect(embed?.title).toBe('Connection Error');
+        expect(embed?.description).toContain('Press the button again');
+        expect(interaction.editReply).not.toHaveBeenCalled();
     });
 
     it('uses the fallback sentence when a 409 body has no message', async () => {

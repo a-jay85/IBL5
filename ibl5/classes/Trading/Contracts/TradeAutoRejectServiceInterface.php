@@ -8,6 +8,7 @@ namespace Trading\Contracts;
  * Rejects dead trade offers and manages the Dismiss-only notes they leave.
  *
  * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
+ * @phpstan-import-type TradeNote from \Trading\Contracts\TradeNoteRepositoryInterface
  */
 interface TradeAutoRejectServiceInterface
 {
@@ -15,6 +16,15 @@ interface TradeAutoRejectServiceInterface
      * @return list<string>|null The reasons when this call removed the offer, else null
      */
     public function rejectIfDead(int $offerId): ?array;
+
+    /**
+     * Call off an offer whose accept just failed and rolled back. Checks the cause again with the
+     * offer locked, and also counts missing cash and an unknown item type as causes.
+     *
+     * @return list<string>|null The reasons when this call removed the offer. Null when another
+     *         request removed it first, or when nothing in the offer is wrong.
+     */
+    public function rejectAfterFailedAccept(int $offerId): ?array;
 
     /**
      * Reject every dead pending offer. One failed offer does not stop the rest.
@@ -27,7 +37,7 @@ interface TradeAutoRejectServiceInterface
      * Read-only: the live check merged with the stored notes of one team.
      *
      * @param list<TradeInfoRow> $rows
-     * @return array{deadOfferIds: list<int>, notes: array<int, string>}
+     * @return array{deadOfferIds: list<int>, notes: array<int, TradeNote>}
      */
     public function reviewNotes(array $rows, string $teamName): array;
 

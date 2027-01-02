@@ -18,8 +18,9 @@ interface TradeApiError {
 }
 
 const REFUSAL_FALLBACK = 'This trade would break the salary cap or a roster limit.';
+const TRY_AGAIN_CODE = 'trade_try_again';
 const CALLED_OFF_CODE = 'trade_auto_rejected';
-const CALLED_OFF_FALLBACK = 'A player or pick in this trade can no longer be traded.';
+const CALLED_OFF_FALLBACK = 'This trade is no longer valid.';
 
 export async function handleTradeButton(interaction: ButtonInteraction): Promise<void> {
     const customId = interaction.customId;
@@ -104,32 +105,33 @@ export async function handleTradeButton(interaction: ButtonInteraction): Promise
             // Any other 409 is a refusal, and the offer is still pending. Send the reason
             // as a new message and leave the offer and its buttons as they are.
             const embed = new EmbedBuilder()
-                .setTitle('Trade Not Allowed')
+                .setTitle(body?.error?.code === TRY_AGAIN_CODE ? 'Trade Not Finished' : 'Trade Not Allowed')
                 .setDescription(body?.error?.message || REFUSAL_FALLBACK)
                 .setColor(0xfee75c)
                 .setTimestamp();
 
             await interaction.followUp({ embeds: [embed] });
         } else {
+            // The offer may still be open, so leave its buttons in place.
             const embed = new EmbedBuilder()
                 .setTitle('Error')
-                .setDescription('Something went wrong. Please use the website to act on this trade:\nhttp://www.iblhoops.net/ibl5/modules.php?name=Trading&op=reviewtrade')
+                .setDescription('Something went wrong. Press the button again, or check this trade on the website:\nhttp://www.iblhoops.net/ibl5/modules.php?name=Trading&op=reviewtrade')
                 .setColor(0xed4245)
                 .setTimestamp();
 
-            await interaction.editReply({ embeds: [embed], components: [] });
+            await interaction.followUp({ embeds: [embed] });
         }
     } catch (error) {
         console.error(`Trade button error (${action} #${offerId}):`, error);
 
         const embed = new EmbedBuilder()
             .setTitle('Connection Error')
-            .setDescription('Could not reach the server. Please use the website to act on this trade:\nhttp://www.iblhoops.net/ibl5/modules.php?name=Trading&op=reviewtrade')
+            .setDescription('Could not reach the server. Press the button again, or check this trade on the website:\nhttp://www.iblhoops.net/ibl5/modules.php?name=Trading&op=reviewtrade')
             .setColor(0xed4245)
             .setTimestamp();
 
         try {
-            await interaction.editReply({ embeds: [embed], components: [] });
+            await interaction.followUp({ embeds: [embed] });
         } catch {
             // Interaction may have expired — nothing we can do
         }

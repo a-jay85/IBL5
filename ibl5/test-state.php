@@ -116,6 +116,7 @@ header('Content-Type: application/json');
 // branches below. KEEP IN SYNC when adding a branch — a missing entry makes the
 // new action 400 immediately, which is loud rather than silent.
 $knownActions = [
+    'cash-leg-offer',
     'clear-fa-offers',
     'clear-throttle',
     'clear-trade-offers',
@@ -1385,6 +1386,82 @@ if ($method === 'DELETE' && $action === 'set-award') {
         $stmt->close();
     }
     echo json_encode(['award' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=cash-leg-offer&state=off|good|no-cash-row: a pending cash-only offer
+// (9103) from the Stars to the Metros. `no-cash-row` leaves out its ibl_trade_cash row and adds
+// a player from each team and cash from the Metros, so the offer holds several items. Returns
+// the ledger rows and approval values found, then resets the offer and its notes to `state`.
+// `players` names the two players it added.
+if ($method === 'DELETE' && $action === 'cash-leg-offer') {
+    $state = $_GET['state'] ?? '';
+    if (!in_array($state, ['off', 'good', 'no-cash-row'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'cash-leg-offer requires state=off|good|no-cash-row']);
+        $db->close();
+        exit;
+    }
+    $ledger = [];
+    $result = $db->query("SELECT t.team_name AS team, c.salary_yr1 FROM ibl_cash_considerations c
+        JOIN ibl_team_info t ON t.teamid = c.teamid
+        WHERE c.trade_offer_id = 9103 ORDER BY c.salary_yr1 DESC");
+    if ($result instanceof mysqli_result) {
+        while ($row = $result->fetch_assoc()) {
+            $ledger[] = ['team' => $row['team'], 'salary_yr1' => (int)$row['salary_yr1']];
+        }
+    }
+    $approvals = [];
+    $result = $db->query("SELECT approval FROM ibl_trade_info WHERE tradeofferid = 9103");
+    if ($result instanceof mysqli_result) {
+        while ($row = $result->fetch_assoc()) {
+            $approvals[] = $row['approval'];
+        }
+    }
+    $db->query("DELETE FROM ibl_cash_considerations WHERE trade_offer_id = 9103");
+    $db->query("DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9103");
+    $db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = 9103");
+    $db->query("DELETE FROM ibl_trade_offers WHERE id = 9103");
+    $db->query("DELETE FROM ibl_trade_notes WHERE tradeofferid = 9103");
+    if ($state !== 'off') {
+        $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9103)");
+        $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
+            (9103, 9103, 'cash', 'Stars', 'Metros', 'Metros')");
+    }
+    if ($state === 'good') {
+        $db->query("INSERT INTO ibl_trade_cash (trade_offer_id, sending_team, receiving_team, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6) VALUES
+            (9103, 'Stars', 'Metros', 100, 0, 0, 0, 0, 0)");
+    }
+    $players = [];
+    if ($state === 'no-cash-row') {
+        foreach ([['Stars', 'Metros'], ['Metros', 'Stars']] as [$from, $to]) {
+            $stmt = $db->prepare('SELECT p.pid, p.name, p.teamid FROM ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid
+                WHERE t.team_name = ? AND p.retired = 0 AND p.ordinal <= ? ORDER BY p.pid LIMIT 1');
+            $lastActive = \League\JsbConstants::WAIVERS_ORDINAL;
+            $stmt->bind_param('si', $from, $lastActive);
+            $stmt->execute();
+            $player = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if ($player === null) {
+                http_response_code(500);
+                echo json_encode(['error' => "cash-leg-offer found no active player on the {$from}"]);
+                $db->close();
+                exit;
+            }
+            $pid = (int) $player['pid'];
+            $stmt = $db->prepare("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES (9103, ?, '1', ?, ?, 'Metros')");
+            $stmt->bind_param('iss', $pid, $from, $to);
+            $stmt->execute();
+            $stmt->close();
+            $players[] = ['pid' => $pid, 'name' => $player['name'], 'teamid' => (int) $player['teamid']];
+        }
+        $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
+            (9103, 9103, 'cash', 'Metros', 'Stars', 'Metros')");
+        $db->query("INSERT INTO ibl_trade_cash (trade_offer_id, sending_team, receiving_team, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6) VALUES
+            (9103, 'Metros', 'Stars', 100, 0, 0, 0, 0, 0)");
+    }
+    echo json_encode(['ledger' => $ledger, 'approvals' => $approvals, 'players' => $players]);
     $db->close();
     exit;
 }

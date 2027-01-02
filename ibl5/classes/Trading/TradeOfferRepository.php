@@ -170,9 +170,9 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
     /**
      * @see TradeOfferRepositoryInterface::autoRejectOffer()
      */
-    public function autoRejectOffer(int $offerId, \Closure $buildNotes): bool
+    public function autoRejectOffer(int $offerId, \Closure $findDead): bool
     {
-        return $this->transactional(function () use ($offerId, $buildNotes): bool {
+        return $this->transactional(function () use ($offerId, $findDead): bool {
             // Waits for an accept or another sweep, then sees what it left.
             $rows = $this->getTradesByOfferIdForUpdate($offerId);
             if ($rows === []) {
@@ -180,16 +180,16 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
             }
 
             // Read before the delete below. The audit entry keeps these amounts.
-            $notes = $buildNotes($rows, $this->cashRepository->getCashRowsByOfferId($offerId));
-            if ($notes === null) {
+            $dead = $findDead($rows, $this->cashRepository->getCashRowsByOfferId($offerId));
+            if ($dead === null) {
                 return false;
             }
 
             $this->deleteTradeInfoByOfferId($offerId);
             $this->cashRepository->deleteTradeCashByOfferId($offerId);
             $this->deleteTradeOfferById($offerId);
-            foreach ($notes as $teamId => $note) {
-                $this->noteRepository->insertNote($offerId, $teamId, $note);
+            foreach ($dead['notes'] as $teamId => $note) {
+                $this->noteRepository->insertNote($offerId, $teamId, $note, $dead['items']);
             }
 
             return true;

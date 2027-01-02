@@ -204,11 +204,11 @@ class TradeAcceptControllerTest extends WideUnitTestCase
             [
                 'success' => false,
                 'error' => \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR,
-                'notice' => 'The Stars put Al Ash on waivers.',
+                'notice' => 'Called off text. The Stars put Al Ash on waivers.',
             ],
             409,
             'trade_auto_rejected',
-            'This trade offer was called off. The Stars put Al Ash on waivers.'
+            'Called off text. The Stars put Al Ash on waivers.'
         );
     }
 
@@ -244,14 +244,18 @@ class TradeAcceptControllerTest extends WideUnitTestCase
     {
         $notOwned = \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR;
         $pickGone = \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR;
+        $cashNotRecorded = \Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR;
+        $itemNotProcessed = \Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR;
 
         return [
             'offer already processed' => [
                 ['success' => false, 'error' => \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR],
                 404, 'not_found', 'Trade offer not found or already processed.',
             ],
-            'player or pick changed owner' => [['success' => false, 'error' => $notOwned], 409, 'trade_illegal', $notOwned],
-            'draft pick unavailable' => [['success' => false, 'error' => $pickGone], 409, 'trade_illegal', $pickGone],
+            'player or pick changed owner' => [['success' => false, 'error' => $notOwned], 409, 'trade_try_again', $notOwned],
+            'draft pick unavailable' => [['success' => false, 'error' => $pickGone], 409, 'trade_try_again', $pickGone],
+            'cash not recorded' => [['success' => false, 'error' => $cashNotRecorded], 409, 'trade_try_again', $cashNotRecorded],
+            'item not processed' => [['success' => false, 'error' => $itemNotProcessed], 409, 'trade_try_again', $itemNotProcessed],
             'near miss of a known message' => [['success' => false, 'error' => $notOwned . ' '], 500, 'processing_error', $notOwned . ' '],
             'unknown failure' => [['success' => false, 'error' => 'DB down'], 500, 'processing_error', 'DB down'],
             'no error text' => [['success' => false], 500, 'processing_error', 'Failed to process trade.'],
@@ -407,20 +411,45 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
     }
 
-    public function testUnavailablePickReplyTellsGmToRejectTheOffer(): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('failedItemErrors')]
+    public function testPassingFaultTellsTheGmToTryAgain(string $error): void
     {
         $execution = self::createStub(\Trading\Contracts\TradeExecutionServiceInterface::class);
-        $execution->method('executeAuthorizedOffer')->willReturn([
-            'success' => false,
-            'error' => \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
-        ]);
+        $execution->method('executeAuthorizedOffer')->willReturn(['success' => false, 'error' => $error]);
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects($this->once())
             ->method('error')
-            ->with(409, 'trade_illegal', self::stringContains('Reject this offer to clear it.'));
+            ->with(409, 'trade_try_again', self::logicalAnd(
+                self::stringContains('offer is still open'),
+                self::stringContains('Please try again.'),
+                self::logicalNot(self::stringContains('reject', true)),
+                self::logicalNot(self::stringContains('decline', true)),
+            ));
         $responder->expects($this->never())->method('success');
 
         $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
+    }
+
+    public function testCalledOffReplyNeedsNoNotice(): void
+    {
+        $this->assertProcessorFailureMapsTo(
+            ['success' => false, 'error' => \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR],
+            409,
+            'trade_auto_rejected',
+            'This trade is no longer valid.'
+        );
+    }
+
+    /** @return array<string, array{string}> */
+    public static function failedItemErrors(): array
+    {
+        return [
+            'cash not recorded' => [\Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR],
+            'asset not owned' => [\Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR],
+            'draft pick unavailable' => [\Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR],
+            'database fault' => [\Trading\Contracts\TradeExecutionServiceInterface::TRY_AGAIN_ERROR],
+            'item not processed' => [\Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR],
+        ];
     }
 
     public function testReturns500WhenProcessingFailsWithoutLimitErrors(): void

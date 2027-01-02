@@ -18,7 +18,10 @@ namespace Trading\Contracts;
  */
 interface TradeExecutionServiceInterface
 {
-    public const OFFER_AUTO_REJECTED_ERROR = 'This trade offer was called off because a player or pick in it can no longer be sent.';
+    public const OFFER_AUTO_REJECTED_ERROR = 'This trade offer was called off because part of it can no longer be sent.';
+
+    /** A passing fault, such as a deadlock or a lost connection. The trade rolled back and the offer is still pending. */
+    public const TRY_AGAIN_ERROR = 'The site had a temporary problem and could not finish this trade. Nothing in this offer moved between the teams, and the offer is still open. Please try again.';
 
     /**
      * Derive the distinct set of party team names for an offer.
@@ -47,8 +50,10 @@ interface TradeExecutionServiceInterface
      * `approval` column may accept) -> reject a dead offer -> check the saved cash
      * against the per-season limits -> build per-party cap/roster deltas from the offer's
      * trade_info rows -> validate every party's resulting cap and roster -> on
-     * success call processTrade() (which owns the write transaction). On any
-     * failure processTrade() is never entered.
+     * success call processTrade() (which owns the write transaction). When a check
+     * refuses, processTrade() is never entered. When processTrade() cannot move an
+     * item, the offer is called off. A thrown fault keeps the offer and returns
+     * TRY_AGAIN_ERROR.
      *
      * @param int $offerId Trade offer ID
      * @param string $actingTeam Team name resolved from the authenticated session
@@ -63,7 +68,7 @@ interface TradeExecutionServiceInterface
      * user may accept this offer (TradeAcceptController does so by Discord ID).
      * Session-based callers use validateAndExecute() instead.
      *
-     * A cash, cap, roster or unknown-team refusal returns `errors`; every other failure returns `error`.
+     * A cash, cap or roster refusal returns `errors`; every other failure returns `error`.
      *
      * @param int $offerId Trade offer ID
      * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}

@@ -36,7 +36,7 @@ test.describe.configure({ mode: 'serial' });
 
 test.describe('ASG Voting: submission', () => {
   test.beforeEach(async ({ request }) => {
-    await resetVote(request, 'Metros', 'asg');
+    await resetVote(request, 'Metros', 'asg', { blankBallot: true });
   });
 
   test('submit valid ASG votes', async ({ appState, page, request }) => {
@@ -406,7 +406,7 @@ test.describe('EOY Voting: validation errors', () => {
 
 test.describe('EOY Voting: submission', () => {
   test.beforeEach(async ({ request }) => {
-    await resetVote(request, 'Metros', 'eoy');
+    await resetVote(request, 'Metros', 'eoy', { blankBallot: true });
   });
 
   test('submit valid EOY votes', async ({ appState, page, request }) => {

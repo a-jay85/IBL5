@@ -178,6 +178,7 @@ $knownActions = [
     'cash-trade-offer',
     'trade-readback-plant',
     'trade-readback-restore',
+    'trade-readback-story',
     'clear-shadow-rows',
     'falsify-standings',
     'sim-save-plant',
@@ -655,8 +656,28 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
     exit;
 }
 
-// Empty the droppable shadow tables, so the engine spec can see one run write rows.
+// True while rollover-snapshot holds a full copy that rollover-restore can put back.
+$hasRolloverSnapshot = static function () use ($db, $dbname): bool {
+    $stmt = $db->prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = '_complete'");
+    $snapshotDb = $dbname . '_e2e_rollover';
+    $stmt->bind_param('s', $snapshotDb);
+    $stmt->execute();
+    $found = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+
+    return $found;
+};
+
+// Empty the shadow tables, so the engine spec can see one run write rows. Rows from an
+// older run go too, and only rollover-restore puts those back, so it refuses without
+// that snapshot.
 if ($method === 'DELETE' && $action === 'clear-shadow-rows') {
+    if (!$hasRolloverSnapshot()) {
+        http_response_code(409);
+        echo json_encode(['error' => 'clear-shadow-rows needs a rollover-snapshot to restore from']);
+        $db->close();
+        exit;
+    }
     $db->query('DELETE FROM ibl_box_scores_engine_shadow');
     $db->query('DELETE FROM ibl_box_scores_engine_shadow_teams');
     echo json_encode(['success' => true]);
@@ -668,13 +689,7 @@ if ($method === 'DELETE' && $action === 'clear-shadow-rows') {
 // gives, so a spec can prove that the next updater press saved new ones. Only
 // rollover-restore puts the old rows back, so it refuses without that snapshot.
 if ($method === 'POST' && $action === 'falsify-standings') {
-    $stmt = $db->prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = '_complete'");
-    $snapshotDb = $dbname . '_e2e_rollover';
-    $stmt->bind_param('s', $snapshotDb);
-    $stmt->execute();
-    $hasSnapshot = $stmt->get_result()->num_rows > 0;
-    $stmt->close();
-    if (!$hasSnapshot) {
+    if (!$hasRolloverSnapshot()) {
         http_response_code(409);
         echo json_encode(['error' => 'falsify-standings needs a rollover-snapshot to restore from']);
         $db->close();
@@ -1724,8 +1739,17 @@ if ($method === 'DELETE' && $action === 'cash-trade-offer') {
 
 // The date windows that hold the planted 2024 and 2025 seasons (Metros is team 1, Stars is team 2).
 $traditionWindows = "(game_date BETWEEN '2023-11-01' AND '2024-01-31' OR game_date BETWEEN '2024-11-01' AND '2025-01-31')";
-$traditionDeleteSql = "DELETE FROM ibl_box_scores_teams
-    WHERE visitor_teamid IN (1, 2) AND home_teamid IN (1, 2) AND $traditionWindows";
+// Deletes planted games only: $afterId is the highest box score id from before the plant.
+$deleteTradition = static function (int $afterId) use ($db, $traditionWindows): int {
+    $stmt = $db->prepare("DELETE FROM ibl_box_scores_teams
+        WHERE id > ? AND visitor_teamid IN (1, 2) AND home_teamid IN (1, 2) AND $traditionWindows");
+    $stmt->bind_param('i', $afterId);
+    $stmt->execute();
+    $deleted = (int) $stmt->affected_rows;
+    $stmt->close();
+
+    return $deleted;
+};
 
 // POST ?action=tradition-plant&games=81|82 — plant two Metros-Stars seasons for the Update Tradition button.
 if ($method === 'POST' && $action === 'tradition-plant') {
@@ -1749,6 +1773,8 @@ if ($method === 'POST' && $action === 'tradition-plant') {
 
     $previous = $db->query('SELECT teamid, contract_avg_w, contract_avg_l FROM ibl_team_info
         WHERE teamid IN (1, 2) ORDER BY teamid')->fetch_all(MYSQLI_ASSOC);
+    $max = $db->query('SELECT COALESCE(MAX(id), 0) AS m FROM ibl_box_scores_teams')->fetch_assoc();
+    $boxMaxId = (int) ($max['m'] ?? 0);
 
     // Each planted game is a copy of the seeded Metros at Stars game with a new date and new quarter scores.
     $insert = $db->prepare("INSERT INTO ibl_box_scores_teams
@@ -1777,7 +1803,7 @@ if ($method === 'POST' && $action === 'tradition-plant') {
             $insert->bind_param('siiiiiiii', $date, $visitor, $visitor, $visitor, $visitor, $home, $home, $home, $home);
             $insert->execute();
             if ($insert->affected_rows !== 2) {
-                $db->query($traditionDeleteSql);
+                $deleteTradition($boxMaxId);
                 http_response_code(409);
                 echo json_encode(['error' => 'tradition-plant: the seeded Metros at Stars game of 2026-02-20 is missing']);
                 $db->close();
@@ -1791,22 +1817,23 @@ if ($method === 'POST' && $action === 'tradition-plant') {
         WHERE currentname IN ('Metros', 'Stars') AND year IN (2024, 2025)")->fetch_all(MYSQLI_ASSOC);
     $complete = array_filter($counts, static fn (array $row): bool => (int) $row['wins'] + (int) $row['losses'] === $games);
     if (count($complete) !== 4) {
-        $db->query($traditionDeleteSql);
+        $deleteTradition($boxMaxId);
         http_response_code(409);
         echo json_encode(['error' => "tradition-plant: the view does not show $games games for both teams", 'counts' => $counts]);
         $db->close();
         exit;
     }
 
-    echo json_encode(['previous' => $previous]);
+    echo json_encode(['previous' => $previous, 'boxMaxId' => $boxMaxId]);
     $db->close();
     exit;
 }
 
-// DELETE ?action=tradition-restore&w1=&l1=&w2=&l2= — remove the planted seasons and write the averages back.
+// DELETE ?action=tradition-restore&w1=&l1=&w2=&l2=&boxAfterId=N — remove the planted seasons
+// (only box scores above id N) and write the averages back.
 if ($method === 'DELETE' && $action === 'tradition-restore') {
     $averages = [];
-    foreach (['w1', 'l1', 'w2', 'l2'] as $key) {
+    foreach (['w1', 'l1', 'w2', 'l2', 'boxAfterId'] as $key) {
         $value = $_GET[$key] ?? '';
         if (!is_string($value) || !ctype_digit($value)) {
             http_response_code(400);
@@ -1817,8 +1844,7 @@ if ($method === 'DELETE' && $action === 'tradition-restore') {
         $averages[$key] = (int) $value;
     }
 
-    $db->query($traditionDeleteSql);
-    $deleted = $db->affected_rows;
+    $deleted = $deleteTradition($averages['boxAfterId']);
 
     $stmt = $db->prepare('UPDATE ibl_team_info SET contract_avg_w = ?, contract_avg_l = ? WHERE teamid = ?');
     foreach ([1, 2] as $teamid) {
@@ -1893,6 +1919,7 @@ if ($method === 'POST' && $action === 'trade-readback-plant') {
     $stmt->close();
 
     $max = $db->query('SELECT COALESCE(MAX(id), 0) AS m FROM ibl_cash_considerations')->fetch_assoc();
+    $maxStory = $db->query('SELECT COALESCE(MAX(sid), 0) AS m FROM nuke_stories')->fetch_assoc();
     echo json_encode([
         'offerId' => $offerId,
         'pid' => $pid,
@@ -1900,13 +1927,16 @@ if ($method === 'POST' && $action === 'trade-readback-plant') {
         'partnerTeamid' => (int) $player['teamid'],
         'cash' => $cash,
         'cashMaxId' => (int) ($max['m'] ?? 0),
+        'storyMaxId' => (int) ($maxStory['m'] ?? 0),
     ]);
     $db->close();
     exit;
 }
 
-// DELETE ?action=trade-readback-restore&cashAfterId=N: undo trade-readback-plant,
-// accepted or not. Succeeds when nothing is planted.
+// DELETE ?action=trade-readback-restore&cashAfterId=N[&storyAfterId=M]: undo
+// trade-readback-plant, accepted or not. Succeeds when nothing is planted.
+// It deletes only what the fixture made: offer 9050, that offer's
+// cash rows above id N, and news stories above id M. Without storyAfterId it deletes no story.
 if ($method === 'DELETE' && $action === 'trade-readback-restore') {
     $raw = $_GET['cashAfterId'] ?? null;
     if (!is_string($raw) || !ctype_digit($raw)) {
@@ -1916,6 +1946,15 @@ if ($method === 'DELETE' && $action === 'trade-readback-restore') {
         exit;
     }
     $cashAfterId = (int) $raw;
+    $rawStory = $_GET['storyAfterId'] ?? null;
+    if ($rawStory !== null && (!is_string($rawStory) || !ctype_digit($rawStory))) {
+        http_response_code(400);
+        echo json_encode(['error' => 'trade-readback-restore requires storyAfterId to be an integer']);
+        $db->close();
+        exit;
+    }
+    $storyAfterId = $rawStory === null ? null : (int) $rawStory;
+
     $items = $db->query(
         'SELECT i.itemid, i.itemtype, i.trade_from, t.teamid AS from_teamid
          FROM ibl_trade_info i JOIN ibl_team_info t ON t.team_name = i.trade_from
@@ -1940,16 +1979,16 @@ if ($method === 'DELETE' && $action === 'trade-readback-restore') {
         }
     }
 
-    $stmt = $db->prepare('DELETE FROM ibl_cash_considerations WHERE id > ?');
+    $stmt = $db->prepare('DELETE FROM ibl_cash_considerations WHERE id > ? AND trade_offer_id = 9050');
     $stmt->bind_param('i', $cashAfterId);
     $stmt->execute();
     $stmt->close();
 
     $player = $db->query('SELECT name FROM ibl_plr WHERE pid = 6')->fetch_assoc();
-    if ($items !== [] && is_array($player)) {
+    if ($storyAfterId !== null && $items !== [] && is_array($player)) {
         $pattern = '%' . (string) $player['name'] . '%';
-        $stmt = $db->prepare('DELETE FROM nuke_stories WHERE catid = 2 AND hometext LIKE ?');
-        $stmt->bind_param('s', $pattern);
+        $stmt = $db->prepare('DELETE FROM nuke_stories WHERE sid > ? AND catid = 2 AND hometext LIKE ?');
+        $stmt->bind_param('is', $storyAfterId, $pattern);
         $stmt->execute();
         $stmt->close();
     }
@@ -1958,6 +1997,33 @@ if ($method === 'DELETE' && $action === 'trade-readback-restore') {
     $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid = 9050');
     $db->query('DELETE FROM ibl_trade_offers WHERE id = 9050');
     echo json_encode(['restored' => count($items)]);
+    $db->close();
+    exit;
+}
+
+// POST   ?action=trade-readback-story: add a trade story that names pid 6, standing in
+//        for real trade history. Returns its sid.
+// DELETE ?action=trade-readback-story&sid=N: delete that story, and no other.
+if ($action === 'trade-readback-story' && ($method === 'POST' || $method === 'DELETE')) {
+    $title = 'E2E older trade story';
+    if ($method === 'POST') {
+        $stmt = $db->prepare(
+            "INSERT INTO nuke_stories (catid, aid, title, time, hometext, topic, informant, counter, alanguage)
+             SELECT 2, 'E2E', ?, NOW(), CONCAT('An older trade sent ', name, ' away.'), 31, 'E2E', 0, 'english'
+             FROM ibl_plr WHERE pid = 6"
+        );
+        $stmt->bind_param('s', $title);
+        $stmt->execute();
+        $response = ['sid' => (int) $stmt->insert_id];
+    } else {
+        $sid = (int) ($_GET['sid'] ?? 0);
+        $stmt = $db->prepare('DELETE FROM nuke_stories WHERE sid = ? AND title = ?');
+        $stmt->bind_param('is', $sid, $title);
+        $stmt->execute();
+        $response = ['deleted' => (int) $stmt->affected_rows];
+    }
+    $stmt->close();
+    echo json_encode($response);
     $db->close();
     exit;
 }
@@ -2305,7 +2371,8 @@ if ($method === 'GET' && $action === 'get-votes') {
     exit;
 }
 
-// DELETE ?action=reset-vote&team=X&type=asg|eoy — reset a team's vote flag
+// DELETE ?action=reset-vote&team=X&type=asg|eoy[&ballot=1] — reset a team's vote flag.
+// ballot=1 blanks the saved ballot too. Only a caller that submits a new one may ask.
 if ($method === 'DELETE' && $action === 'reset-vote') {
     $team = $_GET['team'] ?? '';
     $type = $_GET['type'] ?? '';
@@ -2322,7 +2389,7 @@ if ($method === 'DELETE' && $action === 'reset-vote') {
     $affected = $stmt->affected_rows;
     $stmt->close();
 
-    // Blank the saved ballot too, so a later read-back starts from empty slots.
+    // A later read-back then starts from empty slots.
     $ballotSql = [
         'asg' => "UPDATE ibl_votes_ASG
                   SET east_f1 = '', east_f2 = '', east_f3 = '', east_f4 = '',
@@ -2335,10 +2402,12 @@ if ($method === 'DELETE' && $action === 'reset-vote') {
                       roy_1 = '', roy_2 = '', roy_3 = '', gm_1 = '', gm_2 = '', gm_3 = ''
                   WHERE team_name = ?",
     ];
-    $stmt = $db->prepare($ballotSql[$type]);
-    $stmt->bind_param('s', $team);
-    $stmt->execute();
-    $stmt->close();
+    if (($_GET['ballot'] ?? '') === '1') {
+        $stmt = $db->prepare($ballotSql[$type]);
+        $stmt->bind_param('s', $team);
+        $stmt->execute();
+        $stmt->close();
+    }
     echo json_encode(['reset' => $column, 'team' => $team, 'affected' => $affected]);
     $db->close();
     exit;
@@ -2709,6 +2778,8 @@ if ($method === 'GET' && $action === 'saved-rows') {
                            FROM ibl_trade_info WHERE tradeofferid = ? ORDER BY id', 'i', ['offer']],
         'pick-owner' => ['SELECT ownerofpick, owner_teamid FROM ibl_draft_picks WHERE pickid = ?', 'i', ['pick']],
         'cash-considerations' => ['SELECT * FROM ibl_cash_considerations ORDER BY id', '', []],
+        'trade-stories' => ["SELECT s.sid, s.title FROM nuke_stories s JOIN ibl_plr p ON p.pid = ?
+                             WHERE s.catid = 2 AND s.hometext LIKE CONCAT('%', p.name, '%') ORDER BY s.sid", 'i', ['pid']],
         'draft-class-row' => ['SELECT * FROM ibl_draft_class WHERE name = ?', 's', ['name']],
         'asg-ballot' => ['SELECT * FROM ibl_votes_ASG WHERE team_name = ?', 's', ['team']],
         'eoy-ballot' => ['SELECT * FROM ibl_votes_EOY WHERE team_name = ?', 's', ['team']],

@@ -381,6 +381,7 @@ export type SavedRowsKey =
   | 'trade-items'
   | 'pick-owner'
   | 'cash-considerations'
+  | 'trade-stories'
   | 'draft-class-row'
   | 'asg-ballot'
   | 'eoy-ballot'
@@ -432,6 +433,7 @@ export interface ReadbackTrade {
   partnerTeamid: number;
   cash: number;
   cashMaxId: number;
+  storyMaxId: number;
 }
 
 /** Plants offer 9050 (player, pick and cash) for the accept read-back. */
@@ -443,16 +445,38 @@ export async function plantReadbackTrade(request: APIRequestContext): Promise<Re
   return (await res.json()) as ReadbackTrade;
 }
 
-/** Undoes plantReadbackTrade and deletes cash rows newer than `cashAfterId`. */
+/**
+ * Undoes plantReadbackTrade. Deletes the offer's cash rows newer than `cashAfterId`, and
+ * the accept's news story only when `storyAfterId` (the plant's `storyMaxId`) is given.
+ */
 export async function restoreReadbackTrade(
   request: APIRequestContext,
   cashAfterId: number,
+  storyAfterId: number | null = null,
 ): Promise<void> {
+  const story = storyAfterId === null ? '' : `&storyAfterId=${storyAfterId}`;
   const res = await request.delete(
-    `test-state.php?action=trade-readback-restore&cashAfterId=${cashAfterId}`,
+    `test-state.php?action=trade-readback-restore&cashAfterId=${cashAfterId}${story}`,
   );
   if (!res.ok()) {
     throw new Error(`trade-readback-restore failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
+/** Adds a trade story naming pid 6, as older trade history would. Returns its sid. */
+export async function plantOlderTradeStory(request: APIRequestContext): Promise<number> {
+  const res = await request.post('test-state.php?action=trade-readback-story');
+  if (!res.ok()) {
+    throw new Error(`trade-readback-story failed: ${res.status()} ${await res.text()}`);
+  }
+  return ((await res.json()) as { sid: number }).sid;
+}
+
+/** Deletes the story plantOlderTradeStory added. */
+export async function removeOlderTradeStory(request: APIRequestContext, sid: number): Promise<void> {
+  const res = await request.delete(`test-state.php?action=trade-readback-story&sid=${sid}`);
+  if (!res.ok()) {
+    throw new Error(`trade-readback-story delete failed: ${res.status()} ${await res.text()}`);
   }
 }
 
@@ -478,13 +502,18 @@ export async function getVotes(
   return (await response.json()) as TeamVoteStatus;
 }
 
+/**
+ * Resets the vote flag. Pass `blankBallot` only from a test that submits a new ballot:
+ * it wipes the saved one.
+ */
 export async function resetVote(
   request: APIRequestContext,
   team: string,
   type: 'asg' | 'eoy',
+  { blankBallot = false }: { blankBallot?: boolean } = {},
 ): Promise<void> {
   const response = await request.delete(
-    `test-state.php?action=reset-vote&team=${encodeURIComponent(team)}&type=${type}`,
+    `test-state.php?action=reset-vote&team=${encodeURIComponent(team)}&type=${type}${blankBallot ? '&ballot=1' : ''}`,
   );
   if (!response.ok()) {
     throw new Error(
@@ -640,26 +669,34 @@ export interface TraditionAverages {
   contract_avg_l: number;
 }
 
-/** Plant two Metros-Stars seasons of `games` games; returns both teams' averages from before. */
+export interface PlantedTradition {
+  previous: TraditionAverages[];
+  /** Highest box score id before the plant. The restore deletes only above it. */
+  boxMaxId: number;
+}
+
+/** Plant two Metros-Stars seasons of `games` games; returns what restoreTradition needs. */
 export async function plantTradition(
   request: APIRequestContext,
   games: 81 | 82,
-): Promise<TraditionAverages[]> {
+): Promise<PlantedTradition> {
   const res = await request.post(`test-state.php?action=tradition-plant&games=${games}`);
   if (!res.ok()) {
     throw new Error(`tradition-plant failed: ${res.status()} ${await res.text()}`);
   }
-  const body = (await res.json()) as { previous: TraditionAverages[] };
-  return body.previous;
+  return (await res.json()) as PlantedTradition;
 }
 
 /** Delete the planted seasons and write the saved averages back. */
 export async function restoreTradition(
   request: APIRequestContext,
-  previous: TraditionAverages[],
+  planted: PlantedTradition,
 ): Promise<void> {
-  const query = new URLSearchParams({ action: 'tradition-restore' });
-  for (const row of previous) {
+  const query = new URLSearchParams({
+    action: 'tradition-restore',
+    boxAfterId: String(planted.boxMaxId),
+  });
+  for (const row of planted.previous) {
     query.set(`w${row.teamid}`, String(row.contract_avg_w));
     query.set(`l${row.teamid}`, String(row.contract_avg_l));
   }

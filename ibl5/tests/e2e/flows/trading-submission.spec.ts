@@ -12,7 +12,9 @@ import {
 } from '../helpers/trading';
 import {
   getSavedRows,
+  plantOlderTradeStory,
   plantReadbackTrade,
+  removeOlderTradeStory,
   restoreReadbackTrade,
   setCashTradeOffer,
   setStaleTradeOffer,
@@ -681,9 +683,16 @@ test.describe('Trade submission: accept and reject', () => {
   let offerBId = 0;
   let setupDone = false;
   let plantedCashMaxId: number | null = null;
+  let plantedStoryMaxId: number | null = null;
+  let olderStoryId: number | null = null;
 
   test.afterAll(async ({ request }) => {
-    await restoreReadbackTrade(request, plantedCashMaxId ?? (await highestCashId(request)));
+    await restoreReadbackTrade(
+      request,
+      plantedCashMaxId ?? (await highestCashId(request)),
+      plantedStoryMaxId,
+    );
+    if (olderStoryId !== null) await removeOlderTradeStory(request, olderStoryId);
     await request.delete('test-state.php?action=reset-trade-offers');
   });
 
@@ -841,8 +850,10 @@ test.describe('Trade submission: accept and reject', () => {
   test('accept offer via UI', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     await restoreReadbackTrade(request, await highestCashId(request));
+    olderStoryId = await plantOlderTradeStory(request);
     const planted = await plantReadbackTrade(request);
     plantedCashMaxId = planted.cashMaxId;
+    plantedStoryMaxId = planted.storyMaxId;
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
     const acceptedOfferId = planted.offerId;
@@ -909,6 +920,19 @@ test.describe('Trade submission: accept and reject', () => {
     if (setupDone && offerAId > 0) {
       await rejectOfferSafe(request, offerAId);
     }
+  });
+
+  test('restoring the accepted trade deletes its news story and keeps an older one', async ({ request }) => {
+    expect(olderStoryId, 'the accept test planted an older story').not.toBeNull();
+    const storyIds = async () =>
+      (await getSavedRows(request, 'trade-stories', { pid: 6 })).map((r) => Number(r.sid));
+    const before = await storyIds();
+    const older = before.filter((sid) => sid <= plantedStoryMaxId!);
+    expect(older).toContain(olderStoryId);
+    expect(before.length - older.length, 'the accept wrote one story').toBe(1);
+
+    await restoreReadbackTrade(request, plantedCashMaxId!, plantedStoryMaxId);
+    expect(await storyIds()).toEqual(older);
   });
 });
 

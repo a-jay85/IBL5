@@ -12,7 +12,7 @@ import {
   setLeadersHtmWithAwardTeams,
   setState,
 } from '../helpers/test-state';
-import type { AwardRow, TraditionAverages } from '../helpers/test-state';
+import type { AwardRow, PlantedTradition } from '../helpers/test-state';
 import type { Locator, Page } from '@playwright/test';
 import { publicStorageState } from '../helpers/public-storage-state';
 
@@ -137,12 +137,12 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
 test.describe('LeagueControlPanel — Update Tradition', () => {
   // The planted seasons are visible to the whole database. CI runs the `mutators`
   // project with one worker, so no other spec sees them there.
-  let previous: TraditionAverages[] | null = null;
+  let planted: PlantedTradition | null = null;
 
   test.afterEach(async ({ request }) => {
-    if (previous !== null) {
-      await restoreTradition(request, previous);
-      previous = null;
+    if (planted !== null) {
+      await restoreTradition(request, planted);
+      planted = null;
     }
   });
 
@@ -165,7 +165,7 @@ test.describe('LeagueControlPanel — Update Tradition', () => {
     page,
     request,
   }) => {
-    previous = await plantTradition(request, 82);
+    planted = await plantTradition(request, 82);
     const traditionButton = await openTraditionButton(page);
     const before = await getSavedRows(request, 'tradition');
     // (45 + 50) / 2 = 47.5 wins and (37 + 32) / 2 = 34.5 losses, rounded half up.
@@ -197,7 +197,7 @@ test.describe('LeagueControlPanel — Update Tradition', () => {
     page,
     request,
   }) => {
-    previous = await plantTradition(request, 81);
+    planted = await plantTradition(request, 81);
     const traditionButton = await openTraditionButton(page);
     const before = await getSavedRows(request, 'tradition');
 

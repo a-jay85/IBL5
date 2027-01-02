@@ -238,6 +238,23 @@ if [ "$RC" -eq 1 ] && grep -q 'FAIL: missing:com.ibl5.errors-watch' <<< "$OUT"; 
 else
     fail T3o-plist-not-loaded "rc=$RC out=$OUT"
 fi
+# bin/errors-watch reads #errors, so its own alarm must not go there.
+if [ "$(cat "$CASE/dm.argv" 2>/dev/null)" = "--chunk -" ] \
+    && grep -q 'com.ibl5.errors-watch' "$CASE/dm.log"; then
+    ok T3o-watcher-alarm-goes-to-dev
+else
+    fail T3o-watcher-alarm-goes-to-dev "argv=$(cat "$CASE/dm.argv" 2>/dev/null)"
+fi
+# bin/dev-inbox rings for a #dev post only when its first line starts with an alert
+# emoji. Feed it this message and count the bells.
+{ printf '@@ %s dev launchd-health-check\n' "2026-01-01T00:00:00"
+  sed -e '/^---$/d' -e 's/^/> /' "$CASE/dm.log"; } > "$CASE/inbox.log"
+_BELLS="$(DISCORD_DM_INBOX="$CASE/inbox.log" "$SCRIPT_DIR/dev-inbox" --once | tr -cd '\007' | wc -c)"
+if [ "$((_BELLS))" -eq 1 ]; then
+    ok T3o-watcher-alarm-rings-dev-inbox
+else
+    fail T3o-watcher-alarm-rings-dev-inbox "bells=$_BELLS log=$(cat "$CASE/inbox.log")"
+fi
 rm -f "$CASE/home/Library/LaunchAgents/com.ibl5.errors-watch.plist"
 run_checker
 if [ "$RC" -eq 0 ] \
@@ -765,6 +782,33 @@ if [ ! -f "$CASE/dm.argv" ]; then
     ok "D1b no new problems: DM stub never called"
 else
     fail "D1b DM stub called with no new problems: $(cat "$CASE/dm.argv")"
+fi
+
+# ---------------------------------------------------------------------------
+# D1c: watcher + another job missing → one #dev DM, one #errors DM, each with only
+#      its own problem. A failed send writes no stamp.
+# ---------------------------------------------------------------------------
+healthy_fixture D1c
+grep -vE 'com.ibl5.(errors-watch|db-sync-nightly)' "$CASE/launchctl.out" > "$CASE/launchctl.out.tmp"
+mv "$CASE/launchctl.out.tmp" "$CASE/launchctl.out"
+printf '1\n' > "$CASE/dm-rc"
+run_checker
+if grep -q 'dm=failed' <<< "$OUT" && [ -z "$(ls "$CASE/logs/stamps")" ]; then
+    ok D1c-failed-send-no-stamp
+else
+    fail D1c-failed-send-no-stamp "out=$OUT stamps=$(ls "$CASE/logs/stamps")"
+fi
+printf '0\n' > "$CASE/dm-rc"; rm -f "$CASE/dm.argv" "$CASE/dm.log"
+run_checker
+_FIRST="$(sed -n '1,/^---$/p' "$CASE/dm.log")"
+_SECOND="$(sed '1,/^---$/d' "$CASE/dm.log")"
+if [ "$(cat "$CASE/dm.argv")" = "$(printf '%s\n' '--error --chunk -' '--chunk -')" ] \
+    && grep -q 'db-sync-nightly' <<< "$_FIRST" && ! grep -q 'errors-watch' <<< "$_FIRST" \
+    && grep -q 'errors-watch' <<< "$_SECOND" && ! grep -q 'db-sync-nightly' <<< "$_SECOND" \
+    && grep -q 'dm=sent' <<< "$OUT" && [ "$(ls "$CASE/logs/stamps" | wc -l)" -eq 2 ]; then
+    ok D1c-split-by-channel
+else
+    fail D1c-split-by-channel "argv=$(cat "$CASE/dm.argv") log=$(cat "$CASE/dm.log") out=$OUT"
 fi
 
 # ---------------------------------------------------------------------------

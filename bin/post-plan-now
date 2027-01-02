@@ -356,13 +356,19 @@ postplan_label_present() {   # <pr> -> 0 when the running label is on the PR
     [ "$out" = true ]
 }
 
+# Logs "unknown" before the post and the new comment's URL after it, so a post that failed or
+# was cut off still leaves a line. bin/post-plan-fleet
+# deletes exactly that comment when it stopped the run during a plain wait for GitHub.
+# A stale comment is about an earlier run, so its URL is not logged.
 postplan_failure_comment() {   # <pr> <rc> [label] [started]  -- a NEW comment each time
-    local n="$1" rc="$2" label="${3:-}" started="${4:-}" tmpfile
+    local n="$1" rc="$2" label="${3:-}" started="${4:-}" tmpfile url=""
     [ -n "$n" ] || return 0
     tmpfile="$(mktemp)"
     postplan_failure_body "$rc" "$label" "$started" > "$tmpfile" || true
-    "${GH_CMD:-gh}" pr comment "$n" --body-file "$tmpfile" >/dev/null 2>&1 || true
+    [ "$rc" = stale ] || echo "post-plan-now: failure-comment=unknown"
+    url="$("${GH_CMD:-gh}" pr comment "$n" --body-file "$tmpfile" 2>/dev/null)" || url=""
     rm -f "$tmpfile"
+    [ "$rc" = stale ] || [ -z "$url" ] || echo "post-plan-now: failure-comment=$url"
     return 0
 }
 

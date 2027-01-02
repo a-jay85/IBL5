@@ -223,6 +223,18 @@ class TradingRepositoryTest extends DatabaseTestCase
         self::assertSame($baseline + 3, $count);
     }
 
+    public function testGetTeamPlayerCountIncludesNullOrdinalButNotWaivedOrRetired(): void
+    {
+        $baseline = $this->formRepo->getTeamPlayerCount(3);
+
+        $this->insertTestPlayer(200030104, 'Trade Count P1', ['teamid' => 3, 'ordinal' => 100]);
+        $this->db->query('UPDATE ibl_plr SET ordinal = NULL WHERE pid = 200030104');
+        $this->insertTestPlayer(200030105, 'Trade Count P2', ['teamid' => 3, 'ordinal' => \League\JsbConstants::WAIVERS_ORDINAL + 1]);
+        $this->insertTestPlayer(200030106, 'Trade Count P3', ['teamid' => 3, 'ordinal' => 300, 'retired' => 1]);
+
+        self::assertSame($baseline + 1, $this->formRepo->getTeamPlayerCount(3));
+    }
+
     public function testGetTeamPlayerCountOffseasonExcludesExpired(): void
     {
         // Player with cy=1, cyt=1 — next year is cy+1=2, salary_yr2=0 → expired

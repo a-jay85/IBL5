@@ -130,7 +130,7 @@ hs_drop_comment_body() {
     local why
     case "${1:-}" in
         mismatch) why="the PR diff changed after the label was applied" ;;
-        missing) why="no recorded approval fingerprint exists for this label" ;;
+        missing) why="no recorded approval fingerprint exists for this label (GitHub may never have started the run that records it)" ;;
         error) why="the diff fingerprint could not be computed or read, so the approval cannot be confirmed" ;;
         *) return 1 ;;
     esac
@@ -388,7 +388,9 @@ hs_record_write_ok() {
 # Decide, at write time, whether a drop run must hold its revoke (backlog#2157).
 # fetch_fn <kind> <out_file> [since] writes a JSON array for kind labels,
 # comments, events, or runs (human-signoff runs created at or after <since>).
-# Sets HS_DROP_HOLD to rescued or deferred on rc 0.
+# Sets HS_DROP_HOLD to rescued or deferred on rc 0. Sets HS_DROP_NOW to the
+# reason the write-time read supports: a "missing" drop that now finds a record
+# for another diff reads mismatch, so the revoke comment states the true cause.
 #   rc 0: hold. rescued: the label is held and the newest bot record matches
 #         <current_fp>. deferred (drop missing only): another unfinished run
 #         with this run's title started at or after the newest label event,
@@ -400,6 +402,7 @@ hs_drop_hold() {
     local reason="${1:-}" current="${2:-}" self_id="${3:-}" title="${4:-}" fetch="${5:-}" dir="${6:-}"
     local labels recorded since inflight rc=0
     HS_DROP_HOLD=""
+    HS_DROP_NOW="$reason"
     case "$reason" in
         missing|mismatch) ;;  # hold-eligible reasons
         *) echo "Drop write: reason '${reason}' never holds"; return 1 ;;
@@ -418,7 +421,8 @@ hs_drop_hold() {
                HS_DROP_HOLD=rescued
                echo "Drop write: a matching record now exists; hold (rescued)"
                return 0
-           fi ;;
+           fi
+           if [ "$reason" = missing ]; then HS_DROP_NOW=mismatch; fi ;;
         1) ;;
         *) echo "Drop write: comments unreadable"; return 2 ;;
     esac

@@ -1070,10 +1070,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             outcome = (ciwatch.CiOutcome(fx_ci["exit"], fx_ci.get("failed", []))
                        if fx_ci else ciwatch.derive_from_trace((fixture or {}).get("ci")))
         elif live and pr:
-            if bg_ci is not None and bg_ci.sha == sha:
-                log(f"phase7: reusing background CI watch for {sha[:8]}")
-            else:
-                log("phase7: watching CI (gh pr checks --watch)…")
+            _log_ci_wait(log, sha, bg_ci)
             outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg_ci,
                                              verify_head=True,
                                              allow_stacked_child=(stacked_restarts == 0))
@@ -1398,6 +1395,17 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
     gitutil.settle_prior_heads(git.worktree, held)
     log(f"{phase}: {remote}/{branch} moved {lease[:8] or 'none'} -> {tip[:8]} "
         f"({why}); lease refreshed")
+
+
+def _log_ci_wait(log, sha, bg) -> None:
+    """Log the phase 7 wait for GitHub's checks. Call it right before every
+    `ciwatch.watch_or_reuse` or `ciwatch.watch_live`, with no log line between:
+    `bin/post-plan-fleet` reads a killed run as a plain wait only when this is the
+    audit log's last line."""
+    if sha and getattr(bg, "sha", None) == sha:
+        log(f"phase7: reusing background CI watch for {sha[:8]}")
+    else:
+        log(f"phase7: watching CI for {(sha or 'unknown')[:8]} (gh pr checks --watch)…")
 
 
 def _disarm_for_push(gh, pr, log) -> bool:
@@ -1900,6 +1908,7 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         _live_wt = bool(worktree and os.path.isdir(worktree))
         bg = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                             **({'verify_head': True} if _live_wt else {}))
+        _log_ci_wait(log, sha, bg)
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
         if outcome.stacked_child is not None:
@@ -2098,6 +2107,7 @@ def _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, tag):
         return ciwatch.CiOutcome(0, [], outcome.evidence + f" ({tag.replace('-', ' ')}: re-probe green)")
     if verdict == "pending":
         remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+        _log_ci_wait(log, sha, None)
         fresh = ciwatch.watch_live(worktree, pr, timeout=max(300, int(remaining - 120)))
         log(f"phase7 ci-fix {tag} re-watch: exit={fresh.exit_code} failed={fresh.failed}")
         return fresh if fresh.exit_code in (0, 8) else outcome
@@ -2135,6 +2145,7 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     bg = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                         timeout=int(remaining - 120), verify_head=True)
     try:
+        _log_ci_wait(log, sha, bg)
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          timeout=int(remaining - 120), verify_head=True,
                                          allow_stacked_child=(stacked_restarts == 0))
@@ -2487,6 +2498,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                            and c.get("state") != "FAILURE" for c in fresh):
                         break
                 remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+                _log_ci_wait(log, sha, None)
                 probe_outcome = ciwatch.watch_live(
                     worktree, pr, timeout=max(300, int(remaining - 120)))
             else:
@@ -2809,6 +2821,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                         timeout=int(remaining - 120),
                                                         verify_head=True)
                     try:
+                        _log_ci_wait(log, sha, bg)
                         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                                          timeout=int(remaining - 120),
                                                          verify_head=True,
@@ -3491,6 +3504,8 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
         if callable(armed) and armed(pr):
+            # bin/post-plan-fleet reads the arm outcome from this line, as from the one below.
+            log(f"arm: ARMED PR #{pr} already; auto-merge was on before this step ({source})")
             _mark_sticky_armed(gh, pr, log)
             return True
         gh.pr_merge_auto(pr)

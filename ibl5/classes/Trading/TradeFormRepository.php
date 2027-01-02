@@ -80,7 +80,7 @@ class TradeFormRepository extends BaseMysqliRepository implements TradeFormRepos
      */
     public function getTeamPlayerCount(int $teamId, bool $isOffseason = false): int
     {
-        $sql = "SELECT COUNT(*) AS cnt FROM `ibl_plr` WHERE teamid = ? AND retired = 0 AND ordinal <= 960";
+        $sql = "SELECT COUNT(*) AS cnt FROM `ibl_plr` WHERE teamid = ? AND retired = 0 AND (ordinal IS NULL OR ordinal <= 960)";
 
         if ($isOffseason) {
             // During offseason, exclude players whose contracts have expired.

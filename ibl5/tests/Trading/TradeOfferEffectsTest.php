@@ -496,6 +496,7 @@ class TradeOfferEffectsTest extends TestCase
                 'name' => 'Player ' . $pid,
                 'teamid' => self::TEAM_IDS[in_array($pid, [501, 511], true) ? 'Metros' : 'Stars'],
                 'ordinal' => 1,
+                'retired' => 0,
             ] : null
         );
         $assets->method('getDraftPickById')->willReturnCallback(

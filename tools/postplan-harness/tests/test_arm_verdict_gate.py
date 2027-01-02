@@ -391,6 +391,14 @@ def test_arm_open_pr_arms_on_ready_with_notes():
     assert "ARMED" in log
 
 
+def test_arm_open_pr_logs_an_already_armed_pr():
+    """bin/post-plan-fleet reads a killed run's arm outcome from the `arm: ARMED ` line."""
+    gh = _ArmGh(armed=True)
+    ok, log = _arm(gh, "READY")
+    assert ok is True and gh.merges == []
+    assert any(ln.startswith("arm: ARMED PR #7 already") for ln in log.splitlines())
+
+
 def test_arm_open_pr_disarms_armed_pr_on_failing_verdict():
     gh = _ArmGh(armed=True)
     ok, _ = _arm(gh, "NOT READY")

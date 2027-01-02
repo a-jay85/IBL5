@@ -768,12 +768,12 @@ rm -rf "$SB"
 echo
 echo "-- row 15: post-plan-now rc=9 (pre-fire refusal) → counted; breaker skipped, loop continues --"
 
-# --- Row 14a: a finished run whose PR is open files the plan done, once ---
+# --- Row 15-pr: rc=9 on a branch whose PR is open files the plan done, once ---
 run_exit_case 9
-assert_eq "$SPAN_RC" "0" "row 14a: span completes under set -euo pipefail"
-assert_eq "$(exit_calls DISPOSE)" "1" "row 14a: open PR, so the plan is filed done exactly once"
-assert_eq "$(exit_calls HOLD)" "0" "row 14a: no hold notice"
-assert_eq "$(exit_calls REFUND)" "0" "row 14a: attempt not refunded"
+assert_eq "$SPAN_RC" "0" "row 15-pr: span completes under set -euo pipefail"
+assert_eq "$(exit_calls DISPOSE)" "1" "row 15-pr: open PR, so the plan is filed done exactly once"
+assert_eq "$(exit_calls HOLD)" "0" "row 15-pr: no hold notice"
+assert_eq "$(exit_calls REFUND)" "0" "row 15-pr: attempt not refunded"
 rm -rf "$SB"
 
 # --- Row 15a: fast rc=9, no PR: no refund, no env-stop, no break, plan stays queued ---

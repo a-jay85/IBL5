@@ -497,7 +497,7 @@ jobs:
       # Fires on pass OR fail (the gallery's "before" is `git show base.sha:<snapshot>`,
       # which is immune to an in-branch baseline regen, so a green-but-changed PR still
       # surfaces). Coverage, comment and manual-row steps skip during baseline regen
-      # (update-baselines label); the gallery, crop, deploy and PR-body splice run on
+      # (update-baselines label); the gallery, crop, stage, deploy and PR-body splice run on
       # that run too, under continue-on-error that is true only when the label is set.
       # Ordering invariant: coverage → build-gallery → deploy-gallery → build-comment →
       # post-comment, all BEFORE the regen step below. The "before" is regen-immune, but
@@ -600,7 +600,7 @@ jobs:
       # checked-out PR head: a PR branch cut before bin/vr-dedupe-gallery landed has no
       # such script, and the stage step would exit 127 on a branch nobody changed.
       - name: Checkout VR gallery scripts from the workflow ref
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && env.VRCTX_SAME_REPO == 'true'
+        if: always() && env.VRCTX_PUBLISH == 'true' && env.VRCTX_SAME_REPO == 'true'
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -613,7 +613,7 @@ jobs:
 
       - name: Stage VR gallery in blob-store form
         id: vr-stage
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && env.VRCTX_SAME_REPO == 'true'
+        if: always() && env.VRCTX_PUBLISH == 'true' && env.VRCTX_SAME_REPO == 'true'
         continue-on-error: true
         run: |
           set -e
@@ -743,8 +743,9 @@ jobs:
           echo "::error::Could not dispatch pages-deploy.yml after 3 attempts — the gallery is pushed to gh-pages but not served. Re-run it manually: gh workflow run pages-deploy.yml"
           exit 1
 
+      # Comments and body splices are skipped when all three deploys failed: their links would be dead.
       - name: Build visual-review comment
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         run: |
           bin/vr-review-comment \
             --gallery=ibl5/vr-gallery.json \
@@ -755,7 +756,7 @@ jobs:
           cat vr-review-comment.md
 
       - name: Build manual-row screenshot comment
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         continue-on-error: true
         run: |
           bin/vr-review-comment \
@@ -764,7 +765,7 @@ jobs:
             --out=vr-manual-comment.md
 
       - name: Post sticky visual-review comment
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: visual-review
@@ -774,7 +775,7 @@ jobs:
       # hashFiles() guard: a PR with zero `vr:` rows produces no comment file, and must
       # post nothing rather than an empty sticky comment.
       - name: Post sticky manual-row screenshot comment
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && hashFiles('vr-manual-comment.md') != ''
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && hashFiles('vr-manual-comment.md') != '' && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         continue-on-error: true
         uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
@@ -786,7 +787,7 @@ jobs:
       # update-baselines) must keep the block an earlier run published
       # (ADR-0181 decision 3). The script also skips on a missing or empty gallery.
       - name: Splice new-screen images into PR body
-        if: always() && env.VRCTX_PUBLISH == 'true' && steps.vr-gallery.outcome == 'success'
+        if: always() && env.VRCTX_PUBLISH == 'true' && steps.vr-gallery.outcome == 'success' && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -802,7 +803,7 @@ jobs:
       # Runs after the per-SHA deploy, so the images it links are already published.
       # The rows file exists only when the extract step ran, so a label run skips it.
       - name: Splice manual-row screenshots into PR body
-        if: always() && env.VRCTX_PUBLISH == 'true' && hashFiles('ibl5/vr-manual-rows.json') != ''
+        if: always() && env.VRCTX_PUBLISH == 'true' && hashFiles('ibl5/vr-manual-rows.json') != '' && !(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

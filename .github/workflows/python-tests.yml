@@ -82,7 +82,7 @@ jobs:
   pytest:
     name: pytest (stdlib harness)
     runs-on: ubuntu-26.04
-    # Green runs took 567 to 579 s once #5232 added more real gitleaks scans, and three others were cut off at 10 minutes.
+    # Green runs took 567 to 579 s with the slow-starting release gitleaks, and three others were cut off at 10 minutes.
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -94,21 +94,40 @@ jobs:
       - name: Install pytest
         run: python -m pip install --upgrade pip pytest pytest-xdist
       # harness/secret_scan.py masks public quotes with gitleaks, and its tests run the real
-      # binary with no skip. Pinned release, checked against a hardcoded sha256.
-      - name: Install gitleaks 8.30.1
+      # binary about 1,800 times with no skip. The release binary is built with the
+      # gore2regex tag, which loads a WASM regex engine on every start (about 350 ms of
+      # CPU). A source build without that tag starts far faster, and is how Homebrew builds
+      # it. On a runner it took the suite from 779 s to 341 s, for a build under 30 s.
+      # GITLEAKS_SUM pins the module source, as the sha256 in plan-checks.yml pins the release.
+      - name: Build gitleaks 8.30.1
         env:
           GITLEAKS_VERSION: 8.30.1
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          GITLEAKS_SUM: h1:PmEvCfVI7ti9dV3s5aMZUY7sS2GxRvG3yzih7E+cS3w=
         run: |
           dir="$RUNNER_TEMP/gitleaks"
+          mod="github.com/zricethezav/gitleaks/v8"
           mkdir -p "$dir"
-          curl -sSfL --retry 3 --retry-all-errors -o "$dir/gitleaks.tar.gz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  $dir/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          sum=""
+          for attempt in 1 2 3; do
+            sum="$(go mod download -json "$mod@v$GITLEAKS_VERSION" | jq -r '.Sum // empty')" && [ -n "$sum" ] && break
+            echo "gitleaks source download failed (attempt $attempt)"
+            sleep 5
+          done
+          if [ "$sum" != "$GITLEAKS_SUM" ]; then
+            echo "::error::gitleaks module sum is '$sum', expected '$GITLEAKS_SUM'"
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            GOBIN="$dir" go install \
+              -ldflags "-X $mod/version.Version=$GITLEAKS_VERSION" "$mod@v$GITLEAKS_VERSION" && break
+            echo "gitleaks build failed (attempt $attempt)"
+            sleep 5
+          done
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/gitleaks" version
       # test_ghad_live.py needs no live gh: it fakes gh on PATH, and ghad.py:364 strips GH_CMD so the shim wins.
+      # Most tests wait on child processes, so 8 workers beat one per core on the 4-core
+      # runner: 234 s against 341 s.
       - name: Run harness tests
         run: |
-          python -m pytest tools/postplan-harness/tests/ -q -n auto
+          python -m pytest tools/postplan-harness/tests/ -q -n 8

@@ -8,7 +8,9 @@
 #
 # A green verdict posts `success` only when a trusted /pr-review done marker covers the head's
 # tree or PR diff (ADR-0332 addendum 2026-12-10). Otherwise it posts `pending` with a
-# description that opens REVIEW-WAIT: or REVIEW-HOLD:. Dependabot PRs are exempt.
+# description that opens REVIEW-WAIT: or REVIEW-HOLD:. Dependabot PRs are exempt, and so is a PR
+# that harness/boring_bump.py proves is a patch-level bump of ibl5/package.json and
+# ibl5/bun.lock (ADR-0332 addendum 2026-12-31).
 # With MASTER_RED_BRAKE=1 (the repo variable, passed in env) a would-be success stays pending
 # as "MASTER-RED: master is red at <sha>" while master is red; a hotfix-labeled PR is exempt.
 #
@@ -595,8 +597,15 @@ DESC="${line:0:140}"
 # posts pending. Nothing here can turn a non-success into success.
 # A trusted post-plan sticky whose slim line holds also posts pending (ADR-0328 addendum 2026-12-15).
 review_hold() { STATE=pending; DESC="REVIEW-HOLD: $1"; }
+# review_ask <tree> <fp> <comments-json> <exempt-json|null>: one settle verdict on stdout.
+# The comments go in on stdin: Linux caps one argument at 128 KB.
+review_ask() {
+    jq -c --arg t "$1" --arg f "$2" --argjson x "$4" \
+        '{current_tree: $t, current_fp: (if $f == "" then null else $f end), comments: ., exempt: $x}' <<< "$3" \
+        | python3 -I "$(dirname "$0")/../tools/postplan-harness/harness/review_done.py" settle
+}
 review_gate() {
-    local pr_json commit_json tree raw comments fp verdict st
+    local pr_json commit_json tree raw comments fp verdict st boring again
     if ! [[ "$N" =~ ^[0-9]{1,7}$ ]]; then review_hold "PR number unknown"; return 0; fi
     if ! pr_json="$(api_get "repos/$REPO/pulls/$N")"; then review_hold "PR unreadable"; return 0; fi
     if jq -e '.user.login == "dependabot[bot]" and .user.type == "Bot"' <<< "$pr_json" >/dev/null 2>&1; then
@@ -614,13 +623,23 @@ review_gate() {
     export PDF_NO_FETCH="$DRY_RUN"
     # dry-run-ok: PDF_NO_FETCH=1 in a dry run, so the helper never fetches
     fp="$(pdf_pr_fingerprint "$REPO" "$BASE" "$SHA" 2>/dev/null)" || fp=""
-    # The comments go in on stdin: Linux caps one argument at 128 KB.
-    if ! verdict="$(jq -c --arg t "$tree" --arg f "$fp" \
-            '{current_tree: $t, current_fp: (if $f == "" then null else $f end), comments: .}' <<< "$comments" \
-            | python3 -I "$(dirname "$0")/../tools/postplan-harness/harness/review_done.py" settle)" \
+    if ! verdict="$(review_ask "$tree" "$fp" "$comments" null)" \
             || ! st="$(jq -er '.state | select(. == "success" or . == "pending")' <<< "$verdict" 2>/dev/null)"; then
         review_hold "review verdict unreadable"; return 0
     fi
+    # Patch-bump exemption (ADR-0332 addendum 2026-12-31). Only a missing marker asks. A
+    # failed read or any other answer keeps the REVIEW-WAIT verdict above, never exit 2.
+    case "$(jq -r '.description' <<< "$verdict")" in "REVIEW-WAIT: "*)
+        if boring="$(python3 -I "$(dirname "$0")/../tools/postplan-harness/harness/boring_bump.py" \
+                classify "--repo=$REPO" "--pr=$N" "--head=$SHA")" \
+                && jq -e '.boring == true' <<< "$boring" >/dev/null 2>&1 \
+                && again="$(review_ask "$tree" "$fp" "$comments" "$boring")" \
+                && jq -e '.state == "success"' <<< "$again" >/dev/null 2>&1; then
+            verdict="$again"; st=success
+            DESC="$(jq -r '.description' <<< "$again")"
+            echo "REVIEW: exempt, patch-level dependency bump on $SHA" >&2
+        fi ;;
+    esac
     if [ "$st" = pending ]; then
         STATE=pending
         DESC="$(jq -r '.description' <<< "$verdict")"

@@ -250,7 +250,8 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
 - `merge brake: master is red (lifts when master goes green)`. Waiting clears it. Give it
   no fix job and no card for this reason, and route any other reason on the row as usual.
   A `BLOCKED-CHECK` row in plain `bin/pr-triage` output names the review seat in its
-  action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`.
+  action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`. A proven patch-level bump of the
+  ibl5 JS packages needs no review marker, and its success status says `REVIEW-EXEMPT:`.
   An `OVERLAP:` status asks you to wait for the branch update.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
   Dependabot's own rebase command. Dependabot refuses it once anyone else has pushed to

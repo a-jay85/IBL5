@@ -1,6 +1,6 @@
 ---
 description: Post-plan arms auto-merge only after /pr-review writes a trusted pr-review-done marker for the PR's current tree. The /pr-review runner tail arms the PR once the review ends, and an unanchored important finding or a degraded review holds it.
-last_verified: 2026-12-16
+last_verified: 2027-01-01
 ---
 
 # ADR-0332: Arming waits for /pr-review
@@ -98,3 +98,28 @@ Post-plan started /pr-review right after its verdict comment, and again after ea
 - The starter starts a head a second time when it still shows `REVIEW-WAIT:` 90 minutes after the first start. A review stops at 60 minutes, so that one is lost. It never starts a head a third time. This replaces "the next post-plan run fires again" in Consequences. After two lost reviews, run `bin/pr-review-now <PR>`.
 - Post-plan no longer sends a DM when a run ends before the review has started, because every run now ends that way.
 - A PR whose CI stays red gets no /pr-review until CI is green. A stacked PR gets none until it targets master.
+
+## Addendum 2026-12-31: a proven patch-level dependency bump needs no marker
+
+This addendum loosens a merge gate. A PR can now merge without a `pr-review-done` marker when a script proves that its whole diff is a patch-level version bump of the JS packages in `ibl5/`. The owner chose this. The owner rejected two other options: skipping every PR that changes only a lock file, and keeping the rule as it was.
+
+`tools/postplan-harness/harness/boring_bump.py` owns the check. A PR passes only when all of these hold:
+
+- The PR targets `master` from a branch in this repo, and the head SHA is the one being judged.
+- The git trees of the merge base and the head differ in exactly two files, `ibl5/package.json` and `ibl5/bun.lock`. Both are plain files with mode `100644` on both sides.
+- `package.json` changes only version strings under `dependencies`, `devDependencies` and `overrides`. No package is added, removed or renamed, and no other key changes.
+- Each new version keeps the same range prefix, major and minor numbers, and has a higher patch number.
+- `bun.lock` records the same version changes. Each changed package entry keeps its name, the default registry and its dependency map. Its version moves by a patch step and its `sha512` hash changes with it.
+
+Two older statements on this page no longer hold. "No review is skipped" has this one exception. "Only Dependabot PRs merge without one" now reads: a Dependabot PR, or a PR that this check proves, merges without a marker.
+
+These parts of the gate stay the same:
+
+- The slim review seat, `REVIEW-HOLD:`, the master-red brake, `human-signoff`, the bun audit job and every other required check still apply.
+- A newest marker with a finding or a degraded review blocks the exemption, whichever tree it names. So does a held slim review. So does a held marker that carries a PR diff fingerprint when the current fingerprint cannot be read, because that marker may cover this diff. The PR then needs a clean /pr-review.
+
+The script runs from `master` in the status job and from the main checkout in the harness and the starters. It reads the PR's files as data and never runs code from the PR. Every read error and every unknown shape means a review is required. An exempt PR shows a success status whose description opens with `REVIEW-EXEMPT:`. Nothing writes a marker for it.
+
+`bin/pr-review-now` starts no review for an exempt PR, and `bin/review-late-push-starter` leaves no stamp for it. When only the status job hit a read error, the 15-minute sweep settles the PR again. When arming hit one, the PR is held with a reason that names `bin/post-plan-now --auto`.
+
+The accepted risk is that no AI reviewer reads the new package version. The audit job and the tests are the remaining checks.

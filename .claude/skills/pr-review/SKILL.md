@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -14,7 +14,7 @@ Provide a code review for the given pull request. This command optimizes token u
 ## Step 1: Eligibility check
 
 Use a **Haiku** agent to check if the pull request:
-(a) is closed, (b) is a draft, (c) does not need a code review (e.g. automated PR, or very simple and obviously ok), or (d) already has a code review from you that covers the PR's current head. Run `source bin/lib/prior-review.sh && prior_review_covers_head <PR> && echo COVERED || echo NOT-COVERED`. Only `COVERED` makes (d) true. The helper checks both PR issue comments and PR reviews, and counts one by the reviewing identity whose first non-blank line is a `Code review` heading or the collapsed no-issues banner, and only when it is a review on the current `headRefOid` or carries `<!-- reviewed-head: <headRefOid> -->`. A review of an older head, an unmarked comment, a quoted heading, a newest `pr-review-done` marker that says `degraded=1`, or any gh failure prints `NOT-COVERED`, so the review runs. `bin/pr-review-now` runs the same helper before it starts this session.
+(a) is closed, (b) is a draft, (c) does not need a code review (e.g. automated PR, or very simple and obviously ok), or (d) already has a code review from you that covers the PR's current head. Run `source bin/lib/prior-review.sh && prior_review_covers_head <PR> && echo COVERED || echo NOT-COVERED`. Only `COVERED` makes (d) true. The helper checks both PR issue comments and PR reviews, and counts one by the reviewing identity whose first non-blank line is a `Code review` heading or the collapsed no-issues banner, and only when it is a review on the current `headRefOid` or carries `<!-- reviewed-head: <headRefOid> -->`. A review of an older head, an unmarked comment, a quoted heading, a newest `pr-review-done` marker that says `degraded=1`, or any gh failure prints `NOT-COVERED`, so the review runs. `bin/pr-review-now` runs the same helper before it starts this session. It starts no session for a PR it reports as review-exempt.
 
 If any of these are true, do not proceed. Tell the user why.
 
@@ -186,7 +186,7 @@ post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 
 When Step 3 saved a `Not checked:` file, put `PRF_NOT_CHECKED_FILE="<that file>"` in front of the helper call, in either block. The helper adds the text to its last comment.
 
-Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand.
+Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand. A PR that `bin/pr-review-now` reports as review-exempt merges without one (ADR-0332 addendum 2026-12-31).
 
 An `important` finding on a diff line becomes an inline review thread. A finding the helper rolls up becomes a reply on the newest earlier thread of its class and is not counted as important. Every other finding goes in one plain PR comment: `important` findings off the diff, and every `nit` or `pre-existing` finding wherever it sits. That comment ends with the reviewed-head marker unless the reviews POST failed.
 

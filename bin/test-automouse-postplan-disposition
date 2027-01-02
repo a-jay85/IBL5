@@ -752,7 +752,10 @@ jg_setup() {
 }
 # jg_run <case-dir> <base-model> — NEXT_PLAN is the claim-time path, as in the runner.
 jg_run() {
-    local d=$1 model=$2 rc=0
+    local d=$1 model=$2 rc=0 had_e=0
+    # Not `( ... ) || rc=$?`: bash ignores set -e inside the left side of `||`.
+    case $- in *e*) had_e=1 ;; esac
+    set +e
     (
         set -euo pipefail
         cd "$SCRIPT_DIR/.."
@@ -778,7 +781,9 @@ jg_run() {
         PATH="$JG_BIN:$PATH"
         # shellcheck disable=SC2043  # one pass, so the gate's `break` has a loop to leave
         for _ in 1; do eval "$JG_SRC"; done
-    ) > "$d/out" 2>&1 || rc=$?
+    ) > "$d/out" 2>&1
+    rc=$?
+    if [ "$had_e" -eq 1 ]; then set -e; fi
     jg_check "${d##*/}: gate block exits 0" "$rc" 0
     if [ "$rc" -ne 0 ]; then cat "$d/out"; fi
 }

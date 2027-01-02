@@ -19,6 +19,7 @@
 # Run: bin/test-automouse-queue  (exit 0 = all pass, 1 = any case failed)
 #      bin/test-automouse-queue judge  (only judge-ok / judge-missing, for plan mutation checks)
 #      bin/test-automouse-queue cloud  (the cloud-* rows, plus the always-on mp rows)
+#      bin/test-automouse-queue running  (the run-* rows, plus the always-on mp rows)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -528,6 +529,111 @@ fi
 [ "$AQ_ONLY" != cloud ] || h_done
 
 if [ "$AQ_ONLY" != judge ]; then
+# ---------------------------------------------------------------------------
+# A running plan (queue/<slug>.md.lock) keeps its numbered entry through every
+# renumber. (`bin/test-automouse-queue running` runs these after the mp rows)
+# ---------------------------------------------------------------------------
+# run_link <NNN> <slug> — hand-link a fixture plan at a chosen number.
+run_link() {
+    mkplan "$2.md"
+    ln -s "$PDIR/$2.md" "$NDIR/queue/$1-$2.md"
+}
+# assert_unique_names <desc> — no plan has two queue entries.
+assert_unique_names() {
+    local e dupes
+    dupes=$(queue_entries "$NDIR/queue" | while IFS= read -r e; do entry_to_name "$e"; done \
+        | LC_ALL=C sort | uniq -d)
+    h_eq "$1" "" "$dupes"
+}
+if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = running ]; then
+    setup
+    run_link 340 run-a
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq renumber
+    h_eq "run-only-entry: exit 0" "0" "$RC"
+    assert_entries "run-only-entry: a running plan alone is not renamed" \
+                   "340-run-a.md run-a.md.lock"
+
+    setup
+    run_link 010 run-a
+    run_link 020 wait-b
+    run_link 030 wait-c
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq renumber
+    h_eq "run-slot-kept: exit 0" "0" "$RC"
+    assert_entries "run-slot-kept: a queue in order stays unchanged" \
+                   "010-run-a.md 020-wait-b.md 030-wait-c.md run-a.md.lock"
+
+    setup
+    mkplan run-a.md
+    ln -s "$PDIR/run-a.md" "$NDIR/queue/run-a.md"
+    mkdir "$NDIR/queue/run-a.md.lock"
+    renumber_queue "$NDIR/queue"
+    assert_entries "run-bare-renamed: a bare running entry still gets a number" \
+                   "010-run-a.md run-a.md.lock"
+
+    setup
+    run_link 010 wait-b
+    run_link 500 run-a
+    run_link 510 wait-c
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq reorder wait-c run-a wait-b
+    h_eq "run-reorder: exit 0" "0" "$RC"
+    h_eq "run-reorder: names the running plan" "1" \
+        "$(printf '%s\n' "$OUT" | grep -cxF 'run-a.md is running now, so its queue entry keeps its name.')"
+    assert_entries "run-reorder: waiting plans move around the running one" \
+                   "010-wait-c.md 030-wait-b.md 500-run-a.md run-a.md.lock"
+
+    setup
+    run_link 010 wait-b
+    run_link 500 run-a
+    run_link 890 wait-c
+    mkplan wait-k.md
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq wait-k
+    h_eq "run-band-full: exit 0" "0" "$RC"
+    assert_entries "run-band-full: the running entry stays, the new plan is after every waiting one" \
+                   "010-wait-b.md 030-wait-c.md 040-wait-k.md 500-run-a.md run-a.md.lock"
+    assert_unique_names "run-band-full: one entry per plan"
+
+    setup
+    run_link 010 wait-b
+    run_link 890 run-a
+    mkplan wait-k.md
+    touch -t 202001010000 "$PDIR/wait-k.md"
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq wait-k
+    h_eq "run-holds-890: exit 0" "0" "$RC"
+    assert_entries "run-holds-890: a number is found past a running 890" \
+                   "010-wait-b.md 020-wait-k.md 890-run-a.md run-a.md.lock"
+
+    setup
+    for i in $(seq 1 87); do run_link "$(printf '%03d' $((i * 10)))" "wait-$i"; done
+    run_link 890 run-a
+    mkplan wait-k.md
+    mkdir "$NDIR/queue/run-a.md.lock"
+    rq wait-k
+    h_eq "run-cap-88: exit 0" "0" "$RC"
+    h_eq "run-cap-88: new plan is at 880" "1" "$([ -L "$NDIR/queue/880-wait-k.md" ] && echo 1 || echo 0)"
+    h_eq "run-cap-88: running plan keeps 890" "1" "$([ -L "$NDIR/queue/890-run-a.md" ] && echo 1 || echo 0)"
+    h_eq "run-cap-88: 89 entries" "89" "$(queue_entries "$NDIR/queue" | grep -c .)"
+    assert_unique_names "run-cap-88: one entry per plan"
+
+    setup
+    for i in $(seq 1 88); do run_link "$(printf '%03d' $((i * 10)))" "wait-$i"; done
+    run_link 890 run-a
+    mkplan wait-k.md
+    mkdir "$NDIR/queue/run-a.md.lock"
+    before="$(qls)"
+    rq wait-k
+    h_eq "run-cap-89: exit 1" "1" "$RC"
+    h_eq "run-cap-89: says the queue is full" "1" \
+        "$(printf '%s\n' "$OUT" | grep -cF 'the queue is full (89 entries)')"
+    assert_not_queued "run-cap-89: the plan is not queued" wait-k
+    assert_entries "run-cap-89: the queue is unchanged" "$before"
+fi
+[ "$AQ_ONLY" != running ] || h_done
+
 # ---------------------------------------------------------------------------
 # Row 1 — plan in skipped/ only → evicted, lands in queue/
 # ---------------------------------------------------------------------------

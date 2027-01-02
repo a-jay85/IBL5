@@ -193,7 +193,7 @@ append_entry() {
     else
         if ! prefix=$(next_prefix "$QUEUE_DIR"); then
             _renumber_queue_locked "$QUEUE_DIR" || true
-            prefix=$(next_prefix "$QUEUE_DIR") || prefix=""
+            prefix=$(next_prefix "$QUEUE_DIR" skip-running) || prefix=""
         fi
         if [ -z "$prefix" ] && [ -n "$replaces" ] \
             && old_entry=$(queue_entry_for_slug "$QUEUE_DIR" "$replaces") \
@@ -787,6 +787,12 @@ if [ "$1" = "reorder" ]; then
     _renumber_queue_locked "$QUEUE_DIR" "${ordered[@]}"
 
     echo "Reordered $given_count plan(s)."
+    for e in "${ordered[@]}"; do
+        name=$(entry_to_name "$e")
+        if [ -e "$QUEUE_DIR/$name.lock" ] && [ -e "$QUEUE_DIR/$e" ]; then
+            echo "$name is running now, so its queue entry keeps its name."
+        fi
+    done
     echo ""
     show_queue
     exit 0

@@ -14,7 +14,8 @@ use PHPUnit\Framework\TestCase;
 class TradeEntryPointLeagueGuardTest extends TestCase
 {
     private const WRITE_CALL_PATTERN = '/->(?:(?:submit|accept|reject)TradeOffer|dismissTradeNote)\(/';
-    private const GUARD_LINE = 'if ($iblOnlyGuard->isRefused()) {';
+    /** The whole refusal block. Without its return, a refused request would still write the trade. */
+    private const GUARD_BLOCK_PATTERN = '/^if \(\$iblOnlyGuard->isRefused\(\)\) \{\n    \$iblOnlyGuard->renderNotice\(\);\n    return;\n\}$/m';
 
     public function testKnownTradeWriteScriptsAreFound(): void
     {
@@ -28,14 +29,14 @@ class TradeEntryPointLeagueGuardTest extends TestCase
     public function testTradeWriteScriptsCheckLeagueBeforeCallingTheController(): void
     {
         foreach ($this->tradeWriteScripts() as $path => $source) {
-            $guardPosition = strpos($source, self::GUARD_LINE);
-            $this->assertNotFalse($guardPosition, basename($path) . ' writes a trade without checking the league');
+            preg_match(self::GUARD_BLOCK_PATTERN, $source, $guard, PREG_OFFSET_CAPTURE);
+            $this->assertArrayHasKey(0, $guard, basename($path) . ' does not show the league notice and stop');
 
             preg_match(self::WRITE_CALL_PATTERN, $source, $matches, PREG_OFFSET_CAPTURE);
             $this->assertArrayHasKey(0, $matches);
             $this->assertLessThan(
                 $matches[0][1],
-                $guardPosition,
+                $guard[0][1],
                 basename($path) . ' checks the league after it writes the trade'
             );
         }

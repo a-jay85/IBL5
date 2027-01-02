@@ -10,8 +10,8 @@ use Module\ModuleServices;
 /**
  * Composition root for modules/Trading/index.php.
  *
- * maketradeoffer.php, accepttradeoffer.php and rejecttradeoffer.php call iblOnlyGuard() and controller().
- * dismisstradenote.php calls controller().
+ * maketradeoffer.php, accepttradeoffer.php, rejecttradeoffer.php and dismisstradenote.php call
+ * iblOnlyGuard() and controller().
  */
 final class TradingFactory implements ModuleFactoryInterface
 {

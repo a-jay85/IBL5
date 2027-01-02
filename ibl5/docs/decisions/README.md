@@ -174,6 +174,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
 | [0379](0379-git-worktree-calls-name-their-repo.md) | Git worktree calls name their repo | Accepted | Shell code under `bin/` passes a repo to each `git worktree` and `get_worktree_path` call, or says why it reads the cwd; `bin/check-git-repo-root-arg` scans them in CI, except test scripts. |
+| [0380](0380-check-workflow-bot-push-2411.md) | CI gate for workflow jobs that push master | Accepted | `bin/check-workflow-bot-push` fails a job that pushes master unless a rejected push is retried or serialized and no exit drops the result; one job is pinned in a closed list. |
 | [0383](0383-doc-line-number-refs-gate.md) | Reject new line-number citations of bin/ scripts | Accepted | `bin/check-doc-line-number-refs` fails a PR that adds a line-number citation of a `bin/` script to a doc or a `bin/` comment; on-touch only, no baseline file. |
 
 ## When an ADR is Required

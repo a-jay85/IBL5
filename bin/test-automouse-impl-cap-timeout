@@ -387,6 +387,9 @@ extract_shim() {
 for fn in _tree_entries pid_descends_from kill_process_tree await_tree_kill run_heartbeat_watcher; do
     eval "$(extract_fn "$fn")"
 done
+# A run under the automouse runner inherits its pid file. A shim called with it
+# would overwrite the live run's record and share one state file between cases.
+unset NIGHTLY_CMDPID_FILE
 KT="$TMP_DIR/kt"; mkdir -p "$KT/tmp"
 cat > "$KT/tree.sh" <<'TREE'
 #!/usr/bin/env bash
@@ -431,7 +434,19 @@ KT_JOBS=()
 kt_cap cap1 1 ignore 2 & KT_JOBS+=("$!")
 kt_cap cap2 2 ignore 2 & KT_JOBS+=("$!")
 kt_stall & KT_JOBS+=("$!")
-# (Phase 5 adds more parallel cases here)
+kt_cap harness 1 harness 2 & KT_JOBS+=("$!")
+kt_cap exit0 1 exit0 2 & KT_JOBS+=("$!")
+kt_cap lane-b 1 ignore 30 & KT_LANE_B=$!       # the sibling lane: never capped here
+kt_stranger() {                                # a pid file that names another run's process
+    local d="$KT/stranger" w; mkdir -p "$d"; echo 1 > "$d/hb"; : > "$d/log"
+    ( sleep 40 & echo "$!" > "$d/pid" )        # the subshell exits, so its parent is pid 1
+    # shellcheck disable=SC2034  # read by run_heartbeat_watcher
+    HEARTBEAT_TICK_SECS=1 STALL_KILL_SECS=1 KILL_GRACE_SECS=1
+    run_heartbeat_watcher "$d/hb" "$d/log" impl "$d/pid" slug & w=$!
+    sleep 4; kt_state "$d/pid" > "$d/state"
+    kill "$w" "$(cat "$d/pid")" 2>/dev/null; wait "$w" 2>/dev/null
+}
+kt_stranger & KT_JOBS+=("$!")
 wait "${KT_JOBS[@]}" 2>/dev/null
 
 kt_is "tk1-cap-kills-grandchild-shim1" dead "$(cat "$KT/cap1/leaf.state")"
@@ -440,6 +455,47 @@ kt_is "tk1-cap-status-unchanged" 143 "$(cat "$KT/cap1/rc")"
 kt_is "tk2-stall-kills-grandchild" dead "$(cat "$KT/stall/leaf.state")"
 if grep -qF 'survived SIGTERM, sending SIGKILL' "$KT/stall/log"; then
     h_pass "tk2-stall-logs-sigkill"; else h_fail "tk2-stall-logs-sigkill" "$(cat "$KT/stall/log")"; fi
+# tk3: the wrapper exits at once, the harness needs 1s to write its line.
+kt_is "tk3-harness-writes-killed-line-before-return" yes "$(cat "$KT/harness/killed.state")"
+kt_is "tk3-wrapper-exit-1-reported-as-cap" 124 "$(cat "$KT/harness/rc")"
+kt_is "tk3-wrapper-exit-0-stays-0" 0 "$(cat "$KT/exit0/rc")"
+# tk4: every other lane was capped or stall-killed by now. Lane B must be untouched.
+kt_is "tk4-sibling-lane-child-alive" alive "$(kt_state "$KT/lane-b/leaf")"
+kill -KILL "$(cat "$KT/lane-b/leaf")" "$(cat "$KT/lane-b/mid")" "$(cat "$KT/lane-b/wrapper")" 2>/dev/null
+wait "$KT_LANE_B" 2>/dev/null
+# tk5: a child that exits early leaves no timer, no state file, and kills nothing.
+mkdir -p "$KT/empty"
+sleep 3712 & KT_BY=$!
+( eval "$(extract_shim 1)"; TMPDIR="$KT/empty" timeout 3711 bash -c 'exit 7' ); kt_is "tk5-status-passes-through" 7 "$?"
+kt_is "tk5-no-timer-left" "" "$(pgrep -fx 'sleep 3711')"
+kt_is "tk5-no-state-file-left" "" "$(ls "$KT/empty")"
+kt_is "tk5-bystander-alive" alive "$(echo "$KT_BY" > "$KT/by"; kt_state "$KT/by")"
+# tk6: identity. A reused pid has another start time, so its old entry matches nothing.
+kt_entry="$(_tree_entries "$KT_BY")"
+kt_is "tk6-current-entry-matches" "$kt_entry" "$(_tree_entries $kt_entry)"
+kt_is "tk6-reused-pid-skipped" "" "$(_tree_entries "$KT_BY@Thu_Jan_1_00:00:00_1970")"
+kt_is "tk6-longer-pid-with-same-prefix-skipped" "" "$(_tree_entries "${KT_BY}000")"
+kt_is "tk6-ps-failure-is-exit-3" 3 "$(ps() { return 1; }; _tree_entries "$KT_BY"; echo $?)"
+for kt_bad in "" 0 1 12x "$$"; do
+    if kill_process_tree "$kt_bad" 1; then h_fail "tk6-refuses-root" "accepted '$kt_bad'"; else h_pass "tk6-refuses-root '$kt_bad'"; fi
+done
+kill "$KT_BY" 2>/dev/null; wait "$KT_BY" 2>/dev/null
+# tk8: the watcher never kills a pid that this run did not start.
+kt_is "tk8-stranger-alive" alive "$(cat "$KT/stranger/state")"
+if grep -qF 'was not started by this run' "$KT/stranger/log"; then
+    h_pass "tk8-stranger-logged"; else h_fail "tk8-stranger-logged" "$(cat "$KT/stranger/log")"; fi
+# tk9: the grace covers the harness's TERM cleanup. The floor is 105s. If the
+# harness names a rescue-cleanup wait again, the grace must exceed it by 15.
+kt_grace=$(grep -m1 -E '^KILL_GRACE_SECS=[0-9]+' "$RUNNER" | sed -E 's/^[^=]*=([0-9]+).*/\1/')
+kt_wait=$(grep -m1 -E '^_RESCUE_CLEANUP_WAIT_SECS' "$SCRIPT_DIR/../tools/postplan-harness/runner.py" | sed -E 's/^[^=]*=[^0-9]*([0-9]+).*/\1/')
+if [ "${kt_grace:-0}" -ge "$(( ${kt_wait:-90} + 15 ))" ]; then h_pass "tk9-grace-covers-cleanup ($kt_grace)"
+else h_fail "tk9-grace-covers-cleanup" "KILL_GRACE_SECS=${kt_grace:-?}, need $(( ${kt_wait:-90} + 15 ))"; fi
+# tk10: PR 5254's test runs the two shims without the helper. They must still
+# signal the direct child, and the two bodies must stay the same.
+( unset -f kill_process_tree await_tree_kill; eval "$(extract_shim 1)"
+  KILL_GRACE_SECS=1 TMPDIR="$KT/tmp" timeout 1 sleep 30 ) 2>/dev/null; kt_is "tk10-shim-works-without-helper" 143 "$?"
+kt_is "tk10-exactly-two-shims" 2 "$(grep -c '^    timeout() {' "$RUNNER")"
+kt_is "tk10-shim-bodies-match" "$(extract_shim 1 | grep -v '^ *#')" "$(extract_shim 2 | grep -v '^ *#')"
 for kt_leaf in "$KT"/*/leaf; do kill -KILL "$(cat "$kt_leaf")" 2>/dev/null; done
 
 h_done

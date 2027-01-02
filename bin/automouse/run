@@ -826,9 +826,8 @@ STALL_KILL_SECS=1800 # kill phase if no stream events for 30 minutes.
                      # is the hard ceiling, so raising this trades detection latency
                      # for correctness and can never extend a phase past its cap.
 # Seconds between TERM and KILL for a whole process tree. The post-plan harness
-# aborts a rebase and may run rescue cleanup after TERM, so this must exceed its
-# _RESCUE_CLEANUP_WAIT_SECS by 15 or more (case tk9 checks it). A tree that exits
-# sooner does not wait the full time.
+# stops its children and aborts a rebase after TERM, so keep this generous (case
+# tk9 holds it at 105 or more). A tree that exits sooner does not wait the full time.
 KILL_GRACE_SECS=105   # after SIGTERM, wait this long then SIGKILL — a phase wedged
                      # on a dead inference stream traps SIGTERM and ignores it
                      # (the 2026-06-11 run hung 7h on a SIGTERM that never landed)

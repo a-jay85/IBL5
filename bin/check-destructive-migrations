@@ -4,7 +4,7 @@
 # Git plumbing lives here; statement splitting, PHP extraction, the trigger
 # rules and the bypass-marker policy live in bin/lib/destructive-migration-scan.py.
 #
-# Exit codes: 0 = pass, 1 = destructive patterns found, 2 = usage error
+# Exit codes: 0 = pass, 1 = destructive patterns found, 2 = usage or git error
 # (or python3 / the engine is missing: the scan never passes silently).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -239,9 +239,16 @@ get_migration_files() {
             || true
         return
     fi
+    # A failed git diff must not read as "no migrations changed". In a blobless
+    # clone, rename detection fetches blobs and can fail on a network error.
+    local names
     # shellcheck disable=SC2086
-    git diff -z $RANGE --name-only --diff-filter=AM -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' 2>/dev/null \
-        | tr '\0' '\n' \
+    names="$(git diff -z $RANGE --name-only --diff-filter=AM -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' \
+        | tr '\0' '\n')" || {
+        echo "check-destructive-migrations: git diff failed, cannot list changed migrations; refusing to pass silently" >&2
+        exit 2
+    }
+    printf '%s\n' "$names" \
         | grep -v '^$' \
         | grep -v "^${BASELINE_FILE}$" \
         | drop_excluded \

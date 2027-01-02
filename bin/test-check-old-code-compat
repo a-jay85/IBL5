@@ -469,6 +469,25 @@ run_case pipe-zero-tests 3 FALSE-GREEN "" "--since=$BASE" "--migrations-dir=$REP
 unset FAKE_TESTS
 check_has pipe-zero-tests-args "$(cat "$WORK/phpunit.args")" "NoSuchTest"
 
+# --- a failed listing of changed migrations stops the check ---
+# The shim fails only `git diff --name-only`.
+REAL_GIT="$(command -v git)"
+mkdir -p "$WORK/gitshim"
+cat > "$WORK/gitshim/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *' --name-only '*) echo 'fatal: blob fetch failed' >&2; exit 128 ;; esac
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/gitshim/git"
+OLD_PATH="$PATH"
+
+mkstd plain
+junit 5 0
+PATH="$WORK/gitshim:$OLD_PATH"
+run_case verdict-git-diff-fails 3 "cannot list changed migrations" "PASS (" --verdict-only "--junit=$J" --phpunit-exit=0 "--migrations-dir=$REPO/migrations" "--since=$BASE"
+run_case pipe-git-diff-fails 3 "cannot list changed migrations" "PASS (" "--since=$BASE" "--migrations-dir=$REPO/migrations" "--old-tree=$WORK/oldtree"
+PATH="$OLD_PATH"
+
 REPO_STATUS_AFTER="$(git -C "$REPO_ROOT" status --porcelain)"
 check_equal repo-untouched "$REPO_STATUS_BEFORE" "$REPO_STATUS_AFTER"
 

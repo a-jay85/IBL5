@@ -494,6 +494,38 @@ final class CheckDestructiveMigrationsCliTest extends TestCase
         self::assertSame(0, $result['exit'], "Output: {$result['output']}");
     }
 
+    public function testFailedChangedFileListingExitsTwo(): void
+    {
+        $this->writeMigration('203_drop.sql', "ALTER TABLE t DROP COLUMN b;\n");
+        $this->runInDir('git add -A');
+
+        $realGit = trim((string) shell_exec('command -v git'));
+        self::assertNotSame('', $realGit);
+        $shimDir = $this->tmpDir . '/git-shim';
+        mkdir($shimDir);
+        // Fails only the listing of changed files, as a blobless clone does when a blob fetch dies.
+        file_put_contents(
+            $shimDir . '/git',
+            "#!/usr/bin/env bash\ncase \" \$* \" in *' --name-only '*) echo 'fatal: blob fetch failed' >&2; exit 128;; esac\n"
+            . 'exec ' . escapeshellarg($realGit) . " \"\$@\"\n"
+        );
+        chmod($shimDir . '/git', 0755);
+
+        $output = [];
+        $exit = 0;
+        exec(
+            'cd ' . escapeshellarg($this->tmpDir)
+            . ' && PATH=' . escapeshellarg($shimDir) . ':"$PATH" bash ' . escapeshellarg($this->scriptPath) . ' --staged 2>&1',
+            $output,
+            $exit
+        );
+        $text = implode("\n", $output);
+
+        self::assertSame(2, $exit, "Output: {$text}");
+        self::assertStringContainsString('cannot list changed migrations', $text);
+        self::assertStringNotContainsString('No destructive migration patterns detected', $text);
+    }
+
     public function testAddedLineInsideOldMultiLineStatementIsScanned(): void
     {
         $this->writeMigration('202_a.sql', "ALTER TABLE t\n  ADD COLUMN a INT DEFAULT 0;\n");

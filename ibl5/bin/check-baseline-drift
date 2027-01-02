@@ -115,6 +115,23 @@ $runGit = static function (string ...$args) use ($repoRoot): ?string {
     return $code === 0 ? implode("\n", $output) : null;
 };
 
+// Returns the base version of an ibl5/ file, or null when the base has no such file.
+// ls-tree tells the two apart: a git error exits 2, because reading it as "no file"
+// would compare against an empty base.
+$showBaseFile = static function (string $mergeBase, string $file) use ($runGit): ?string {
+    $entry = $runGit('ls-tree', $mergeBase, '--', "ibl5/{$file}");
+    if ($entry === '') {
+        return null;
+    }
+    $content = $entry === null ? null : $runGit('show', "{$mergeBase}:ibl5/{$file}");
+    if ($content === null) {
+        fwrite(STDERR, "BASE FILE UNREADABLE: git failed to read ibl5/{$file} at {$mergeBase}\n");
+        exit(2);
+    }
+
+    return $content;
+};
+
 $branch = $runGit('rev-parse', '--abbrev-ref', 'HEAD');
 $declaredBase = $branch !== null ? ($runGit('config', '--get', "branch.{$branch}.iblBase") ?? '') : '';
 $baseRef = $checker->resolveBaseRef($flagBase, $declaredBase);
@@ -131,7 +148,7 @@ if ($mergeBase === null || $mergeBase === '') {
 } else {
     $baseNeonCounts = [];
     foreach (array_keys($baselineFiles) as $key) {
-        $content = $runGit('show', "{$mergeBase}:ibl5/{$key}");
+        $content = $showBaseFile($mergeBase, $key);
         if ($content === null) {
             $baseNeonCounts[$key] = [];
             continue;
@@ -147,7 +164,7 @@ if ($mergeBase === null || $mergeBase === '') {
     }
 
     $baseSnapshotCounts = [];
-    $baseSnapshotJson = $runGit('show', "{$mergeBase}:ibl5/phpstan-baseline-counts.json");
+    $baseSnapshotJson = $showBaseFile($mergeBase, 'phpstan-baseline-counts.json');
     if ($baseSnapshotJson !== null) {
         $decodedBase = json_decode($baseSnapshotJson, true);
         if (is_array($decodedBase)) {

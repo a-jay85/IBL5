@@ -12,7 +12,7 @@ namespace Trading\Contracts;
  *
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  *
- * @phpstan-type TradeValidationRow array{ordinal: ?int, cy: ?int}
+ * @phpstan-type TradeValidationRow array{ordinal: ?int, cy: ?int, retired: int}
  * @phpstan-type DraftPickRow array{pickid: int, ownerofpick: string, owner_teamid: int, teampick: string, year: string, round: string, notes: ?string, created_at: string, updated_at: string}
  */
 interface TradeAssetRepositoryInterface
@@ -87,7 +87,7 @@ interface TradeAssetRepositoryInterface
      * Get player data for trade validation
      *
      * @param int $playerId Player ID
-     * @return TradeValidationRow|null Player data with 'ordinal' and 'cy' fields, or null if not found
+     * @return TradeValidationRow|null Player data with 'ordinal', 'cy' and 'retired' fields, or null if not found
      */
     public function getPlayerForTradeValidation(int $playerId): ?array;
 }

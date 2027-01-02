@@ -526,7 +526,7 @@ class TradeWideUnitTest extends WideUnitTestCase
 
         // Mock player data with ordinal 1000 (on waivers) and valid contract
         $this->mockDb->setMockData([
-            ['ordinal' => 1000, 'cy' => 3]
+            ['ordinal' => 1000, 'cy' => 3, 'retired' => 0]
         ]);
 
         // Act

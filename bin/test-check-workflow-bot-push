@@ -2673,6 +2673,62 @@ $push"
 $push"
 }
 
+# Three ways to hide a command from the gate: inside a quoted `$( )`, in a checkout that is not the
+# tip, and in a variable that holds the whole refspec.
+case_hidden_command() {
+  local name want rule body wf group=$'    concurrency:\n      group: data'
+  hidden() { # name want-exit rule|"" run-body [job-keys]
+    run_case "hidden: $1" "$2" "$(push_wf "$4" "${5:-}")"
+    [ -z "$3" ] || h_contains "hidden: $1 names $3" "$out" ": $3:"
+  }
+  while IFS='|' read -r name want rule body; do
+    hidden "$name" "$want" "$rule" "git commit -am x
+for attempt in 1 2 3; do
+  git pull --rebase && git push && exit 0
+  $body
+done
+exit 1"
+  done <<'ROWS'
+a rebase in a quoted assignment|1|picks-a-side|msg="$(git rebase -X theirs origin/master 2>&1)"
+a reset in a quoted assignment|1|lost-commit|msg="$(git reset --hard origin/master)"
+a reset in an argument|1|lost-commit|echo "$(git reset --hard origin/master)"
+a reset in the middle of a word|1|lost-commit|echo "now: $(git reset --hard origin/master) done"
+a reset in quoted backticks|1|lost-commit|echo "`git reset --hard origin/master`"
+a reset in a default value|3||echo "${X:-$(git reset --hard origin/master)}"
+a reset in an array|3||a=("$(git reset --hard origin/master)")
+a command that only reads|0||echo "$(git log -1 --format=%h) base $(git merge-base HEAD origin/master)"
+the words without a command|0||echo "run (git reset) by hand, or git commit again"
+an array that names a command|0||a=(git reset "$(date)x")
+ROWS
+  while IFS='|' read -r name want body; do
+    wf="$(push_wf "git fetch origin master
+$body
+git commit -am x
+git push origin HEAD:master" "$group")"
+    # Without `ref:` the checkout is the commit of the event, which may be behind the tip.
+    grep -vE '^        with:|ref_name' "$wf" > "$wf.event"
+    run_case "hidden: after a fetch, $name" "$want" "$wf.event"
+  done <<'ROWS'
+a new branch at HEAD|1|git checkout -b tmp
+a new branch with switch|1|git switch -c tmp
+a new branch named by a variable|1|git checkout -b "$TMP"
+a local master at HEAD|1|git checkout -B master
+a reset to HEAD|1|git reset --hard HEAD
+a new branch at the tip|0|git checkout -b tmp origin/master
+a new branch at FETCH_HEAD|0|git switch -c tmp FETCH_HEAD
+a new branch at a commit in a variable|0|git checkout -b tmp "$TIP"
+a reset to the tip|0|git reset --hard origin/master
+ROWS
+  hidden "a refspec in a variable" 1 no-retry $'R=HEAD:master\ngit push origin "$R"'
+  hidden "a refspec in braces" 1 no-retry $'R=HEAD:master\ngit push origin ${R}'
+  hidden "a refspec in env" 1 no-retry 'git push origin "$R"' $'    env:\n      R: HEAD:master'
+  hidden "a refspec in a default value" 1 no-retry 'git push origin "${R:-HEAD:master}"'
+  hidden "a refspec in two variables" 1 no-retry $'D=master\nR=HEAD:$D\ngit push origin "$R"'
+  hidden "a forced refspec in a variable" 1 force $'R=+HEAD:master\ngit push origin "$R"'
+  hidden "a plus before the variable" 1 force $'R=HEAD:master\ngit push origin "+$R"'
+  hidden "a refspec for another branch" 0 "" $'R=+HEAD:data\ngit push origin "$R"'
+}
+
 GROUPS_ALL="occurrence_1 occurrence_2 current_jobs pins ownership sides group_key
 loop_shape swallowed force_push destination trigger near_miss unreadable marker cli reader
 compound lost_work skipped_push strategy ignored_sync negated_group guarded_exit yaml_comments
@@ -2682,7 +2738,8 @@ nothing_to_commit empty_diff maybe_checkout pull_mode push_in_text plain_run
 checkout_ref waiver_hint failed_branch exit_status flow_with helper_exit guarded_landed exit_variable bit_shift
 mentioned_push grouped_push other_tree tip_files escaped_hash loop_end_guard dry_run
 quoted_assignment
-false_proof"
+false_proof
+hidden_command"
 
 only="${1:-}"
 ran=0

@@ -245,6 +245,16 @@ if [ "$(cat "$CASE/dm.argv" 2>/dev/null)" = "--chunk -" ] \
 else
     fail T3o-watcher-alarm-goes-to-dev "argv=$(cat "$CASE/dm.argv" 2>/dev/null)"
 fi
+# bin/dev-inbox rings for a #dev post only when its first line starts with an alert
+# emoji. Feed it this message and count the bells.
+{ printf '@@ %s dev launchd-health-check\n' "2026-01-01T00:00:00"
+  sed -e '/^---$/d' -e 's/^/> /' "$CASE/dm.log"; } > "$CASE/inbox.log"
+_BELLS="$(DISCORD_DM_INBOX="$CASE/inbox.log" "$SCRIPT_DIR/dev-inbox" --once | tr -cd '\007' | wc -c)"
+if [ "$((_BELLS))" -eq 1 ]; then
+    ok T3o-watcher-alarm-rings-dev-inbox
+else
+    fail T3o-watcher-alarm-rings-dev-inbox "bells=$_BELLS log=$(cat "$CASE/inbox.log")"
+fi
 rm -f "$CASE/home/Library/LaunchAgents/com.ibl5.errors-watch.plist"
 run_checker
 if [ "$RC" -eq 0 ] \

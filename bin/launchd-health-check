@@ -101,13 +101,13 @@ write_stamp() {
     return 0
 }
 
-# send_group <suppressed> <flag>... — send one DM for GROUP_KEYS/GROUP_MSGS and stamp
-# those keys. Returns 1 when the send failed, so the next run tries them again.
+# send_group <suppressed> <lead> <flag>... — send one DM for GROUP_KEYS/GROUP_MSGS and
+# stamp those keys. <lead> goes in front of the first line. Returns 1 when the send failed, so the next run tries them again.
 send_group() {
-    local suppressed="$1" hostname body i
-    shift
+    local suppressed="$1" lead="$2" hostname body i
+    shift 2
     hostname="$(hostname -s 2>/dev/null || hostname)"
-    body="launchd health check: ${#GROUP_KEYS[@]} new problem(s) on $hostname, $TODAY"
+    body="${lead}launchd health check: ${#GROUP_KEYS[@]} new problem(s) on $hostname, $TODAY"
     for ((i=0; i<${#GROUP_MSGS[@]}; i++)); do
         body="$body
 - ${GROUP_MSGS[$i]}"
@@ -122,7 +122,8 @@ send_group() {
 
 # send_dm — send the problems in NEW_KEYS/NEW_MSGS.
 # bin/errors-watch is what reads #errors, so a problem with that job goes to #dev.
-# In #errors nothing would act on it. Every other problem goes to #errors.
+# In #errors nothing would act on it. bin/dev-inbox rings for a #dev post only when it
+# starts with an alert emoji, so that one leads with 🚨. Every other problem goes to #errors.
 # Sets DM_STATUS=sent when every send worked, DM_STATUS=failed otherwise.
 send_dm() {
     local i watcher suppressed="$SUPPRESSED" GROUP_KEYS GROUP_MSGS
@@ -138,9 +139,9 @@ send_dm() {
         done
         [ "${#GROUP_KEYS[@]}" -gt 0 ] || continue
         if [ "$watcher" = 1 ]; then
-            send_group "$suppressed" || DM_STATUS=failed
+            send_group "$suppressed" "🚨 " || DM_STATUS=failed
         else
-            send_group "$suppressed" --error || DM_STATUS=failed
+            send_group "$suppressed" "" --error || DM_STATUS=failed
         fi
         suppressed=0
     done

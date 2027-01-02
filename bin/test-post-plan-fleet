@@ -3708,6 +3708,9 @@ else
             printf '  read -r st mg <<< "${s[$n]}"; jq -c --arg s "$st" --arg m "$mg" ".state=\\$s | .mergeable=\\$m" %q ;;\n' "$SCRATCH/view-$1.json"
             printf '*reviewThreads*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/threads-$1.json" "$SCRATCH/threads-$1.json"
             printf '*actions/runs*) printf %%s %q ;;\n' "${7-$_no_dead}"
+            # The runs of a workflow that writes a commit status; GitHub lists them under master.
+            [ -z "$_cw_writer" ] || printf '*%q*) printf %%s %q ;;\n' \
+                "actions/workflows/$_cw_writer/runs?created=%3E%3D2027-01-02T03:10:00Z&" "$_cw_writer_runs"
             printf '*check-runs*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/checks-$1.json" "$SCRATCH/checks-$1.json"
             printf '*/status\\?*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/status-$1.json" "$SCRATCH/status-$1.json"
             # The run's own failure comment: bin/post-plan-now posts it, the runner deletes it.
@@ -3735,6 +3738,7 @@ else
     _cw_tail='exec sleep 30' _cw_url='' _cw_delete='exit 0'
     _no_threads='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"comments":{"nodes":[{"databaseId":1}]}}]}}}}}'
     _st_wait='{"context":"All checks settled","state":"pending","description":"WAIT: anchors not reported/completed: Tests and Analysis"}'
+    _cw_writer='' _cw_writer_runs=''
     _cw_view='{}' _cw_status='' _cw_threads="$_no_threads" _auto_on='{"autoMergeRequest":{"mergeMethod":"SQUASH"}}'
     _cw_trap() { # $1 arm id: source the real functions and post through this arm's gh stub
         _cw_tail="source '$SCRIPT_DIR/post-plan-now'; export GH_CMD='$SCRATCH/.local/bin/gh-$1'; trap 'conclude_status_badge 143 9901; exit 143' TERM; sleep 30 & wait"
@@ -4145,6 +4149,29 @@ else
     _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gj "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" \
         "[{\"total_count\":5,\"workflow_runs\":[$_wf_anchors,$_wf_sign]}]"
     _ci_wait_quiet 65gj
+    # The run that posts it is filed under master, so the PR head's own runs never show it.
+    _done_sign=$(jq -c '.status = "completed" | .conclusion = "success" | .created_at = "2027-01-02T03:10:00Z"' <<< "$_wf_sign")
+    _head_runs="[{\"total_count\":5,\"workflow_runs\":[$_wf_anchors,$_done_sign]}]"
+    _wr_old='{"status":"in_progress","created_at":"2027-01-02T03:09:59Z"}' _wr_live='{"status":"queued","created_at":"2027-01-02T03:10:01Z"}'
+    _wr_done='{"status":"completed","created_at":"2027-01-02T03:10:01Z"}'
+    _cw_writer=human-signoff.yml _cw_writer_runs="[{\"total_count\":2,\"workflow_runs\":[$_wr_done,$_wr_live]}]" \
+        _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gs "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_quiet 65gs
+    _cw_writer=human-signoff.yml _cw_writer_runs="[{\"total_count\":2,\"workflow_runs\":[$_wr_done,$_wr_old]}]" \
+        _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gt "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_loud 65gt 'the human-signoff status was never posted'
+    _cw_writer=human-signoff.yml _cw_writer_runs="[{\"total_count\":2,\"workflow_runs\":[$_wr_done]}]" \
+        _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gu "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_loud 65gu 'could not read the runs that post the human-signoff status'
+    _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gv "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_loud 65gv 'could not read the runs that post the human-signoff status'
+    _head_runs=$(jq -c '.[0].workflow_runs |= map(.created_at = "2027-01-02T03:10:00Z")' <<< "$_done5")
+    _cw_writer=all-checks-settled.yml _cw_writer_runs="[{\"total_count\":1,\"workflow_runs\":[$_wr_live]}]" \
+        _cw_status=$(_sts 1 "$_so") _ci_wait_arm 65gw "$_SHA_A" "$_anchors_ok" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_quiet 65gw
+    _cw_writer=all-checks-settled.yml _cw_writer_runs="[{\"total_count\":1,\"workflow_runs\":[$_wr_done]}]" \
+        _cw_status=$(_sts 1 "$_so") _ci_wait_arm 65gx "$_SHA_A" "$_anchors_ok" "" "" "OPEN MERGEABLE" "$_head_runs"
+    _ci_wait_loud 65gx '"All checks settled" status was never posted'
     _ci_wait_arm 65gk "$_SHA_A" "$_pages" "" some_new_state
     _ci_wait_loud 65gk 'the human-signoff status is some_new_state'
     # A required check that reported, but waits for a person or has a status nobody knows.

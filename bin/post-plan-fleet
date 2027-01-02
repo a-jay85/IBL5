@@ -1168,7 +1168,8 @@ fi
 #   - No review thread is open. Master needs every conversation resolved.
 #   - The two required commit statuses, "All checks settled" and human-signoff, passed or say
 #     that they wait for checks or the review. They are never among the check-runs. One that is
-#     not posted yet needs a live run that will post it.
+#     not posted yet needs a live run that will post it: one of this head's own runs, or a run
+#     of the workflow that writes the status.
 #   - Every label is on the harmless list, and the branch is not a bug-pipeline one.
 # A blocker found after the commit statuses are read does not end the reads, so one "needs you"
 # line names them all. Such a line and "waiting" get a second line,
@@ -1232,7 +1233,7 @@ _ci_wait_state() {
     anchors=$( . "$CCG_LIB" && ccg_gate_anchors_json "$GATE_WORKFLOW" ) \
         || { echo "could not read the merge gate's list of required checks"; return 0; }
     # shellcheck source=bin/lib/ci-checks-green.sh
-    if ! raw=$(jq -c '{workflow_runs: [.[].workflow_runs[] | {id, path, status}]}' <<< "$raw" 2>/dev/null) \
+    if ! raw=$(jq -c '{workflow_runs: [.[].workflow_runs[] | {id, path, status, created_at}]}' <<< "$raw" 2>/dev/null) \
         || ! lost=$( . "$CCG_LIB" && ccg_unstarted_anchors "$anchors" "$raw" <<< "$checks" 2>/dev/null ); then
         echo "could not match the required checks to their workflow runs"; return 0
     fi
@@ -1267,7 +1268,14 @@ _ci_wait_state() {
         "success:"*|"pending:WAIT: "*|"pending:REVIEW-WAIT: "*) ;;
         "none:"*)
             live=$(jq -r 'any(.workflow_runs[]; .status | IN("queued", "in_progress", "pending", "requested"))' <<< "$raw" 2>/dev/null) || live=""
-            [ "$live" = true ] || needs+=("the \"All checks settled\" status was never posted") ;;
+            if [ "$live" != true ]; then
+                try=0; _status_writer_live all-checks-settled.yml "" "$raw" || try=$?
+                case "$try" in
+                    0) ;;
+                    1) needs+=("the \"All checks settled\" status was never posted") ;;
+                    *) echo "could not read the runs that post the \"All checks settled\" status"; return 0 ;;
+                esac
+            fi ;;
         # Jobs on GitHub lift these two: the first once master is green, the second by a re-test.
         "pending:MASTER-RED: "*|"pending:OVERLAP: "*)
             lift="the \"All checks settled\" status is $gate: ${gate_desc:0:200}" ;;
@@ -1280,7 +1288,14 @@ _ci_wait_state() {
             prog='any(.workflow_runs[]; (.path // "" | split("@")[0]) == ".github/workflows/human-signoff-trigger.yml"
                 and (.status | IN("queued", "in_progress", "pending", "requested")))'
             live=$(jq -r "$prog" <<< "$raw" 2>/dev/null) || live=""
-            [ "$live" = true ] || needs+=("the human-signoff status was never posted") ;;
+            if [ "$live" != true ]; then
+                try=0; _status_writer_live human-signoff.yml .github/workflows/human-signoff-trigger.yml "$raw" || try=$?
+                case "$try" in
+                    0) ;;
+                    1) needs+=("the human-signoff status was never posted") ;;
+                    *) echo "could not read the runs that post the human-signoff status"; return 0 ;;
+                esac
+            fi ;;
         *) needs+=("the human-signoff status is $sign") ;;
     esac
     # A label that is not on this list may be a hold, so it is loud.
@@ -1309,6 +1324,32 @@ _ci_wait_state() {
         echo waiting
     fi
     echo "facts:$armed:$label:$lift"
+}
+# _status_writer_live <workflow file> <path of the run that starts it, "" for any> <runs JSON>:
+# 0 when a run of that workflow is still going and may post the PR's status, 1 when none is,
+# 2 when the runs could not be read. Both writers start on workflow_run, so GitHub files their
+# runs under master's tip and never lists them for the PR head. Nothing in the list names the
+# PR, so a run counts when it was created at or after the newest run of this head that starts it.
+_status_writer_live() {
+    local since="" got="" filter=""
+    # shellcheck disable=SC2016  # $p and $since are jq variables
+    filter='[.workflow_runs[] | select($p == "" or (.path // "" | split("@")[0]) == $p)
+        | .created_at // empty] | max // "none"'
+    since=$(jq -r --arg p "$2" "$filter" <<< "$3" 2>/dev/null) || return 2
+    [ "$since" != none ] || return 1
+    [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] || return 2
+    got=$(timeout 60 "$GH_BIN" api --paginate --slurp \
+        "repos/a-jay85/IBL5/actions/workflows/$1/runs?created=%3E%3D$since&per_page=100" 2>/dev/null) || return 2
+    # shellcheck disable=SC2016  # $p and $since are jq variables
+    filter='[.[].workflow_runs[]] as $r
+        | if any($r[]; .created_at >= $since and (.status | IN("queued", "in_progress", "pending", "requested"))) then "live"
+          elif ($r | length) >= (.[0].total_count // error("no total_count")) then "none" else "partial" end'
+    got=$(jq -r --arg since "$since" "$filter" <<< "$got" 2>/dev/null) || return 2
+    case "$got" in
+        live) return 0 ;;
+        none) return 1 ;;
+        *)    return 2 ;;
+    esac
 }
 # _drop_failure_comment: this run was stopped during a plain wait, so delete the failure comment
 # its TERM trap posted. bin/pr-next-step counts that comment as a failed run. Only the URL this

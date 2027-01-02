@@ -1,6 +1,6 @@
 ---
 description: The written-voice contract for machine-authored merge-digest lines and PR-body prose — five rules, the sentence-tokenizing definition bin/check-digest-prose implements, and two annotated failure samples.
-last_verified: 2026-12-24
+last_verified: 2026-12-31
 ---
 
 # Prose Voice Contract
@@ -12,7 +12,7 @@ This contract governs **machine-authored prose** in two places:
 - The `### Merge digest` label lines written by the slim review seat (`.claude/agents/pr-slim-reviewer.md`). The harness writes the Machine-authored fixes row itself.
 - PR-body prose a model writes, such as `## Why this PR exists`.
 
-It is **read on demand**. Nothing attaches it automatically. `.claude/agents/pr-slim-reviewer.md` and `.claude/review-shared/_plan-fidelity-review.md` point here. The harness prompt that writes PR-body prose does not load it.
+It is **read on demand**. Nothing attaches it automatically. `.claude/agents/pr-slim-reviewer.md` points here. The harness prompt that writes PR-body prose does not load it.
 
 It **adds nothing to the digest's structural contract**. The digest keeps one line per label, labels unchanged, no blank lines between them. `.claude/agents/pr-slim-reviewer.md` and the harness own that structure; this file governs only how the sentence reads, never how many lines there are.
 

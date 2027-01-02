@@ -1,15 +1,11 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 ---
 
 # /fix-and-prevent remediation procedure
 
-Shared include. Two callers:
-
-- `.claude/skills/fix-and-prevent/SKILL.md` reads it by path (same directory).
-- `.claude/review-shared/_phase65-remediation.md` loads it with
-  `git show <MASTER_SHA>:.claude/skills/fix-and-prevent/_remediation.md`.
+Shared include. `.claude/skills/fix-and-prevent/SKILL.md` reads it by path (same directory).
 
 Callers MUST declare their mode at invocation. Write one of these two lines
 into the run notes before step 1, verbatim:
@@ -30,11 +26,11 @@ Do not guess the mode from context.
 | | `Mode: standalone` | `Mode: in-PR` |
 |---|---|---|
 | Worktree | `bin/wt-new <slug>` per SKILL.md Step 0 | the PR's existing worktree; never `bin/wt-new` |
-| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden**: every Phase 6 finding, notes and blockers alike, across all six 6d classes |
+| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden**: every review finding, notes and blockers alike |
 | Fix edits + backlog edits | yours | yours |
 | Nothing left to do (every row `fixed this pass`, ladder at rung 0 or no gate) | file the entry anyway (step 5) | record the entry in the verdict, file **no** issue (step 5) |
 | Review layer + corpus case (step 2a) | yours | skipped: the PR is still in flight, so no layer has missed a shipped bug |
-| Commit / push | `bin/post-plan-now --auto` at SKILL.md Step 3 | the caller's Phase 6.5 commit + push steps |
+| Commit / push | `bin/post-plan-now --auto` at SKILL.md Step 3 | the caller's commit + push steps |
 | Ends with | a PR opened by `/post-plan` | control returned to the caller |
 | Finding tagged `[unplanned-scope]` | Not applicable. | No longer raised. ADR-0328 deleted the unplanned-scope list. |
 
@@ -165,14 +161,16 @@ covers the same surface, comment on it and file nothing new. Otherwise run the
 `bin/backlog new <label> "<title>" "<body>"` command from Step 3. Legacy
 markdown IDs survive as title prefixes (e.g. `E46: <title>`).
 
-In `Mode: in-PR`, file in descending severity order. `bin/backlog new` keeps each origin PR to 3 follow-up issues and folds the fourth and later into a roll-up on the third, so filing order decides which findings keep a standalone issue. The full rule is the **Order and cap** bullet in `.claude/review-shared/_phase65-remediation.md`.
+In `Mode: in-PR`, file in descending severity order: blocking findings first, then notes, each group in the order the review listed it. `bin/backlog new` keeps each origin PR to 3 follow-up issues, counted on GitHub across all filers, and folds the fourth and later into a roll-up on the third. Filing order therefore decides which findings keep a standalone issue. The stderr line `followcap: exists #N` means this PR already has the item. Keep its title unchanged and move to the next finding.
 
 Filing rules. A finding whose only location is a file the PR deletes or renames
 away gets no issue. A finding with no nameable failure scenario gets no issue.
 A cosmetic-only finding (wording, formatting, comment style, naming with no
 behavior change) is fixed now or dropped. It is never filed. In `Mode: in-PR`,
-also apply the file-after-the-last-fix rule in
-`.claude/review-shared/_phase65-remediation.md` step 3.
+also file after the last fix. Write issues only once every fix for this pass is
+in the tree. Re-check any issue filed earlier in the run against `git diff HEAD`,
+and close each one the final diff resolved with
+`bin/backlog close <n> "resolved in-PR by <pr-url>"`.
 
 `bin/backlog new` rejects a body that breaks the first two lines below, so write
 them first. Line 1 is the origin PR URL alone
@@ -241,7 +239,7 @@ deliverable.
 `Mode: in-PR` files an issue only when work outlives the PR. That means a
 `not fixed — filed` row in the step 2 table, or a ladder landing on rungs 1-5.
 When every row is `fixed this pass` and the ladder lands on rung 0 or
-`no gate warranted`, write the five fields into the Phase 7 verdict comment and
+`no gate warranted`, write the five fields into the verdict comment and
 run no `bin/backlog new`. The entry still exists on the PR, so this is not a
 silent skip. A backlog issue for work already done gets closed unread at the
 next triage. The 2026-09-24 triage closed dozens of them, with titles ending

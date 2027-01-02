@@ -9,6 +9,8 @@ use Season\Season;
 
 /**
  * @see TradingViewInterface
+ *
+ * @phpstan-import-type TradeNote from \Trading\Contracts\TradeNoteRepositoryInterface
  */
 class TradingView implements TradingViewInterface
 {
@@ -48,10 +50,12 @@ class TradingView implements TradingViewInterface
 
     /**
      * @see TradingViewInterface::renderTradesClosed()
+     *
+     * @param array<int, TradeNote> $tradeNotes Keyed by trade offer ID
      */
-    public function renderTradesClosed(Season $season): string
+    public function renderTradesClosed(Season $season, array $tradeNotes = [], ?string $result = null, ?string $error = null): string
     {
-        return $this->closedView->renderTradesClosed($season);
+        return $this->closedView->renderTradesClosed($season, $tradeNotes, $result, $error);
     }
 
     /**

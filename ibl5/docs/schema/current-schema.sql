@@ -4368,6 +4368,7 @@ CREATE TABLE `ibl_trade_notes` (
   `tradeofferid` int(11) NOT NULL COMMENT 'Offer that was auto-rejected; its own rows are gone',
   `teamid` int(11) NOT NULL COMMENT 'Team that reads and dismisses this note',
   `note` text NOT NULL COMMENT 'Plain text, one sentence per line; escaped on output',
+  `items` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT 'JSON list of the offer items: type, description, notes, from, to. Plain text, escaped on output' CHECK (json_valid(`items`)),
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_trade_notes_offer_team` (`tradeofferid`,`teamid`),

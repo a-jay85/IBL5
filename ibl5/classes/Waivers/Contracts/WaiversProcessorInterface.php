@@ -112,11 +112,11 @@ interface WaiversProcessorInterface
     public function processAdd(?int $playerID, string $teamName, int $openRosterSlots, int $healthyRosterSlots, int $totalSalary): array;
 
     /**
-     * Write the audit entry, then send the email (when mailSubject is set) and the Discord post
-     * for a committed move.
+     * Write the audit entry, then (for a waive only) reject trade offers that are now dead, then
+     * send the email (when mailSubject is set) and the Discord post for a committed move.
      *
      * Call only after the transaction holding the write has committed. Never throws: a failed
-     * audit write, a failed send (thrown or reported by a false return), and a failed warning
+     * audit write, a failed trade sweep, a failed send (thrown or reported by a false return), and a failed warning
      * write never stop the later steps or reach the caller.
      *
      * @param WaiverNotification $notification

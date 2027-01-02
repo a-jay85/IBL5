@@ -38,7 +38,7 @@ def _dm_log(monkeypatch, tmp_path):
     script = tmp_path / "fake-dm"
     script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 0\n")
     script.chmod(0o755)
-    monkeypatch.setenv("HOLDREPEAT_DM_CMD", str(script))
+    monkeypatch.setenv("POSTPLAN_DM_CMD", str(script))
     return log
 
 
@@ -625,15 +625,12 @@ def _rewriter_cases():
                         lambda gh, log: runner._append_sticky_hold(gh, 7, log, "another")),
         "cleared": (_keyed_sticky("· auto-merge held", held),
                     lambda gh, log: runner._rewrite_cleared_sticky(gh, 7, log)),
-        "red_ci": (_keyed_sticky(), lambda gh, log: runner._red_ci_mark_sticky(gh, log, 7, "red ci block")),
     }
 
 
 @pytest.mark.parametrize("case", sorted(_rewriter_cases()))
 def test_sticky_rewriters_keep_review_key(case):
     body, call = _rewriter_cases()[case]
-    if case == "red_ci":
-        body = body.replace("<details><summary>Audit trail</summary>", runner.RED_CI_STICKY_ANCHOR)
     written = []
     gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body, pr_sticky_body=lambda pr: body,
                                pr_sticky_verdict=lambda pr, b: written.append(b))

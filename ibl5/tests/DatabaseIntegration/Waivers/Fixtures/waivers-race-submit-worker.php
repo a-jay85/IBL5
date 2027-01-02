@@ -70,6 +70,7 @@ try {
         new \Waivers\WaiversValidator(),
         new \Topics\News\NewsRepository($conn),
         $conn,
+        \Trading\TradeAutoRejectService::fromDb($conn, $teamIdentityRepo),
         new \Psr\Log\NullLogger(),
         $season,
         null,

@@ -33,19 +33,18 @@ interface TradeProcessorInterface
     /**
      * Error returned by processTrade() when a player or draft pick in the offer no
      * longer belongs to the team sending it (another accepted offer took it), the
-     * player was waived or retired after the offer was made, or the sending team name is
-     * unknown. Nothing in the trade moves. The caller then auto-rejects the offer. A
-     * GM sees this message only when the dead-offer check finds nothing wrong, and
-     * then the offer is still pending.
+     * player was waived, retired or ran out of contract after the offer was made,
+     * or the sending team name is unknown. Nothing in the trade moves. The caller
+     * then auto-rejects the offer. A GM sees this message only when the dead-offer
+     * check finds nothing wrong, and then the offer is still pending.
      */
     public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade could not be moved, so nothing in this offer moved between the teams. The offer is still open. Please try again.';
 
     /**
-     * Error returned by processTrade() when a cash leg cannot be booked: its
-     * ibl_trade_cash row is missing, or a ledger insert wrote no row. Nothing in the
-     * trade moves. The caller then auto-rejects the offer when the cash row is missing. A
-     * GM sees this message only when the recheck finds nothing wrong, and then the
-     * offer is still pending.
+     * Error returned by processTrade() when the ibl_trade_cash row of a cash leg
+     * is missing. Nothing in the trade moves, and the caller then auto-rejects the
+     * offer. A GM sees this message only when the recheck finds nothing wrong, and then
+     * the offer is still pending. A ledger insert that writes no row throws instead.
      */
     public const CASH_NOT_RECORDED_ERROR = 'The cash in this trade could not be recorded, so nothing in this offer moved between the teams. The offer is still open. Please try again.';
 
@@ -76,11 +75,13 @@ interface TradeProcessorInterface
      *  - For players: Updates teamid in ibl_plr
      *  - For players and picks: moves the asset only while the sending team still owns
      *    it. A pick row that no longer exists returns DRAFT_PICK_UNAVAILABLE_ERROR; a
-     *    player or pick the sender no longer owns, a player who is on waivers or
-     *    retired, or an unknown sender name returns ASSET_NOT_OWNED_ERROR. Either way every item rolls back.
+     *    player or pick the sender no longer owns, a player who is on waivers, retired
+     *    or out of contract, or an unknown sender name returns ASSET_NOT_OWNED_ERROR.
+     *    Either way every item rolls back.
      *  - For cash: Creates cash transaction records via CashTransactionHandler
-     *  - A cash leg that cannot be booked returns CASH_NOT_RECORDED_ERROR, and any other
-     *    failed leg with no reason returns ITEM_NOT_PROCESSED_ERROR. Every item rolls back.
+     *  - A cash leg with no ibl_trade_cash row returns CASH_NOT_RECORDED_ERROR, and any
+     *    other failed leg with no reason returns ITEM_NOT_PROCESSED_ERROR. Every item
+     *    rolls back. A cash ledger insert that writes no row rolls back and throws.
      *  - Creates news story with category ID 2, topic ID 31
      *  - Sends email to ibldepthcharts@gmail.com (production only)
      *  - Posts to Discord #trades and #general-chat channels

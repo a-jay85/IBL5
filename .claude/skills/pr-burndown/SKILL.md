@@ -79,7 +79,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - Do not arm a PR this run did not fix.
 - The fix job never fires post-plan, never waits on a post-plan verdict and never opens an
   interactive repair run.
-  A split job (`--end split`) is the one exception. It runs `bin/post-plan-now` in each part worktree it made, and never on the original PR.
+  A split job (`--end split`) is the one exception. It runs `bin/post-plan-now` only in the worktrees of parts based on the original PR's base branch, and never on the original PR. A part stacked on another part stays pushed with no PR. The split comment holds the commands that fire it once its parent has merged.
 - Never touch a PR's worktree while a post-plan run is live in it. Check `launchctl list`
   first (Step 6 has the command). A run started from a terminal has no launchctl label,
   so also treat a `post-plan-running` label or a `pgrep -f <abs worktree path>` hit as
@@ -542,9 +542,10 @@ from a PR that now fits the cap or cannot be split, so run it with any step that
 On `end: split`, build the prompt with `--end split` and launch it without a waiter. The job opens
 smaller PRs from the same change and leaves the original alone.
 Run the script again when the job lands. It prints `tell`. Tell the owner the PR is too big to
-review, and link the PR of each part branch that the `pr-burndown split:` comment lists. Pass on any
+review, and link the PR of each fired part that the `pr-burndown split:` comment lists. For a part that waits,
+name the part it waits for and say the comment holds the commands to run after that one merges. Pass on any
 `Closes` line that comment says is missing, and say the original can be closed
-when they merge. A result that starts with `blocked:` goes in that message too. Never launch a
+when every part has merged, and not while a part still has no PR. A result that starts with `blocked:` goes in that message too. Never launch a
 second split for the same PR.
 When the owner decides the merge, the script prints `tell` first. Ask whether to split. On a yes,
 launch the split job by hand with `[for: size:over]` in `--covers`.

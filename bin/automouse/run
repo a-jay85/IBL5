@@ -4461,14 +4461,6 @@ fi
             note_skip "$PLAN_SLUG is on a detached HEAD, for example a rebase that never finished, so it did not ship. It was moved to skipped/ and its worktree was kept. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
         # postplan-rc14-detached-head: end
-        # postplan-rc8-declined: begin
-        # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
-        # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.
-        if [ "$PP_STATUS" -eq 8 ]; then
-            PP_TERMINAL=1
-            printf '[%s] %s post-plan-now declined a repeat hold (rc=8), not environmental\n' "$(date +%H:%M:%S)" "$PLAN_SLUG" >> "$LOG"
-        fi
-        # postplan-rc8-declined: end
         # postplan-rc9-refused: begin
         # post-plan-now exit 9 = the pre-fire gate refused this tree. It fails fast when
         # its stages are cached, but it is a verdict on the plan, so a sub-minute exit

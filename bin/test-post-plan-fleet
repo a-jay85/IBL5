@@ -208,7 +208,7 @@ REAL_AGENTS_BEFORE="$(real_agents_names)"
 
 # Run the driver in a sealed environment: scratch HOME (so plists land in the scratch
 # tree), stubbed claude, seamed gh identity, shim dir on PATH.
-# A runner that sees a hold-repeat decline calls bin/postplan-fix --holdrepeat. No case may
+# A runner in conflict-fix mode calls bin/postplan-fix. No case may
 # reach the real one, so every driver call defaults POST_PLAN_FLEET_POSTPLAN_FIX to this no-op
 # (an UNSET var only: the empty-env case needs an empty value to pass through).
 printf '#!/usr/bin/env bash\nexit 0\n' > "$SCRATCH/.local/bin/postplan-fix-noop"
@@ -359,7 +359,7 @@ begin_case
 clean_slots
 POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --jobs 3 >/dev/null 2>&1
 if [[ -f /tmp/post-plan-fleet-runner-1901.sh ]]; then
-    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" run_timed "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
+    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" run_timed "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
         /tmp/post-plan-fleet-runner-1901.sh \
         || fail "runner-line-hand-started: runner lacks the post-plan-now line"
     grep -qxF "POSTPLAN_FIRED_BY=post-plan-fleet" /tmp/post-plan-fleet-runner-1901.sh \
@@ -440,7 +440,7 @@ _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > %q\n' "$out" > "$stub"
     chmod +x "$stub"
     ( ROOT=/tmp PR=1901 LOG=/dev/null RC=0 POST_PLAN_NOW_BIN="$stub"
-      eval "$(grep -E '^(ALLOW_TEST_ONLY_ARG|STATE_CHANGED_ARG|REBASE_ONLY_ARG|RED_CI_RESCUE_ARG)=' "$runner")"
+      eval "$(grep -E '^(ALLOW_TEST_ONLY_ARG|STATE_CHANGED_ARG)=' "$runner")"
       eval "$(grep -E '^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" run_timed "\$PPN_TIMEOUT_SECS" ' "$runner" | sed 's/^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" run_timed "\$PPN_TIMEOUT_SECS" //')" ) 2>/dev/null
 }
 if should_run "runner-header-allow-test-only"; then
@@ -522,85 +522,6 @@ done
 end_case state-changed-prs-rejected-forms
 fi
 
-# --rebase-only-prs=<csv> bakes --rebase-only into only the listed PRs' runners.
-if should_run "rebase-only-prs-accepted"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-*.sh
-_ro_prs="$(jq -r '.[].number' "$SCRATCH/two-open.json" | paste -sd, -)"
-_ro_other="$(jq -r '.[].number' "$SCRATCH/two-open.json" | grep -vx 1901 | head -n 1)"
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr-list "$_ro_prs" --allow-test-only --rebase-only-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] || fail "rebase-only-prs-accepted: --go exited $rc (out: $out)"
-grep -qxF 'REBASE_ONLY_ARG=--rebase-only' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "rebase-only-prs-accepted: 1901 header lacks REBASE_ONLY_ARG=--rebase-only"
-grep -qxF "REBASE_ONLY_ARG=''" "/tmp/post-plan-fleet-runner-${_ro_other}.sh" 2>/dev/null \
-    || fail "rebase-only-prs-accepted: PR ${_ro_other} header lacks REBASE_ONLY_ARG=''"
-grep -qE -- '--foreground --allow-test-only --rebase-only$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
-    || fail "rebase-only-prs-accepted: 1901 dry-run line does not end with the flags: $out"
-grep -qF -- '--rebase-only' < <(grep -E "^DRY\(invocation\) PR #${_ro_other}:" <<< "$out") \
-    && fail "rebase-only-prs-accepted: PR ${_ro_other} dry-run line carries --rebase-only"
-rm -f /tmp/post-plan-fleet-runner-*.sh
-clean_slots
-end_case rebase-only-prs-accepted
-fi
-
-# The baked runner hands --rebase-only to the post-plan-now stub as its own argument.
-if should_run "rebase-only-runner-bakes-arg"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-1901.sh
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --rebase-only-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] || fail "rebase-only-runner-bakes-arg: --go exited $rc (out: $out)"
-_allow_stub_run /tmp/post-plan-fleet-runner-1901.sh "$SCRATCH/ro-argv"
-[[ "$(cat "$SCRATCH/ro-argv" 2>/dev/null)" == "--pr 1901 --foreground --rebase-only" ]] \
-    || fail "rebase-only-runner-bakes-arg: stub saw '$(cat "$SCRATCH/ro-argv" 2>/dev/null)'"
-rm -f /tmp/post-plan-fleet-runner-1901.sh
-clean_slots
-end_case rebase-only-runner-bakes-arg
-fi
-
-# Equals form only; a malformed value or the space form exits 2 with ERROR: and writes no runner.
-if should_run "rebase-only-prs-rejected"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-*.sh
-for _ro_form in "--rebase-only-prs=abc" "--rebase-only-prs=" "--rebase-only-prs=0" "--rebase-only-prs 1901"; do
-    # shellcheck disable=SC2086
-    out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 $_ro_form 2>&1)"; rc=$?
-    [[ $rc -eq 2 ]] || fail "rebase-only-prs-rejected: '$_ro_form' exit $rc, want 2 (out: $out)"
-    grep -qF 'ERROR:' <<< "$out" || fail "rebase-only-prs-rejected: '$_ro_form' printed no ERROR: $out"
-    grep -qF -- '--rebase-only-prs' <<< "$out" || fail "rebase-only-prs-rejected: '$_ro_form' error does not name the flag: $out"
-    if [[ "$_ro_form" == --rebase-only-prs=* ]]; then
-        grep -qF 'needs a comma list' <<< "$out" \
-            || fail "rebase-only-prs-rejected: '$_ro_form' error lacks 'needs a comma list': $out"
-    fi
-    [[ ! -e /tmp/post-plan-fleet-runner-1901.sh ]] || fail "rebase-only-prs-rejected: '$_ro_form' wrote a runner"
-done
-end_case rebase-only-prs-rejected
-fi
-
-# --red-ci-rescue-prs=<csv> bakes --red-ci-rescue into only the listed PRs' runners.
-if should_run "red-ci-rescue-prs-accepted"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-*.sh
-_rc_prs="$(jq -r '.[].number' "$SCRATCH/two-open.json" | paste -sd, -)"
-_rc_other="$(jq -r '.[].number' "$SCRATCH/two-open.json" | grep -vx 1901 | head -n 1)"
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr-list "$_rc_prs" --allow-test-only --red-ci-rescue-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] || fail "red-ci-rescue-prs-accepted: --go exited $rc (out: $out)"
-grep -qxF 'RED_CI_RESCUE_ARG=--red-ci-rescue' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "red-ci-rescue-prs-accepted: 1901 header lacks RED_CI_RESCUE_ARG=--red-ci-rescue"
-grep -qxF "RED_CI_RESCUE_ARG=''" "/tmp/post-plan-fleet-runner-${_rc_other}.sh" 2>/dev/null \
-    || fail "red-ci-rescue-prs-accepted: PR ${_rc_other} header lacks RED_CI_RESCUE_ARG=''"
-grep -qE -- '--foreground --allow-test-only --red-ci-rescue$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
-    || fail "red-ci-rescue-prs-accepted: 1901 dry-run line does not end with the flags: $out"
-grep -qF -- '--red-ci-rescue' < <(grep -E "^DRY\(invocation\) PR #${_rc_other}:" <<< "$out") \
-    && fail "red-ci-rescue-prs-accepted: PR ${_rc_other} dry-run line carries --red-ci-rescue"
-rm -f /tmp/post-plan-fleet-runner-*.sh
-clean_slots
-end_case red-ci-rescue-prs-accepted
-fi
-
 # --thread-rescue-prs=<csv> bakes --thread-rescue into only the listed PRs' runners.
 if should_run "thread-rescue-prs-accepted"; then
 begin_case
@@ -618,105 +539,12 @@ grep -qE -- '--foreground --allow-test-only --thread-rescue$' < <(grep -E '^DRY\
     || fail "thread-rescue-prs-accepted: 1901 dry-run line does not end with the flags: $out"
 grep -qF -- '--thread-rescue' < <(grep -E "^DRY\(invocation\) PR #${_tr_other}:" <<< "$out") \
     && fail "thread-rescue-prs-accepted: PR ${_tr_other} dry-run line carries --thread-rescue"
-for _tr_clash in --rebase-only-prs=1901 --red-ci-rescue-prs=1901 --holdrepeat-fix-prs=1901; do
-    out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --thread-rescue-prs=1901 "$_tr_clash" 2>&1)"; rc=$?
-    [[ $rc -eq 2 ]] || fail "thread-rescue-prs-accepted: clash with $_tr_clash exited $rc (out: $out)"
-done
 rm -f /tmp/post-plan-fleet-runner-*.sh
 clean_slots
 end_case thread-rescue-prs-accepted
 fi
 
-# The baked runner hands --red-ci-rescue to the post-plan-now stub as its own argument.
-if should_run "red-ci-rescue-runner-bakes-arg"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-1901.sh
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 0 ]] || fail "red-ci-rescue-runner-bakes-arg: --go exited $rc (out: $out)"
-_allow_stub_run /tmp/post-plan-fleet-runner-1901.sh "$SCRATCH/rc-argv"
-[[ "$(cat "$SCRATCH/rc-argv" 2>/dev/null)" == "--pr 1901 --foreground --red-ci-rescue" ]] \
-    || fail "red-ci-rescue-runner-bakes-arg: stub saw '$(cat "$SCRATCH/rc-argv" 2>/dev/null)'"
-rm -f /tmp/post-plan-fleet-runner-1901.sh
-clean_slots
-end_case red-ci-rescue-runner-bakes-arg
-fi
-
-# Equals form only; a malformed value or the space form exits 2 with ERROR: and writes no runner.
-if should_run "red-ci-rescue-prs-rejected"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-*.sh
-for _rc_form in "--red-ci-rescue-prs=abc" "--red-ci-rescue-prs=" "--red-ci-rescue-prs=0" "--red-ci-rescue-prs 1901"; do
-    # shellcheck disable=SC2086
-    out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 $_rc_form 2>&1)"; rc=$?
-    [[ $rc -eq 2 ]] || fail "red-ci-rescue-prs-rejected: '$_rc_form' exit $rc, want 2 (out: $out)"
-    grep -qF 'ERROR:' <<< "$out" || fail "red-ci-rescue-prs-rejected: '$_rc_form' printed no ERROR: $out"
-    grep -qF -- '--red-ci-rescue-prs' <<< "$out" || fail "red-ci-rescue-prs-rejected: '$_rc_form' error does not name the flag: $out"
-    if [[ "$_rc_form" == --red-ci-rescue-prs=* ]]; then
-        grep -qF 'needs a comma list' <<< "$out" \
-            || fail "red-ci-rescue-prs-rejected: '$_rc_form' error lacks 'needs a comma list': $out"
-    fi
-    [[ ! -e /tmp/post-plan-fleet-runner-1901.sh ]] || fail "red-ci-rescue-prs-rejected: '$_rc_form' wrote a runner"
-done
-end_case red-ci-rescue-prs-rejected
-fi
-
-# One mode per PR: a PR in --red-ci-rescue-prs= cannot also be in --rebase-only-prs= or --holdrepeat-fix-prs=.
-if should_run "red-ci-rescue-overlap-rejected"; then
-begin_case
-clean_slots
-rm -f /tmp/post-plan-fleet-runner-*.sh
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 --rebase-only-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 2 ]] || fail "red-ci-rescue-overlap-rejected: rebase-only overlap exit $rc, want 2 (out: $out)"
-grep -qF -- 'PR #1901 is in --red-ci-rescue-prs= and --rebase-only-prs=' <<< "$out" \
-    || fail "red-ci-rescue-overlap-rejected: rebase-only overlap message does not name both flags: $out"
-out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 --holdrepeat-fix-prs=1901 2>&1)"; rc=$?
-[[ $rc -eq 2 ]] || fail "red-ci-rescue-overlap-rejected: holdrepeat-fix overlap exit $rc, want 2 (out: $out)"
-grep -qF -- 'PR #1901 is in --red-ci-rescue-prs= and --holdrepeat-fix-prs=' <<< "$out" \
-    || fail "red-ci-rescue-overlap-rejected: holdrepeat-fix overlap message does not name both flags: $out"
-[[ ! -e /tmp/post-plan-fleet-runner-1901.sh ]] || fail "red-ci-rescue-overlap-rejected: wrote a runner"
-end_case red-ci-rescue-overlap-rejected
-fi
-
-# bin/post-plan-now: the harness flag appears only in rebase-only mode.
 _ppn_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/post-plan-now"
-if should_run "post-plan-now-rebase-only-helpers"; then
-begin_case
-_ppn_probe="$(
-    # shellcheck source=/dev/null
-    . "$_ppn_bin"
-    printf 'e[%s] f[%s] g[%s]' "$(rebase_only_harness_arg 1)" "$(rebase_only_harness_arg 0)" "$(rebase_only_harness_arg "")"
-)"
-[[ "$_ppn_probe" == "e[ --rebase-only] f[] g[]" ]] \
-    || fail "post-plan-now-rebase-only-helpers: probe gave '$_ppn_probe'"
-end_case post-plan-now-rebase-only-helpers
-fi
-
-# A valued --rebase-only= is an unknown argument. post-plan-now exits 1 for every unknown
-# argument, and tools/postplan-harness/tests/test_post_plan_now_fallback.py pins that code.
-if should_run "post-plan-now-rejects-rebase-only-value"; then
-begin_case
-out="$("$_ppn_bin" --rebase-only=yes 2>&1)"; rc=$?
-[[ $rc -eq 1 ]] || fail "post-plan-now-rejects-rebase-only-value: exit $rc, want 1 (out: $out)"
-grep -qF "unknown argument '--rebase-only=yes'" <<< "$out" \
-    || fail "post-plan-now-rejects-rebase-only-value: no unknown-argument error: $out"
-end_case post-plan-now-rejects-rebase-only-value
-fi
-
-# bin/post-plan-now: the harness flag appears only in red-ci-rescue mode.
-if should_run "post-plan-now-red-ci-rescue-helpers"; then
-begin_case
-_ppn_probe="$(
-    # shellcheck source=/dev/null
-    . "$_ppn_bin"
-    printf 'e[%s] f[%s] g[%s]' "$(red_ci_rescue_harness_arg 1)" "$(red_ci_rescue_harness_arg 0)" "$(red_ci_rescue_harness_arg "")"
-)"
-[[ "$_ppn_probe" == "e[ --red-ci-rescue] f[] g[]" ]] \
-    || fail "post-plan-now-red-ci-rescue-helpers: probe gave '$_ppn_probe'"
-end_case post-plan-now-red-ci-rescue-helpers
-fi
-
 # bin/post-plan-now: the harness flag appears only in thread-rescue mode.
 if should_run "post-plan-now-thread-rescue-helpers"; then
 begin_case
@@ -728,26 +556,6 @@ _ppn_probe="$(
 [[ "$_ppn_probe" == "e[ --thread-rescue] f[] g[]" ]] \
     || fail "post-plan-now-thread-rescue-helpers: probe gave '$_ppn_probe'"
 end_case post-plan-now-thread-rescue-helpers
-fi
-
-# A valued --red-ci-rescue= is an unknown argument (exit 1), like --rebase-only=.
-if should_run "post-plan-now-rejects-red-ci-rescue-value"; then
-begin_case
-out="$("$_ppn_bin" --red-ci-rescue=yes 2>&1)"; rc=$?
-[[ $rc -eq 1 ]] || fail "post-plan-now-rejects-red-ci-rescue-value: exit $rc, want 1 (out: $out)"
-grep -qF "unknown argument '--red-ci-rescue=yes'" <<< "$out" \
-    || fail "post-plan-now-rejects-red-ci-rescue-value: no unknown-argument error: $out"
-end_case post-plan-now-rejects-red-ci-rescue-value
-fi
-
-# --rebase-only and --red-ci-rescue are mutually exclusive: exit 2, message names both.
-if should_run "post-plan-now-rejects-red-ci-rescue-with-rebase-only"; then
-begin_case
-out="$("$_ppn_bin" --rebase-only --red-ci-rescue 2>&1)"; rc=$?
-[[ $rc -eq 2 ]] || fail "post-plan-now-rejects-red-ci-rescue-with-rebase-only: exit $rc, want 2 (out: $out)"
-grep -qF -- '--rebase-only and --red-ci-rescue are mutually exclusive' <<< "$out" \
-    || fail "post-plan-now-rejects-red-ci-rescue-with-rebase-only: message does not name both flags: $out"
-end_case post-plan-now-rejects-red-ci-rescue-with-rebase-only
 fi
 
 # --- case 6.5: session re-fire — sidecar holds SECOND uuid, not first (sweep-ordering) ----
@@ -2360,17 +2168,21 @@ fi
 # PRD points to the review-shared directory where moved scripts and includes now live.
 PRD="$SCRIPT_DIR/../.claude/review-shared"
 
-# --- case: post-plan-fleet aborts when review-shared assets absent --------------------
-# Static assertion: verify bin/post-plan-fleet contains the Phase 4d gate that checks for
-# review-shared/scripts/digest.sh before running. Behavioral test would need to remove the
-# file from the main checkout (ROOT), not the worktree — not safe to do here.
-if should_run "post-plan-fleet-digest-gate"; then
+# --- case: post-plan-fleet startup checks -------------------------------------------------
+# A checkout with bin/post-plan-now passes startup with no review-shared assets, and a root
+# without it is refused. The stop-verb plus --dry-run conflict sits right after the startup
+# checks and exits, so reaching its message proves startup passed and nothing fires.
+if should_run "fleet-startup-checks"; then
 begin_case
-grep -qF 'review-shared/scripts/digest.sh' "$SCRIPT_DIR/../bin/post-plan-fleet" \
-  || fail "post-plan-fleet: review-shared/scripts/digest.sh gate missing from bin/post-plan-fleet"
-grep -qF 'repo may be missing review assets' "$SCRIPT_DIR/../bin/post-plan-fleet" \
-  || fail "post-plan-fleet: Phase 4d abort message 'repo may be missing review assets' missing from bin/post-plan-fleet"
-end_case post-plan-fleet-digest-gate
+_fsr="$SCRATCH/fleet-startup"; mkdir -p "$_fsr/ok/.git" "$_fsr/ok/bin" "$_fsr/bare/.git"
+: > "$_fsr/ok/bin/post-plan-now"
+_o="$(POST_PLAN_FLEET_ROOT="$_fsr/ok" bash "$SCRIPT_DIR/post-plan-fleet" --stop-all --dry-run 2>&1)" && _rc=0 || _rc=$?
+[[ $_rc -eq 2 ]] || fail "fleet-startup-checks: stop verb plus --dry-run exited $_rc, want 2 (out: $_o)"
+grep -qF 'cannot be combined with --go or --dry-run' <<<"$_o" || fail "fleet-startup-checks: did not get past startup (out: $_o)"
+_o="$(POST_PLAN_FLEET_ROOT="$_fsr/bare" bash "$SCRIPT_DIR/post-plan-fleet" --dry-run 2>&1)" && _rc=0 || _rc=$?
+[[ $_rc -eq 1 ]] || fail "fleet-startup-checks: root without bin/post-plan-now exited $_rc, want 1"
+grep -qF 'no bin/post-plan-now' <<<"$_o" || fail "fleet-startup-checks: wrong refusal (out: $_o)"
+end_case fleet-startup-checks
 fi
 
 # --- case 19: E15 rebase delegate is never told to push ----------------------------------
@@ -2388,413 +2200,18 @@ grep -qiE '(NOT|may not|must not) run.*git push' "$REBASE" \
 end_case e15-delegate-no-push
 fi
 
-# --- case 22: new pr-ready companions carry doc-freshness frontmatter --------------------
-# bin/check-docs' IN_SCOPE_GLOBS covers .claude/skills/*/SKILL.md but NOT _*.md, so nothing
-# else in the repo enforces this. The two PRE-EXISTING companions predate the convention and
-# are deliberately excluded rather than retrofitted in an unrelated PR.
-if should_run "pr-ready-companion-frontmatter"; then
+
+# --- case: pins on live files that outlived the merge-digest-shape case -------------------
+if should_run "review-shared-live-file-pins"; then
 begin_case
-for _c in _phase65-remediation.md _phase7-verdict.md; do
-    grep -qx -- '---' < <(head -1 "$PRD/$_c") \
-        || fail "$_c does not open with a YAML frontmatter fence"
-    grep -q '^description: ' < <(head -5 "$PRD/$_c") \
-        || fail "$_c is missing a 'description:' frontmatter key"
-    grep -qE '^last_verified: [0-9]{4}-[0-9]{2}-[0-9]{2}$' < <(head -5 "$PRD/$_c") \
-        || fail "$_c is missing a well-formed 'last_verified: YYYY-MM-DD' key"
-done
-end_case pr-ready-companion-frontmatter
+# harness/fidelity.py cites no stale review-shared path. The voice-contract Read
+# instruction left with the plan-fidelity prompt (ADR-0328).
+f="$SCRIPT_DIR/../tools/postplan-harness/harness/fidelity.py"
+[[ -s "$f" ]] || fail "live-file pins: fidelity.py missing or empty at $f"
+if grep -qF '.claude/skills/review-shared/' "$f"; then
+    fail "28t: fidelity.py cites the non-existent .claude/skills/review-shared/ path"
 fi
-
-
-# --- case 27: E22/E23 prevention prose pins -----------------------------------------------
-# Pins the load-bearing phrases added by this PR's prevention work so a prose gutting is
-# caught immediately rather than discovered in a future /pr-ready Phase 6 review.
-if should_run "e22-e23-prevention-prose-pins"; then
-begin_case
-# 27a: E22 Class B — pre-commit scope-reconciliation step. Removing the numstat command
-# from _phase65-remediation.md step 4 makes this fail.
-grep -qF 'git diff --numstat HEAD' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27a: _phase65-remediation.md lost 'git diff --numstat HEAD' — E22 Class B prevention removed"
-# 27b: E22 Class B — body correction command. Removing the gh pr edit line from step 4
-# makes this fail.
-grep -qF 'gh pr edit' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27b: _phase65-remediation.md lost 'gh pr edit' — E22 Class B prevention removed"
-# 27c: E23 — named-constant-volume check (sub-clause 4a). Removing the 4a sub-clause from
-# _plan-fidelity-review.md makes this fail.
-grep -qF 'inheriting its blocking verdict' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27c: _plan-fidelity-review.md lost 'inheriting its blocking verdict' — E23 4a sub-clause removed"
-# 27d: E23 — EXPECTED constant array check. Removing the named-constant prose from 4a
-# makes this fail.
-grep -qF '`EXPECTED` constant array' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27d: _plan-fidelity-review.md lost '\`EXPECTED\` constant array' — E23 4a sub-clause removed"
-# 27e: coupling pin — "all six 6d checks" in 6a and "all six 6d classes" in
-# _phase65-remediation.md forbid a 7th 6d class item; changing this count breaks both
-# coupling statements and makes this fail.
-grep -qF 'all six 6d checks' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27e: _plan-fidelity-review.md lost 'all six 6d checks' — coupling that forbids a 7th 6d class item removed"
-# 27f: backlog #669 author side — _phase65-remediation.md step 4 binds every factual body
-# assertion to a named proof command or explicit uncertainty. Removing the widened self-check
-# makes this fail.
-grep -qF 'names the proof command that was run in this step' "$SCRIPT_DIR/../.claude/review-shared/_phase65-remediation.md" \
-  || fail "27f: _phase65-remediation.md lost 'names the proof command that was run in this step' — #669 author-side self-check removed"
-# 27g: backlog #669 reader side — _plan-fidelity-review.md 6d.4c external-state carve-out.
-# Removing the 4c sub-clause makes this fail.
-grep -qF 'not decidable from the diff' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27g: _plan-fidelity-review.md lost 'not decidable from the diff' — #669 reader-side 4c carve-out removed"
-# 27h: backlog #1237 — _plan-fidelity-review.md 6d.4d omitted-behaviors check and its
-# non-blocking verdict. Removing the 4d heading or its note-not-blocker sentence makes this fail.
-grep -qF 'Omitted behaviors within a named file' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27h: _plan-fidelity-review.md lost 'Omitted behaviors within a named file' — 4d omitted-behaviors check removed"
-grep -qF 'never `NOT READY`' "$SCRIPT_DIR/../.claude/review-shared/_plan-fidelity-review.md" \
-  || fail "27h: _plan-fidelity-review.md lost 'never \`NOT READY\`' — 4d non-blocking verdict removed"
-end_case e22-e23-prevention-prose-pins
-fi
-
-# --- case 28 (pr-ready skill block): merge-digest extraction + body shape ---
-# Tests the digest.sh script (Phase 4) and the prose contracts in the four edited files.
-# Four arms:
-#   28a: a well-formed DIGEST section extracts verbatim (4 lines, correct labels, exact body)
-#   28b: missing DIGEST section degrades to 4 placeholders (all "unavailable —", rc=0)
-#   28c: 3-line DIGEST degrades wholly — no partial mix of real and placeholder
-#   28d–f: label drift, absent/empty file, missing argument
-#   28g: assembled-body ordering — ### Merge digest sits between fidelity and remediation,
-#        <!-- pr-ready-verdict --> is the last line
-#   28h–k: prose pins for the four edited files (DIGEST contract, labels, last_verified)
-#   28n–28s: continuation-line fold coverage — multi-line digests with wrapped values
-#     now parse; a stray labelled fifth line and an over-cap appendix still degrade;
-#     MAX_PHYSICAL=9 is the cap boundary that arm 28s pins as inclusive (≤, not <).
-# The placeholder uses an em dash (U+2014) — not a hyphen. A hyphen here fails 28b.
-if should_run "pr-ready-merge-digest-shape"; then
-begin_case pr-ready-merge-digest-shape
-
-D="$PRD/scripts/digest.sh"
-DG="$SCRATCH/digest"; mkdir -p "$DG"
-
-[[ -x "$D" ]] || fail "28: $D missing or not executable — Phase 4 chmod +x skipped"
-bash -n "$D" 2>/dev/null || fail "28: digest.sh is not valid bash"
-
-LABELS=( '**What changed:**' '**Why:**' '**Watch:**' '**Machine-authored fixes:**' )
-
-# --- 28a: well-formed digest extracts verbatim ---
-FIX="$DG/a.md"
-cat > "$FIX" <<'FIX_A'
-Plan fidelity: the diff matches the plan.
-
-PASS
-
-## DIGEST
-**What changed:** Added a four-line merge digest to the pr-ready sticky comment.
-**Why:** Prose and one new script; no runtime behavior on the PR itself changes.
-**Watch:** .claude/review-shared/** and bin/test-post-plan-fleet.
-**Machine-authored fixes:** Digest text is model-authored and unverified against the diff.
-FIX_A
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28a: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28a: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28a: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'Added a four-line merge digest' <<<"$out" || fail "28a: body text not preserved verbatim"
-grep -qF 'unavailable' <<<"$out" && fail "28a: placeholder emitted for a valid digest"
-grep -qxF 'PASS' <<<"$out" && fail "28a: verdict word leaked into digest output"
-
-# --- 28b: no DIGEST section → 4 unavailable lines ---
-FIX="$DG/b.md"
-cat > "$FIX" <<'FIX_B'
-Plan fidelity: the diff matches the plan.
-
-PASS
-FIX_B
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28b: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28b: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28b: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'Plan fidelity' <<<"$out" && fail "28b: file content leaked into degrade output"
-
-# --- 28c: 3-line DIGEST degrades wholly (not partially) ---
-FIX="$DG/c.md"
-cat > "$FIX" <<'FIX_C'
-PASS
-
-## DIGEST
-
-**What changed:** Something.
-**Why:** Reasons.
-**Watch:** Small.
-FIX_C
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28c: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28c: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28c: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'Something.' <<<"$out" && fail "28c: partial digest emitted — first 3 lines kept real text, last one placeholdered"
-
-# --- 28d: label drift → all 4 unavailable ---
-FIX="$DG/d.md"
-cat > "$FIX" <<'FIX_D'
-PASS
-
-## DIGEST
-**What changed:** Something.
-**Why this is safe:** Drift.
-**Watch:** nothing specific.
-**Machine-authored fixes:** none.
-FIX_D
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28d: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28d: expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28d: line $((i+1)) not a placeholder: $line"
-done
-
-# --- 28e: absent and empty file ---
-out=$(bash "$D" "$DG/nope.md" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28e: absent file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: absent file expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: absent: line $((i+1)) not a placeholder"
-done
-: > "$DG/empty.md"
-out=$(bash "$D" "$DG/empty.md" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28e: empty file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: empty file expected 4 lines"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: empty: line $((i+1)) not a placeholder"
-done
-
-# --- 28f: missing argument → STOP + exit 1 ---
-out=$(bash "$D" 2>&1); rc=$?
-[[ $rc -eq 1 ]] || fail "28f: missing arg rc=$rc (expected 1)"
-grep -qF 'STOP:' <<<"$out" || fail "28f: missing arg: expected STOP: in output"
-
-# --- 28g: assembled-body ordering ---
-BODY="$DG/body.md"
-{ printf '### Plan fidelity\nPASS\n\n### Merge digest\n%s\n\n### Remediation\nnone\n\n<!-- pr-ready-verdict -->\n' "${out2-}"; } > "$BODY"
-# Use fixture A output for the digest lines
-out_a=$(bash "$D" "$DG/a.md" 2>&1)
-{ printf '`covers head 8ec4cd648189 \xc2\xb7 master d9e4478d64a9 \xc2\xb7 written 2026-09-06T22:04Z`\n\n### Plan fidelity\nPASS\n\n### Merge digest\n%s\n\n### Remediation\nnone\n\n<!-- pr-ready-verdict -->\n' "$out_a"; } > "$BODY"
-n_fid=$(grep -n '^### Plan fidelity' "$BODY" | head -1 | cut -d: -f1)
-n_dig=$(grep -n '^### Merge digest' "$BODY" | head -1 | cut -d: -f1)
-n_rem=$(grep -n '^### Remediation' "$BODY" | head -1 | cut -d: -f1)
-[[ $n_fid -lt $n_dig ]] || fail "28g: ### Plan fidelity must precede ### Merge digest"
-[[ $n_dig -lt $n_rem ]] || fail "28g: ### Merge digest must precede ### Remediation"
-n_dig_count=$(grep -c '^### Merge digest' "$BODY" || true)
-[[ $n_dig_count -eq 1 ]] || fail "28g: expected exactly 1 ### Merge digest, got $n_dig_count"
-[[ "$(tail -1 "$BODY")" == '<!-- pr-ready-verdict -->' ]] || fail "28g: <!-- pr-ready-verdict --> must be last line"
-[[ $(grep -c '^<!-- pr-ready-verdict -->$' "$BODY" || true) -eq 1 ]] || fail "28g: expected exactly 1 marker"
-
-# --- 28m: provenance line is the body's first line, above every heading ---
-# It must sit above the first `### ` heading, never in or after the digest block:
-# bin/digest-dm-build's _digest_labels folds any line lacking a `**Label:**` prefix onto the
-# preceding label's value, so a provenance line inside that block corrupts the digest parse.
-grep -qE '^`covers head [0-9a-f]{12} [^ ]+ master [0-9a-f]{12} [^ ]+ written [0-9T:Z-]+`$' < <(head -1 "$BODY") \
-  || fail "28m: first body line is not the provenance line: $(head -1 "$BODY")"
-n_prov=$(grep -c '^`covers head ' "$BODY" || true)
-[[ $n_prov -eq 1 ]] || fail "28m: expected exactly 1 provenance line, got $n_prov"
-n_prov_line=$(grep -n '^`covers head ' "$BODY" | head -1 | cut -d: -f1)
-n_first_head=$(grep -n '^#' "$BODY" | head -1 | cut -d: -f1)
-[[ $n_prov_line -lt $n_first_head ]] || fail "28m: provenance line must precede the first heading"
-# The digest block must still fold to exactly the four labels with the provenance line present.
-n_lbl=$(sed -n '/^### Merge digest/,/^### /p' "$BODY" | grep -c '^\*\*[^*]*:\*\*' || true)
-[[ $n_lbl -eq 4 ]] || fail "28m: digest block folds to $n_lbl labels, expected 4"
-
-# --- 28i: _plan-fidelity-review.md prose pins ---
-f="$PRD/_plan-fidelity-review.md"
-grep -qF '## DIGEST' "$f" || fail "28i: ## DIGEST missing from _plan-fidelity-review.md"
-grep -qF 'descriptive, never a verdict' "$f" || fail "28i: 'descriptive, never a verdict' missing from _plan-fidelity-review.md"
-
-# --- 28j: _phase7-verdict.md prose pins ---
-f="$PRD/_phase7-verdict.md"
-grep -qF 'scripts/digest.sh' "$f" || fail "28j: digest.sh materialise line missing from _phase7-verdict.md"
-n_merge=$(grep -c '### Merge digest' "$f" || true)
-[[ $n_merge -eq 4 ]] || fail "28j: expected exactly 4 '### Merge digest' in _phase7-verdict.md, got $n_merge"
-grep -qF '**What changed:**' "$f" || fail "28j: **What changed:** missing from _phase7-verdict.md"
-grep -qF '**Why:**' "$f" || fail "28j: **Why:** missing from _phase7-verdict.md"
-grep -qF '**Watch:**' "$f" || fail "28j: **Watch:** missing from _phase7-verdict.md"
-grep -qF '**Touches:**' "$f" && fail "28j: dropped **Touches:** row is back in _phase7-verdict.md"
-grep -qF '**Machine-authored fixes:**' "$f" || fail "28j: **Machine-authored fixes:** missing from _phase7-verdict.md"
-grep -qF 'a stable-shaped degraded block is' "$f" || fail "28j: degraded-block clause missing from _phase7-verdict.md"
-grep -qF 'covers head <SHORT_HEAD_SHA>' "$f" || fail "28j: provenance-line template missing from _phase7-verdict.md"
-grep -qF 'the second line of the body' "$f" || fail "28j: provenance placement clause missing from _phase7-verdict.md"
-grep -qF '_digest_labels' "$f" || fail "28j: _digest_labels rationale missing from _phase7-verdict.md"
-grep -qF 'git rev-parse --short=12 HEAD' "$f" || fail "28j: provenance capture command missing from _phase7-verdict.md"
-lv=$(grep -m1 -oE '^last_verified: [0-9-]+' "$f" | cut -d' ' -f2); [[ "$lv" > "2026-09-05" ]] || fail "28j: last_verified not bumped in _phase7-verdict.md (got $lv)"
-
-# --- 28t: harness/fidelity.py cites no stale review-shared path ---------------
-# The voice-contract Read instruction left with the plan-fidelity prompt (ADR-0328).
-f="tools/postplan-harness/harness/fidelity.py"
-grep -qF '.claude/skills/review-shared/' "$f" \
-    && fail "28t: fidelity.py cites the non-existent .claude/skills/review-shared/ path"
-
-# --- 28l: trailing space on ## DIGEST heading is normalised, not degraded ---
-FIX="$DG/l.md"
-printf 'READY\n## DIGEST \n**What changed:** trailing-space fix\n**Why:** grep and awk agree\n**Watch:** nothing specific\n**Machine-authored fixes:** none\n' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28l: rc=$rc (expected 0) — trailing-space heading degraded"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28l: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-grep -qF 'unavailable' <<<"$out" && fail "28l: trailing-space heading produced unavailable placeholder: $out" || true
-
-# --- 28n: #2218 shape — 5 physical lines, one continuation, tolerates ---
-FIX="$DG/n.md"
-printf '%s\n' '## DIGEST' \
-  '**What changed:** Tolerate wrapped continuation lines in the digest parser.' \
-  '**Why:** The Phase 6 reviewer wrapped one label onto a second physical line,' \
-  'which the parser counted as a sixth record and degraded the whole digest.' \
-  '**Watch:** Nothing user-facing; dev tooling only.' \
-  '**Machine-authored fixes:** none' \
-  > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28n: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28n: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28n: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28n: placeholder emitted for a valid wrapped digest"
-grep -qF '**Why:** The Phase 6 reviewer wrapped one label onto a second physical line, which the parser counted as a sixth record and degraded the whole digest.' <<<"$out" || fail "28n: joined **Why:** value not found — fold did not attach both halves"
-line3=$(printf '%s\n' "$out" | sed -n '3p')
-[[ "$line3" == '**Watch:** Nothing user-facing; dev tooling only.' ]] || fail "28n: output line 3 is not the unmodified **Watch:** line — fold cascaded: $line3"
-
-# --- 28o: stray 5th line that is a label still degrades ---
-FIX="$DG/o.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' \
-  '**What changed:** duplicate line.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28o: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28o: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28o: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'malformed' <<<"$out" || fail "28o: degrade reason does not contain 'malformed'"
-grep -qF 'duplicate line' <<<"$out" && fail "28o: stray label content leaked into output"
-
-# --- 28p: 6 physical lines, two continuations, both tolerated ---
-FIX="$DG/p.md"
-printf '%s\n' '## DIGEST' \
-  '**What changed:** Added a fold step to the digest parser and six new harness' \
-  'arms covering wrapped values.' '**Why:** Reasons.' '**Watch:** nothing specific.' \
-  '**Machine-authored fixes:** the local-gate fixer and' 'the conformance fixer.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28p: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28p: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28p: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28p: placeholder emitted for a valid two-continuation digest"
-grep -qF '**What changed:** Added a fold step to the digest parser and six new harness arms covering wrapped values.' <<<"$out" || fail "28p: first joined sentence not found"
-grep -qF '**Machine-authored fixes:** the local-gate fixer and the conformance fixer.' <<<"$out" || fail "28p: second joined sentence not found"
-
-# --- 28q: over physical-line cap (11 physical) degrades, appendix not published ---
-FIX="$DG/q.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
-for i in 1 2 3 4 5 6 7; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28q: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28q: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28q: line $((i+1)) not a placeholder: $line"
-done
-grep -qF 'physical lines' <<<"$out" || fail "28q: degrade reason does not contain 'physical lines'"
-grep -qF 'Appendix' <<<"$out" && fail "28q: appendix content leaked into output"
-
-# --- 28r: indented continuation normalizes; pre-label noise dropped ---
-FIX="$DG/r.md"
-printf '%s\n' '## DIGEST' 'Reviewer preamble.' '**What changed:** Something.' \
-  '**Why:** Reasons.' '**Watch:** first half' '  second half' \
-  '**Machine-authored fixes:** none.' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28r: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28r: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28r: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28r: placeholder emitted for a valid digest with preamble"
-grep -qF '**Watch:** first half second half' <<<"$out" || fail "28r: indented continuation not normalized to single space at seam"
-grep -qF 'Reviewer preamble' <<<"$out" && fail "28r: pre-label noise leaked into output"
-
-# --- 28s: boundary — exactly 9 physical lines still tolerates ---
-FIX="$DG/s.md"
-printf '%s\n' '## DIGEST' '**What changed:** alpha' 'one' '**Why:** beta' 'two' \
-  '**Watch:** gamma' 'three' \
-  '**Machine-authored fixes:** epsilon' 'four' 'five' > "$FIX"
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28s: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28s: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3; do
-  line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
-  [[ "$line" == "${LABELS[$i]}"* ]] || fail "28s: line $((i+1)) does not start with ${LABELS[$i]}"
-done
-grep -qF 'unavailable' <<<"$out" && fail "28s: placeholder emitted at the cap boundary (9 physical lines)"
-grep -qF '**Machine-authored fixes:** epsilon four five' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
-
-# --- 28t: 4 labels + 6 appendix paragraphs = 10 physical lines degrades (cap is 9) ---
-FIX="$DG/t.md"
-printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
-for i in 1 2 3 4 5 6; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
-out=$(bash "$D" "$FIX" 2>&1); rc=$?
-[[ $rc -eq 0 ]] || fail "28t: rc=$rc (expected 0)"
-grep -qF 'physical lines' <<<"$out" || fail "28t: 10 physical lines did not degrade (cap not 9)"
-grep -qF 'Appendix' <<<"$out" && fail "28t: appendix content leaked into output"
-
-end_case pr-ready-merge-digest-shape
-fi
-# === Marker-parse and prose-pin cases (skill slice, 28–38) ===============================
-_PRD="$SCRIPT_DIR/../.claude/review-shared"
-_VM_PR=8801
-TMP_LOGS+=("/tmp/pr-ready-holdsout-${_VM_PR}.txt")
-
-# --- case 35: no-command-substitution-after-worktree -------------------------------------
-if should_run "no-command-substitution-after-worktree"; then
-begin_case
-for _f in "$_PRD"/_phase*.md; do
-    _enter_line="$(grep -n 'EnterWorktree' "$_f" | head -1 | cut -d: -f1)"
-    [[ -n "$_enter_line" ]] || continue
-    _range_end="${_enter_line:-$}"
-    _hits="$(sed -n "1,${_range_end}p" "$_f" \
-        | awk '/^```/{b=!b;next}!b' \
-        | grep -Ec '\$\(|<\(')" || true
-    [[ "$_hits" -eq 0 ]] \
-        || fail "no-command-substitution-after-worktree: $(basename "$_f") has $_hits command-substitution(s) in prose before EnterWorktree"
-done
-end_case no-command-substitution-after-worktree
-fi
-
-# --- case 36: phase3-holds-tee-pin -------------------------------------------------------
-if should_run "phase3-holds-tee-pin"; then
-begin_case
-_P7="$_PRD/_phase7-verdict.md"
-grep -qF '| tee /tmp/pr-ready-holdsout-' "$_P7" \
-    || fail "phase3-holds-tee-pin: holds.sh invocation missing tee to /tmp/pr-ready-holdsout-"
-grep -qF 'prints exactly six labelled lines' "$_P7" \
-    || fail "phase3-holds-tee-pin: 'prints exactly six labelled lines' constraint removed"
-end_case phase3-holds-tee-pin
-fi
-
-if should_run "phase3-terminator-shasum"; then
-begin_case
-_term_line38="$(grep -n '^[0-9]\+\. \*\*STOP — hard terminator' "$_PRD/_phase7-verdict.md" | head -1 | cut -d: -f1)"
-[[ -n "$_term_line38" ]] \
-    || fail "phase3-terminator-shasum: could not locate STOP hard terminator in _phase7-verdict.md"
-grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' < <(sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' \
-    | shasum) \
-    || fail "phase3-terminator-shasum: STOP hard terminator content changed — update the pin if intentional"
-end_case phase3-terminator-shasum
+end_case review-shared-live-file-pins
 fi
 
 # --- cases pr-ready-collapse-guard-* (8 arms) --------------------------------------------
@@ -3024,36 +2441,6 @@ grep -q 'PRIOR-COLLAPSE-DETECTED' <<<"$_out" \
 end_case pr-ready-collapse-guard-meta-arm
 fi
 
-# --- case pr-ready-terminator-still-forbids ----------------------------------------------
-# Pins the six hard-stop clauses in _phase7-verdict.md; dropping any one makes this fail.
-if should_run "pr-ready-terminator-still-forbids"; then
-begin_case
-grep -qF 'No merge' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No merge' absent from _phase7-verdict.md"
-grep -qF 'No auto-merge arming' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No auto-merge arming' absent from _phase7-verdict.md"
-grep -qF 'No `/post-plan` chain' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No /post-plan chain' absent from _phase7-verdict.md"
-grep -qF 'No worktree teardown' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No worktree teardown' absent from _phase7-verdict.md"
-grep -qF 'No second comment' "$PRD/_phase7-verdict.md" \
-  || fail "pr-ready-terminator-still-forbids: 'No second comment' absent from _phase7-verdict.md"
-end_case pr-ready-terminator-still-forbids
-fi
-
-# --- case pr-ready-review-coverage-marker ------------------------------------------------
-# Pins the coverage-marker idiom in _plan-fidelity-review.md.
-if should_run "pr-ready-review-coverage-marker"; then
-begin_case
-grep -qF 'REVIEW-COVERAGE: NONE' "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: 'REVIEW-COVERAGE: NONE' absent from _plan-fidelity-review.md"
-grep -qF 'REVIEW-COVERAGE: CURRENT' "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: 'REVIEW-COVERAGE: CURRENT' absent from _plan-fidelity-review.md"
-grep -qF "never as the file's last line" "$PRD/_plan-fidelity-review.md" \
-  || fail "pr-ready-review-coverage-marker: \"never as the file's last line\" absent from _plan-fidelity-review.md"
-end_case pr-ready-review-coverage-marker
-fi
-
 
 # --- case pr-ready-phase67-no-substitution -----------------------------------------------
 # Pins that the review-shared scripts used in manual testing are executable.
@@ -3172,15 +2559,18 @@ end_case pr-ready-tick-zero-pass-no-edit
 fi
 
 # --- skip-review companion assertions (rows 24-29) ---------------------------------------
-# These rows assert contracts between skip-review.sh and digest.sh in review-shared.
+# These rows assert contracts between skip-review.sh and the harness that writes the sticky.
 
 PRD_SR="$SCRIPT_DIR/../.claude/review-shared"
 if should_run "skip-review-companion-assertions"; then
 begin_case
-# Row 24e: label-list identity — four labels in skip-review.sh match digest.sh.
+# Row 24e: label-list identity. The four labels in skip-review.sh match the live
+# producer, LABELS in tools/postplan-harness/harness/fidelity.py.
 SKIP_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/skip-review.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
-DIGEST_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/digest.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
-[ "$SKIP_LABELS" = "$DIGEST_LABELS" ] || fail "LABELS in skip-review.sh and digest.sh diverge"
+HARNESS_LABELS="$(cd "$SCRIPT_DIR/../tools/postplan-harness" \
+  && python3 -c 'from harness.fidelity import LABELS; print("\n".join(LABELS))' | sort)"
+[ "$(grep -c . <<< "$HARNESS_LABELS")" -eq 4 ] || fail "fidelity.LABELS did not yield four labels"
+[ "$SKIP_LABELS" = "$HARNESS_LABELS" ] || fail "LABELS in skip-review.sh and harness/fidelity.py diverge"
 # Row 24f: test-review-shared-skip help span is not truncated (a bare '#' inside would shorten it).
 HELP_SPAN="$(sed -n '/^# Usage:/,/^#$/p' "$(dirname "$0")/test-review-shared-skip")"
 SPAN_LINES="$(printf '%s\n' "$HELP_SPAN" | wc -l | tr -d ' ')"
@@ -3195,9 +2585,6 @@ begin_case
 grep -qF -- '--delta' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh missing --delta flag"
 # Row 30b: skip-review.sh emits DELTA-STATUS output token.
 grep -qF 'DELTA-STATUS' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh missing DELTA-STATUS token"
-# Row 30e: _phase7-verdict.md still carries the Reviewed-tree contract string (skip-review.sh match target).
-grep -qF '**Reviewed tree:**' "$PRD_SR/_phase7-verdict.md" \
-    || fail "_phase7-verdict.md missing Reviewed-tree contract line (skip-review.sh match target)"
 end_case "skip-review-delta-row 30"
 fi
 
@@ -3352,7 +2739,7 @@ cat > "$ROD/bin/gh" <<'GH_EOF'
 cat "${RO_GH_JSON:?}"
 GH_EOF
 chmod +x "$ROD/bin/gh"
-# Real stickies end with the marker (_phase7-verdict.md); the gh path only counts that shape.
+# Real stickies end with the marker (compose_sticky in harness/fidelity.py); the gh path only counts that shape.
 ro_sticky_last() { printf '**Reviewed tree:** %s\n### Plan-fidelity verdict\nprose\n%s\nREADY\n<!-- pr-ready-verdict -->\n' "$1" "$2"; }
 ro_json() { jq -n --arg a "${1:-}" --arg b "${2:-}" '{comments: ([$a,$b] | map(select(. != "")) | map({authorAssociation: "OWNER", body: .}))}' > "$ROD/gh.json"; }
 ro_gh() { PATH="$ROD/bin:$PATH" RO_GH_JSON="$ROD/gh.json" PRN_LOG="$ROD/fired.log" REVIEW_OWED_PR_REVIEW_NOW="$ROD/bin/prn" bash "$RO" 123 --current-tree "$T1" 2>/dev/null | tail -1; }
@@ -3904,14 +3291,6 @@ else
     # The same push does not lift a hold.
     _ci_wait_arm 65v "$_SHA_A" "$_pages" "$_held_line$_off_line$_wait_line"
     _ci_wait_loud 65v 'arm: HELD PR #1: 1 important finding'
-    # A red-CI rescue works on a PR an earlier run held, and writes no arm line while it waits.
-    _rescue_line='[11:39:00] phase2 red-ci-rescue: prior hold {ui-paths} is owner-only or human-only; rebasing, no review\n'
-    _ci_wait_arm 65ra "$_SHA_A" "$_pages" "$_rescue_line$_wait_line"
-    _ci_wait_loud 65ra 'phase2 red-ci-rescue: prior hold {ui-paths}'
-    # Once the rescue has armed the PR, a later wait is a plain one.
-    _cw_view="$_auto_on" _ci_wait_arm 65rb "$_SHA_A" "$_pages" \
-        "$_rescue_line"'[11:40:40] arm: ARMED PR #1 on review verdict READY (red-CI rescue interdiff review)\n'"$_wait_line"
-    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65rb: a rescue that armed the PR must stay out of #errors"
     end_case runner-timeout-ci-wait-armed-stays-quiet
     fi
 
@@ -4285,40 +3664,30 @@ clear_live_labels; clean_slots
 end_case wait-survives-killed-sleep
 fi
 
-# --- ceiling-covers-holdrepeat-fix --------------------------------------------------------
-# The default CEILING_SECS must cover a slot held for a first post-plan-now pass plus the
-# holdrepeat fix, and the fix timeout must cover postplan-fix's session plus one re-fire.
-# The runner must read the same values from its header, so the two cannot drift.
-if should_run "ceiling-covers-holdrepeat-fix"; then
+# --- ceiling-covers-conflict-fix ----------------------------------------------------------
+# The default CEILING_SECS must cover a slot held for a first post-plan-now pass, the conflict
+# fix and the re-fire. The runner must read the same value from its header.
+if should_run "ceiling-covers-conflict-fix"; then
 begin_case
-_ceil="$(env -u POST_PLAN_FLEET_CEILING bash -c 'eval "$(sed -n "/^PPN_TIMEOUT_SECS=/,/^CEILING_SECS=/p" "$1")"; printf "%s %s %s %s %s\n" "${PPN_TIMEOUT_SECS:-}" "${HR_FIX_TIMEOUT_SECS:-}" "${CEILING_SECS:-}" "${CF_FIX_TIMEOUT_SECS:-}" "${CEILING_MARGIN_SECS:-}"' _ "$DRIVER")"
-read -r _c_ppn _c_hr _c_ceil _c_cf _c_margin <<< "$_ceil"
-_c_sess="$(sed -n 's/.*readonly HR_TIMEOUT_SECS=\([0-9]*\).*/\1/p' "$SCRIPT_DIR/postplan-fix")"
-if [[ -z "$_c_ppn" || -z "$_c_hr" || -z "$_c_ceil" || -z "$_c_sess" || -z "$_c_cf" || -z "$_c_margin" ]]; then
-    fail "ceiling-covers-holdrepeat-fix: could not read the timeouts (got '$_ceil', session '$_c_sess')"
+_ceil="$(env -u POST_PLAN_FLEET_CEILING bash -c 'eval "$(sed -n "/^PPN_TIMEOUT_SECS=/,/^CEILING_SECS=/p" "$1")"; printf "%s %s %s %s\n" "${PPN_TIMEOUT_SECS:-}" "${CEILING_SECS:-}" "${CF_FIX_TIMEOUT_SECS:-}" "${CEILING_MARGIN_SECS:-}"' _ "$DRIVER")"
+read -r _c_ppn _c_ceil _c_cf _c_margin <<< "$_ceil"
+if [[ -z "$_c_ppn" || -z "$_c_ceil" || -z "$_c_cf" || -z "$_c_margin" ]]; then
+    fail "ceiling-covers-conflict-fix: could not read the timeouts (got '$_ceil')"
 else
-    [[ $_c_ceil -ge $((_c_ppn + _c_hr)) ]] \
-        || fail "ceiling-covers-holdrepeat-fix: CEILING_SECS $_c_ceil < first pass $_c_ppn + fix $_c_hr"
-    [[ $_c_hr -ge $((_c_sess + _c_ppn)) ]] \
-        || fail "ceiling-covers-holdrepeat-fix: fix timeout $_c_hr < session $_c_sess + re-fire $_c_ppn"
     [[ $_c_ceil -ge $((_c_ppn + _c_cf + _c_ppn + _c_margin)) ]] \
-        || fail "ceiling-covers-holdrepeat-fix: CEILING_SECS $_c_ceil < first pass $_c_ppn + conflict fix $_c_cf + re-fire $_c_ppn + margin $_c_margin"
+        || fail "ceiling-covers-conflict-fix: CEILING_SECS $_c_ceil < first pass $_c_ppn + conflict fix $_c_cf + re-fire $_c_ppn + margin $_c_margin"
 fi
 clean_slots
 rm -f /tmp/post-plan-fleet-runner-1901.sh
 POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 >/dev/null 2>&1
 grep -qxF "PPN_TIMEOUT_SECS=$_c_ppn" /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "ceiling-covers-holdrepeat-fix: runner header lacks PPN_TIMEOUT_SECS=$_c_ppn"
-grep -qxF "HR_FIX_TIMEOUT_SECS=$_c_hr" /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "ceiling-covers-holdrepeat-fix: runner header lacks HR_FIX_TIMEOUT_SECS=$_c_hr"
-grep -qF 'run_timed "$HR_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --holdrepeat' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "ceiling-covers-holdrepeat-fix: runner fix line does not use HR_FIX_TIMEOUT_SECS"
+    || fail "ceiling-covers-conflict-fix: runner header lacks PPN_TIMEOUT_SECS=$_c_ppn"
 # The runner heredoc is quoted, so the stop-relay block reaches the runner unexpanded.
 grep -qF 'for p in $(jobs -p); do kill -TERM "$p"' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
-    || fail "ceiling-covers-holdrepeat-fix: runner stop-relay block is missing or was expanded"
+    || fail "ceiling-covers-conflict-fix: runner stop-relay block is missing or was expanded"
 rm -f /tmp/post-plan-fleet-runner-1901.sh
 clean_slots
-end_case ceiling-covers-holdrepeat-fix
+end_case ceiling-covers-conflict-fix
 fi
 
 # --- pr-list-fires-each ------------------------------------------------------------------
@@ -4415,7 +3784,7 @@ fi
 
 # --- case: fleet-outcome-line ------------------------------------------------------------
 # Each run writes one `post-plan-fleet: outcome=<word>` line that bin/pr-cycle counts, plus a
-# `post-plan-fleet: reason=<short>` line. Words: shipped, held, declined, paused, conflict,
+# `post-plan-fleet: reason=<short>` line. Words: shipped, held, paused, conflict,
 # failed, and timed-out (rc 124).
 _outcome_of() { grep -m1 '^post-plan-fleet: outcome=' "$_DM_LOG" 2>/dev/null | cut -d= -f2; }
 _reason_of() { grep -m1 '^post-plan-fleet: reason=' "$_DM_LOG" 2>/dev/null | cut -d= -f2-; }
@@ -4433,9 +3802,6 @@ _dm_result_case 93 'RESULT: post-plan BLOCKED terminal=failed' <<< '{"terminal":
 # An unparseable result.json falls back to the RESULT: line.
 _dm_result_case 94 'RESULT: post-plan complete terminal=shipped-held' <<< 'not json'
 [[ "$(_outcome_of)" == held ]] || fail "fleet-outcome-line: RESULT-line fallback gave '$(_outcome_of)'"
-_dm_result_case 95 'RESULT: post-plan DECLINED — held twice on the same reason and nothing changed since; rerun with FORCE=1' <<< '{}'
-[[ "$(_outcome_of)" == declined ]] || fail "fleet-outcome-line: DECLINED gave '$(_outcome_of)'"
-[[ "$(_reason_of)" == holdrepeat ]] || fail "fleet-outcome-line: DECLINED reason '$(_reason_of)'"
 _dm_result_case 96 'RESULT: post-plan PAUSED at retrospective (usage gate); resumes automatically' <<< '{}'
 [[ "$(_outcome_of)" == paused ]] || fail "fleet-outcome-line: PAUSED gave '$(_outcome_of)'"
 [[ "$(_reason_of)" == usage-gate ]] || fail "fleet-outcome-line: PAUSED reason '$(_reason_of)'"
@@ -4491,7 +3857,7 @@ grep -q 'TIMED OUT' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line: rc 124 DM lacks TIMED OUT ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 _dm_result_case 105 'RESULT: post-plan REBASED — terminal=rebased-held PR #2803; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed.' <<< '{"terminal": "rebased-held"}'
 [[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line: rebased-held gave '$(_outcome_of)'"
-[[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line: rebased-held reason '$(_reason_of)'"
+[[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line: rebased-held reason '$(_reason_of)'"
 grep -qF 'REBASED (still held)' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line: rebased-held DM lacks REBASED ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 _dm_result_case 106 'RESULT: post-plan REBASED — terminal=rebased-held PR #2804; nothing to merge; held for a human (prior hold 7); no review run, auto-merge not armed.' <<< 'not json'
@@ -4501,39 +3867,34 @@ grep -qF 'REBASED (still held)' "$_DM_CAPTURE" 2>/dev/null \
 end_case fleet-outcome-line
 fi
 
-# --- case: fleet-outcome-line-red-ci -----------------------------------------------------
-# A rebased-held RESULT carrying `red-CI rescue:` gets reason red-ci-rescue; the plain
-# rebased-held line keeps reason rebase-only.
-if should_run "fleet-outcome-line-red-ci"; then
+# --- case: fleet-outcome-line-rebased ----------------------------------------------------
+# A rebased-held RESULT is the thread rescue's terminal, so its ledger reason is thread-rescue,
+# or thread-rescue-retry when the thread query failed.
+if should_run "fleet-outcome-line-rebased"; then
 begin_case
-_dm_result_case 107 'RESULT: post-plan REBASED — terminal=rebased-held PR #2805; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed. red-CI rescue: ci-fixed; ci-fix pushed 2 unreviewed commits.' <<< '{"terminal": "rebased-held"}'
-[[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: gave '$(_outcome_of)'"
-[[ "$(_reason_of)" == red-ci-rescue ]] || fail "fleet-outcome-line-red-ci: reason '$(_reason_of)'"
-_dm_result_case 108 'RESULT: post-plan REBASED — terminal=rebased-held PR #2806; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed.' <<< '{"terminal": "rebased-held"}'
-[[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: plain gave '$(_outcome_of)'"
-[[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line-red-ci: plain reason '$(_reason_of)'"
 _dm_result_case 115 'RESULT: post-plan REBASED — terminal=rebased-held PR #2807; thread rescue: held-for-owner; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
-[[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line-red-ci: thread reason '$(_reason_of)'"
+[[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-rebased: gave '$(_outcome_of)'"
+[[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line-rebased: thread reason '$(_reason_of)'"
 grep -qF 'THREAD RESCUE: held-for-owner' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "fleet-outcome-line-red-ci: thread DM lacks its outcome ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    || fail "fleet-outcome-line-rebased: thread DM lacks its outcome ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 grep -qF 'open for you' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "fleet-outcome-line-red-ci: thread DM does not name the held threads"
+    || fail "fleet-outcome-line-rebased: thread DM does not name the held threads"
 grep -qF 'merged master' "$_DM_CAPTURE" 2>/dev/null \
-    && fail "fleet-outcome-line-red-ci: thread DM claims a master merge"
+    && fail "fleet-outcome-line-rebased: thread DM claims a master merge"
 _dm_result_case 116 'RESULT: post-plan REBASED — terminal=rebased-held PR #2808; thread rescue: push-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "fleet-outcome-line-red-ci: push-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    || fail "fleet-outcome-line-rebased: push-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 _dm_result_case 117 'RESULT: post-plan REBASED — terminal=rebased-held PR #2809; thread rescue: partial-push; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 grep -qF 'then a later push failed' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "fleet-outcome-line-red-ci: partial-push DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    || fail "fleet-outcome-line-rebased: partial-push DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
-    && fail "fleet-outcome-line-red-ci: partial-push DM says nothing was pushed"
+    && fail "fleet-outcome-line-rebased: partial-push DM says nothing was pushed"
 _dm_result_case 118 'RESULT: post-plan REBASED — terminal=rebased-held PR #2810; thread rescue: fix-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 grep -qF 'thread fixer failed' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "fleet-outcome-line-red-ci: fix-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    || fail "fleet-outcome-line-rebased: fix-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 _dm_result_case 119 'RESULT: post-plan REBASED — terminal=rebased-held PR #2811; thread rescue: not-eligible: thread query failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
-[[ "$(_reason_of)" == thread-rescue-retry ]] || fail "fleet-outcome-line-red-ci: query-failed reason '$(_reason_of)'"
-end_case fleet-outcome-line-red-ci
+[[ "$(_reason_of)" == thread-rescue-retry ]] || fail "fleet-outcome-line-rebased: query-failed reason '$(_reason_of)'"
+end_case fleet-outcome-line-rebased
 fi
 
 # --- case: fleet-outcome-prefire ----------------------------------------------------------
@@ -4590,324 +3951,8 @@ _pf_run 6 "echo 'post-plan-now: another post-plan run holds the worktree lock' >
 end_case fleet-outcome-prefire
 fi
 
-# --- case: declined-dm ------------------------------------------------------------------
-# A hold-repeat decline reads DECLINED in the DM, whether it arrives as rc=0 (harness) or
-# rc=8 (bin/post-plan-now). It never reads "unconfirmed" and never offers bin/postplan-fix.
-# The outcome=/reason= log lines stay what bin/pr-cycle counts.
-if should_run "declined-dm"; then
-begin_case
-_declined_dm_ok() {  # $1 = label
-    [[ -f "$_DM_CAPTURE" ]] || fail "declined-dm/$1: no DM sent"
-    grep -qF 'DECLINED' "$_DM_CAPTURE" 2>/dev/null \
-        || fail "declined-dm/$1: DM lacks DECLINED ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-    ! grep -qF 'unconfirmed' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/$1: DM still says unconfirmed"
-    ! grep -qF 'runner exited' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/$1: DM says runner exited"
-    ! grep -qF 'postplan-fix' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/$1: DM offers postplan-fix"
-    [[ "$(_outcome_of)" == declined ]] || fail "declined-dm/$1: outcome '$(_outcome_of)'"
-    [[ "$(_reason_of)" == holdrepeat ]] || fail "declined-dm/$1: reason '$(_reason_of)'"
-    [[ "$(grep -c '^post-plan-fleet: outcome=' "$_DM_LOG")" == 1 ]] \
-        || fail "declined-dm/$1: want exactly one outcome= line"
-}
-# 107: harness wording, rc=0 (the "unconfirmed" DM seen in #dev). The terminal= prefix is stripped.
-_dm_result_case 107 'RESULT: post-plan DECLINED — terminal=hold-repeat-declined; declined: same hold as last run (missing files: a.md), no tokens spent. Fix the missing files or re-run bin/post-plan-now --force.' <<< '{}'
-_declined_dm_ok 107
-grep -qF 'same hold as last run (missing files: a.md)' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "declined-dm/107: DM lacks the reason from the RESULT line"
-grep -qF -- '--force' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/107: DM lacks the --force hint"
-! grep -qF 'terminal=hold-repeat-declined' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "declined-dm/107: DM kept the terminal= prefix"
-# 108: bin/post-plan-now wording, stub exits 8 (post-plan-now's own decline exit code).
-_dm_result_case 108 'RESULT: post-plan DECLINED — held twice on the same reason and nothing changed since; no tokens spent, no PR change. Override: bin/post-plan-now --force' 8 <<< '{}'
-_declined_dm_ok 108
-grep -qF -- '--force' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/108: rc=8 DM lacks the --force hint"
-# 109: a >200-char reason is cut. After the prefix strips, 33 chars of reason text precede the
-# x run, so at most 167 x survive a 200-char cut, and the trailing hint is gone.
-_xs="$(printf 'x%.0s' {1..300})"
-_dm_result_case 109 "RESULT: post-plan DECLINED — terminal=hold-repeat-declined; declined: same hold as last run (${_xs}), no tokens spent. Fix the missing files or re-run bin/post-plan-now --force." <<< '{}'
-_declined_dm_ok 109
-grep -qE 'x{100}' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/109: long reason was dropped, not cut"
-! grep -qE 'x{168}' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/109: reason not cut at 200 chars"
-! grep -qF 'Fix the missing files' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/109: tail past 200 chars survived"
-# 110: a STOP: line keeps priority over a decline.
-_dm_result_case 110 $'STOP: need a human decision on the schema\nRESULT: post-plan DECLINED — held twice on the same reason and nothing changed since; no tokens spent, no PR change. Override: bin/post-plan-now --force' <<< '{}'
-grep -qF 'STOPPED' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "declined-dm/110: STOP: line did not win ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -qF 'DECLINED (same hold' "$_DM_CAPTURE" 2>/dev/null || fail "declined-dm/110: decline overrode STOP:"
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
-end_case declined-dm
-fi
-
-# --- holdrepeat autofix cases -----------------------------------------------------------
-# The runner runs `bin/postplan-fix --holdrepeat <PR>` (POST_PLAN_FLEET_POSTPLAN_FIX) when the
-# first post-plan pass declined on a repeat hold, or INSTEAD of that pass for a PR passed in
-# --holdrepeat-fix-prs=. The fix must run while the slot label is still live. Two recorder
-# stubs write one line per call: the post-plan-now stub (POST_PLAN_FLEET_CLAUDE) and the fix
-# stub (POST_PLAN_FLEET_POSTPLAN_FIX, which also records `label-live=yes|no`).
-_HR_PPOUT="$SCRATCH/hr-pp-out.txt"; _HR_FIXOUT="$SCRATCH/hr-fix-out.txt"
-_HR_PPREC="$SCRATCH/hr-pp-calls.txt"; _HR_FIXREC="$SCRATCH/hr-fix-calls.txt"
-_HR_LISTFILE="$SCRATCH/launchctl-list.txt"
-_HR_PPSTUB="$SCRATCH/.local/bin/hr-pp-stub"
-_HR_FIXSTUB="$SCRATCH/.local/bin/hr-fix-stub"
-TMP_LOGS+=("$_DM_LOG.declined" "$_DM_LOG.holdrepeat-fix")
-cat > "$_HR_PPSTUB" <<'HRSTUB'
-#!/usr/bin/env bash
-echo "argv=$*" >> "$HR_PPREC"
-cat "$HR_PPOUT"
-exit "${HR_PPRC:-0}"
-HRSTUB
-cat > "$_HR_FIXSTUB" <<'HRSTUB'
-#!/usr/bin/env bash
-echo "argv=$* label-live=$(grep -qF "com.ibl5.post-plan-fleet-" "$HR_LISTFILE" && echo yes || echo no)" >> "$HR_FIXREC"
-cat "$HR_FIXOUT"
-exit "${HR_FIXRC:-0}"
-HRSTUB
-chmod +x "$_HR_PPSTUB" "$_HR_FIXSTUB"
-_hr_run() {  # $1 = post-plan-now stub stdout, $2 = fix stub stdout; rest = extra driver args
-    local pp_out="$1" fix_out="$2"
-    shift 2
-    clean_slots
-    rm -f "$_DM_LOG" "$_DM_LOG.declined" "$_DM_LOG.holdrepeat-fix" "$_DM_CAPTURE" "$_HR_PPREC" "$_HR_FIXREC"
-    printf '%s\n' "$pp_out" > "$_HR_PPOUT"
-    printf '%s\n' "$fix_out" > "$_HR_FIXOUT"
-    POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
-        POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_HR_PPSTUB" \
-        POST_PLAN_FLEET_POSTPLAN_FIX="$_HR_FIXSTUB" \
-        run_dm_driver --go "$@" >/dev/null 2>&1
-    set_live_labels "com.ibl5.post-plan-fleet-${_DM_PR}"   # the submit wrapper holds the label until the runner returns
-    HOME="$SCRATCH" HR_PPOUT="$_HR_PPOUT" HR_FIXOUT="$_HR_FIXOUT" HR_PPREC="$_HR_PPREC" \
-        HR_PPRC="${_HR_PPRC:-0}" HR_FIXRC="${_HR_FIXRC:-0}" HR_FIXREC="$_HR_FIXREC" HR_LISTFILE="$_HR_LISTFILE" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
-}
+# Lines a recorder stub wrote, one per call.
 _hr_calls() { local f="$1"; if [[ -f "$f" ]]; then wc -l < "$f" | tr -d ' '; else echo 0; fi; }
-_hr_decline_line='RESULT: post-plan DECLINED — terminal=hold-repeat-declined; declined: same hold as last run (missing files: a.md), no tokens spent.'
-
-# --- case: holdrepeat-decline-fires-fix -------------------------------------------------
-if should_run "holdrepeat-decline-fires-fix"; then
-begin_case
-_hr_run "$_hr_decline_line" $'postplan-fix: holdrepeat dm=sent\npostplan-fix: holdrepeat result=gave-up-repeat'
-[[ "$(_hr_calls "$_HR_FIXREC")" == 1 ]] \
-    || fail "holdrepeat-decline-fires-fix: want exactly one fix call, got $(_hr_calls "$_HR_FIXREC")"
-grep -qF -- "argv=--holdrepeat ${_DM_PR} " "$_HR_FIXREC" 2>/dev/null \
-    || fail "holdrepeat-decline-fires-fix: fix argv is not '--holdrepeat ${_DM_PR}' ($(cat "$_HR_FIXREC" 2>/dev/null))"
-grep -qF 'label-live=yes' "$_HR_FIXREC" 2>/dev/null \
-    || fail "holdrepeat-decline-fires-fix: fix ran after the slot label was released ($(cat "$_HR_FIXREC" 2>/dev/null))"
-[[ "$(_outcome_of)" == declined ]] || fail "holdrepeat-decline-fires-fix: outcome '$(_outcome_of)'"
-grep -qF 'post-plan-fleet: holdrepeat-fix=gave-up-repeat' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-decline-fires-fix: log lacks holdrepeat-fix=gave-up-repeat"
-# postplan-fix reported dm=sent, so the fleet stays quiet.
-if grep -q . "$_DM_CAPTURE" 2>/dev/null; then
-    fail "holdrepeat-decline-fires-fix: fleet sent a DM after gave-up ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-fi
-end_case holdrepeat-decline-fires-fix
-fi
-
-# --- case: holdrepeat-gaveup-no-dm-sends-autofix-dm ------------------------------------
-# postplan-fix sent no owner DM (dm=none, e.g. a repeat decline), so the fleet DM goes out and
-# carries the autofix word.
-if should_run "holdrepeat-gaveup-no-dm-sends-autofix-dm"; then
-begin_case
-_hr_run "$_hr_decline_line" $'postplan-fix: holdrepeat dm=none\npostplan-fix: holdrepeat result=gave-up-repeat'
-grep -qF 'autofix: gave-up-repeat' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-gaveup-no-dm: fleet DM lacks 'autofix: gave-up-repeat' ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-end_case holdrepeat-gaveup-no-dm-sends-autofix-dm
-fi
-
-# --- case: holdrepeat-skip-after-decline-sends-autofix-dm -------------------------------
-if should_run "holdrepeat-skip-after-decline-sends-autofix-dm"; then
-begin_case
-_hr_run "$_hr_decline_line" $'postplan-fix: holdrepeat dm=none\npostplan-fix: holdrepeat result=skip-dirty-worktree'
-grep -qF 'autofix: skip-dirty-worktree' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-skip-after-decline: fleet DM lacks 'autofix: skip-dirty-worktree' ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-end_case holdrepeat-skip-after-decline-sends-autofix-dm
-fi
-
-# --- case: holdrepeat-fix-replaces-log --------------------------------------------------
-if should_run "holdrepeat-fix-replaces-log"; then
-begin_case
-_hr_run "$_hr_decline_line" $'RESULT: post-plan READY — terminal=shipped-armed auto-merge=armed PR #9901\npostplan-fix: holdrepeat result=fixed'
-[[ "$(_outcome_of)" == shipped ]] || fail "holdrepeat-fix-replaces-log: outcome '$(_outcome_of)'"
-grep -qF 'RESULT: post-plan DECLINED' "$_DM_LOG.declined" 2>/dev/null \
-    || fail "holdrepeat-fix-replaces-log: LOG.declined lacks the DECLINED line"
-! grep -qF 'RESULT: post-plan DECLINED' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-replaces-log: LOG still holds the DECLINED line"
-grep -qF 'post-plan-fleet: holdrepeat-fix=fixed' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-replaces-log: log lacks holdrepeat-fix=fixed"
-end_case holdrepeat-fix-replaces-log
-fi
-
-# --- case: holdrepeat-fix-resets-rc -----------------------------------------------------
-# The first pass exits 8 (post-plan-now's repeat-hold decline). Once the fix re-fires and
-# reports fixed, the DM must judge the re-fire's RESULT, never the stale rc=8. The re-fire
-# line carries no terminal=, so the DM falls to the RC branch and exposes a stale RC.
-if should_run "holdrepeat-fix-resets-rc"; then
-begin_case
-_HR_PPRC=8
-_hr_run "$_hr_decline_line" $'RESULT: post-plan READY — PR #9901\npostplan-fix: holdrepeat refire rc=0\npostplan-fix: holdrepeat result=fixed'
-_HR_PPRC=0
-grep -qF 'post-plan-fleet: holdrepeat-fix=fixed' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-resets-rc: log lacks holdrepeat-fix=fixed"
-! grep -qF 'runner exited rc=' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-resets-rc: DM judged the stale first-pass rc ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-grep -qF 'unconfirmed — no verdict marker' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-resets-rc: DM did not judge the re-fire's RESULT ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-end_case holdrepeat-fix-resets-rc
-fi
-
-# --- case: holdrepeat-fix-refire-rc0-clean ----------------------------------------------
-# fixed + a re-fire that exited 0 and shipped: a clean shipped run, no crash DM.
-if should_run "holdrepeat-fix-refire-rc0-clean"; then
-begin_case
-_hr_run "$_hr_decline_line" $'RESULT: post-plan READY — terminal=shipped-armed auto-merge=armed PR #9901\npostplan-fix: holdrepeat refire rc=0\npostplan-fix: holdrepeat result=fixed'
-[[ "$(_outcome_of)" == shipped ]] || fail "holdrepeat-fix-refire-rc0-clean: outcome '$(_outcome_of)'"
-! grep -qF 'runner exited rc=' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-rc0-clean: a clean re-fire sent a crash DM ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -qF 'without a refire rc line' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-rc0-clean: log flags a missing refire line"
-end_case holdrepeat-fix-refire-rc0-clean
-fi
-
-# --- case: holdrepeat-fix-refire-crash-dm -----------------------------------------------
-# fixed, but the re-fire crashed (rc=1, no RESULT line). RC takes the re-fire's exit, so the
-# DM is the runner-exited one, never the soft "unconfirmed".
-if should_run "holdrepeat-fix-refire-crash-dm"; then
-begin_case
-_hr_run "$_hr_decline_line" $'postplan-fix: holdrepeat refire rc=1\npostplan-fix: holdrepeat result=fixed'
-grep -qF 'runner exited rc=1' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-crash-dm: DM is not 'runner exited rc=1' ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -qF 'unconfirmed — no verdict marker' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-crash-dm: a crashed re-fire got the soft unconfirmed DM"
-end_case holdrepeat-fix-refire-crash-dm
-fi
-
-# --- case: holdrepeat-fix-refire-line-missing -------------------------------------------
-# fixed with no refire rc line: fail loud as rc=1, never read as a clean 0.
-if should_run "holdrepeat-fix-refire-line-missing"; then
-begin_case
-_hr_run "$_hr_decline_line" $'postplan-fix: holdrepeat result=fixed'
-grep -qF 'runner exited rc=1' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-line-missing: DM is not 'runner exited rc=1' ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-grep -qF 'post-plan-fleet: holdrepeat fixed without a refire rc line (rc=1)' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-refire-line-missing: log lacks the missing-line note"
-end_case holdrepeat-fix-refire-line-missing
-fi
-
-# --- case: holdrepeat-no-decline-no-fix -------------------------------------------------
-if should_run "holdrepeat-no-decline-no-fix"; then
-begin_case
-_hr_run 'RESULT: post-plan READY — terminal=shipped-armed PR #9901' 'postplan-fix: holdrepeat result=fixed'
-[[ "$(_hr_calls "$_HR_FIXREC")" == 0 ]] \
-    || fail "holdrepeat-no-decline-no-fix: fix ran without a decline ($(cat "$_HR_FIXREC" 2>/dev/null))"
-! grep -qF 'holdrepeat-fix=' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-no-decline-no-fix: log has a holdrepeat-fix= line"
-[[ "$(_outcome_of)" == shipped ]] || fail "holdrepeat-no-decline-no-fix: outcome '$(_outcome_of)'"
-end_case holdrepeat-no-decline-no-fix
-fi
-
-# --- case: holdrepeat-other-decline-no-fix ----------------------------------------------
-# Only the repeat-hold decline (rc=8, or the terminal=hold-repeat-declined marker) starts the
-# fix. Any other DECLINED line with a non-8 exit must leave postplan-fix alone.
-if should_run "holdrepeat-other-decline-no-fix"; then
-begin_case
-_HR_PPRC=5
-_hr_run 'RESULT: post-plan DECLINED — test-only working set; use /commit-commands:commit-push-pr' \
-    'postplan-fix: holdrepeat result=fixed'
-_HR_PPRC=0
-[[ "$(_hr_calls "$_HR_FIXREC")" == 0 ]] \
-    || fail "holdrepeat-other-decline-no-fix: fix ran for a non-repeat decline ($(cat "$_HR_FIXREC" 2>/dev/null))"
-! grep -qF 'holdrepeat-fix=' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-other-decline-no-fix: log has a holdrepeat-fix= line"
-end_case holdrepeat-other-decline-no-fix
-fi
-
-# --- case: holdrepeat-fix-timeout-names-fix ---------------------------------------------
-# The first pass declined (its run dir has its own last step); the fix then hits timeout
-# (rc=124). The log and the DM must name postplan-fix and the fix run's last step.
-if should_run "holdrepeat-fix-timeout-names-fix"; then
-begin_case
-_hr_pp_dir="$SCRATCH/hr-pp-run"; _hr_fix_dir="$SCRATCH/hr-fix-run"
-mkdir -p "$_hr_pp_dir" "$_hr_fix_dir"
-printf '[10:00:00] holdrepeat: starting first-pass-step\n' > "$_hr_pp_dir/audit.log"
-printf '[10:05:00] review: starting fix-session-step\n' > "$_hr_fix_dir/audit.log"
-_HR_FIXRC=124
-_hr_run $'harness-run-dir='"$_hr_pp_dir"$'\n'"$_hr_decline_line" \
-    "harness-run-dir=$_hr_fix_dir"
-_HR_FIXRC=0
-grep -qF 'postplan-fix: TIMED OUT after ' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-fix-timeout-names-fix: log lacks 'postplan-fix: TIMED OUT after'"
-grep -qF 'TIMED OUT' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-timeout-names-fix: DM is not a timeout ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-grep -qF 'postplan-fix --holdrepeat hung at: review: starting fix-session-step' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-timeout-names-fix: DM does not name postplan-fix's step ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -qF 'first-pass-step' "$_DM_CAPTURE" 2>/dev/null \
-    || fail "holdrepeat-fix-timeout-names-fix: DM names the first pass's step"
-rm -rf "$_hr_pp_dir" "$_hr_fix_dir"
-end_case holdrepeat-fix-timeout-names-fix
-fi
-
-# --- case: holdrepeat-routed-pr ---------------------------------------------------------
-if should_run "holdrepeat-routed-pr"; then
-begin_case
-_hr_run 'RESULT: post-plan READY — terminal=shipped-armed PR #9901' 'postplan-fix: holdrepeat result=skip-live-postplan-now' \
-    "--holdrepeat-fix-prs=${_DM_PR}"
-[[ "$(_hr_calls "$_HR_PPREC")" == 0 ]] \
-    || fail "holdrepeat-routed-pr: post-plan-now ran for a routed PR ($(cat "$_HR_PPREC" 2>/dev/null))"
-[[ "$(_hr_calls "$_HR_FIXREC")" == 1 ]] \
-    || fail "holdrepeat-routed-pr: want exactly one fix call, got $(_hr_calls "$_HR_FIXREC")"
-grep -qF -- "argv=--holdrepeat ${_DM_PR} " "$_HR_FIXREC" 2>/dev/null \
-    || fail "holdrepeat-routed-pr: fix argv is not '--holdrepeat ${_DM_PR}' ($(cat "$_HR_FIXREC" 2>/dev/null))"
-[[ "$(_outcome_of)" == declined ]] || fail "holdrepeat-routed-pr: outcome '$(_outcome_of)'"
-grep -qF 'RESULT: post-plan DECLINED (holdrepeat autofix skip-live-postplan-now)' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-routed-pr: log lacks the quiet-decline RESULT line"
-grep -qF 'post-plan-fleet: holdrepeat-fix=skip-live-postplan-now' "$_DM_LOG" 2>/dev/null \
-    || fail "holdrepeat-routed-pr: log lacks holdrepeat-fix=skip-live-postplan-now"
-[[ ! -e "$_DM_CAPTURE" ]] \
-    || fail "holdrepeat-routed-pr: a quiet skip sent a DM ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-end_case holdrepeat-routed-pr
-fi
-
-# --- case: holdrepeat-flag-rejects ------------------------------------------------------
-if should_run "holdrepeat-flag-rejects"; then
-begin_case
-_hr_e="$(run_driver --holdrepeat-fix-prs=abc 2>&1)"; _hr_rc=$?
-[[ $_hr_rc -eq 2 ]] || fail "holdrepeat-flag-rejects: =abc exited $_hr_rc, want 2"
-grep -qF -- "--holdrepeat-fix-prs= needs a comma list of PR numbers, got: 'abc'" <<< "$_hr_e" \
-    || fail "holdrepeat-flag-rejects: =abc wrong message (out: $_hr_e)"
-_hr_e="$(run_driver --holdrepeat-fix-prs 12 2>&1)"; _hr_rc=$?
-[[ $_hr_rc -ne 0 ]] || fail "holdrepeat-flag-rejects: space form exited 0"
-grep -qF 'unknown flag: --holdrepeat-fix-prs' <<< "$_hr_e" \
-    || fail "holdrepeat-flag-rejects: space form not rejected as unknown flag (out: $_hr_e)"
-_hr_e="$(run_driver --holdrepeat-fix-prs=12 --rebase-only-prs=12 2>&1)"; _hr_rc=$?
-[[ $_hr_rc -eq 2 ]] || fail "holdrepeat-flag-rejects: overlap exited $_hr_rc, want 2"
-grep -qF -- 'PR #12 is in --holdrepeat-fix-prs= and --rebase-only-prs=' <<< "$_hr_e" \
-    || fail "holdrepeat-flag-rejects: overlap message does not name both flags (out: $_hr_e)"
-_hr_e="$(run_driver --state-changed-prs=7,12 --holdrepeat-fix-prs=12 2>&1)"; _hr_rc=$?
-[[ $_hr_rc -eq 2 ]] || fail "holdrepeat-flag-rejects: state-changed overlap exited $_hr_rc, want 2"
-grep -qF -- 'PR #12 is in --holdrepeat-fix-prs= and --state-changed-prs=' <<< "$_hr_e" \
-    || fail "holdrepeat-flag-rejects: state-changed overlap message does not name both flags (out: $_hr_e)"
-end_case holdrepeat-flag-rejects
-fi
-
-# --- case: holdrepeat-fix-bin-empty-env -------------------------------------------------
-if should_run "holdrepeat-fix-bin-empty-env"; then
-begin_case
-clean_slots; rm -f "$_DM_RUNNER"
-_hr_out="$(POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_POSTPLAN_FIX='' \
-    run_dm_driver --dry-run --holdrepeat-fix-prs="${_DM_PR}" 2>&1)"
-grep -qF "DRY(invocation) PR #${_DM_PR}: $SCRIPT_DIR/../bin/postplan-fix --holdrepeat ${_DM_PR}" <<< "$_hr_out" \
-    || fail "holdrepeat-fix-bin-empty-env: empty env did not default to \$ROOT/bin/postplan-fix (out: $_hr_out)"
-! grep -qF 'bin/post-plan-now --pr' <<< "$_hr_out" \
-    || fail "holdrepeat-fix-bin-empty-env: routed PR still prints a post-plan-now invocation"
-grep -qE '^POSTPLAN_FIX_BIN=.*/bin/postplan-fix$' "$_DM_RUNNER" 2>/dev/null \
-    || fail "holdrepeat-fix-bin-empty-env: runner header lacks the default POSTPLAN_FIX_BIN"
-grep -qE '^HOLDREPEAT_FIX_ARG=1$' "$_DM_RUNNER" 2>/dev/null \
-    || fail "holdrepeat-fix-bin-empty-env: runner header lacks HOLDREPEAT_FIX_ARG=1"
-clean_slots; rm -f "$_DM_RUNNER"
-_hr_out="$(POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_POSTPLAN_FIX=/x/stub-fix \
-    run_dm_driver --dry-run --holdrepeat-fix-prs="${_DM_PR}" 2>&1)"
-grep -qF "DRY(invocation) PR #${_DM_PR}: /x/stub-fix --holdrepeat ${_DM_PR}" <<< "$_hr_out" \
-    || fail "holdrepeat-fix-bin-empty-env: set env not honoured (out: $_hr_out)"
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_RUNNER"
-end_case holdrepeat-fix-bin-empty-env
-fi
 
 # --- conflict autofix cases -------------------------------------------------------------
 # When the first post-plan pass ends in a rebase conflict, a PR listed in --conflict-fix-prs=
@@ -5093,28 +4138,33 @@ _cf_log_head0="$(grep -m1 '^postplan-fix: headless head0=' "$_DM_LOG.conflict-fi
 end_case conflict-fix-refires
 fi
 
-# --- case: conflict-fix-refire-rebase-only ----------------------------------------------
-if should_run "conflict-fix-refire-rebase-only"; then
+# --- case: conflict-fix-refire-state-changed ----------------------------------------------
+# The re-fire after a conflict fix keeps --state-changed for a PR listed in both flags.
+if should_run "conflict-fix-refire-state-changed"; then
 begin_case
 _cf_reset_knobs; _cf_setup
-CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RESULT='RESULT: terminal=shipped-held' \
-    _cf_run --conflict-fix-prs="${_DM_PR}" --rebase-only-prs="${_DM_PR}"
-_cf_p1="$(sed -n 1p "$_CF_PPREC" 2>/dev/null)"; _cf_p2="$(sed -n 2p "$_CF_PPREC" 2>/dev/null)"
-[[ "$_cf_p1" == *"--rebase-only"* ]] \
-    || fail "conflict-fix-refire-rebase-only: first pass lacks --rebase-only ($_cf_p1)"
-[[ "$_cf_p2" == *"--state-changed"* ]] \
-    || fail "conflict-fix-refire-rebase-only: re-fire lacks --state-changed ($_cf_p2)"
-[[ "$_cf_p2 " == *" --conflict-head0=$_CF_HEAD0 "* ]] \
-    || fail "conflict-fix-refire-rebase-only: re-fire did not get --conflict-head0=$_CF_HEAD0 ($_cf_p2)"
-[[ "$_cf_p2" == *"head0=unset "* ]] \
-    || fail "conflict-fix-refire-rebase-only: re-fire must not get head0 by env ($_cf_p2)"
-[[ "$_cf_p2" != *"--rebase-only"* ]] \
-    || fail "conflict-fix-refire-rebase-only: re-fire still forwards --rebase-only ($_cf_p2)"
-end_case conflict-fix-refire-rebase-only
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 _cf_run --conflict-fix-prs="${_DM_PR}" --state-changed-prs="${_DM_PR}"
+[[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+    || fail "conflict-fix-refire-state-changed: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+[[ "$(sed -n 2p "$_CF_PPREC" 2>/dev/null) " == *" --state-changed "* ]] \
+    || fail "conflict-fix-refire-state-changed: re-fire lost --state-changed ($(cat "$_CF_PPREC" 2>/dev/null))"
+end_case conflict-fix-refire-state-changed
+fi
+
+# --- case: conflict-fix-bin-empty-env -----------------------------------------------------
+if should_run "conflict-fix-bin-empty-env"; then
+begin_case
+clean_slots; rm -f "$_DM_RUNNER"
+POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_POSTPLAN_FIX='' \
+    run_dm_driver --dry-run --conflict-fix-prs="${_DM_PR}" >/dev/null 2>&1
+grep -qE '^POSTPLAN_FIX_BIN=.*/bin/postplan-fix$' "$_DM_RUNNER" 2>/dev/null \
+    || fail "conflict-fix-bin-empty-env: runner header lacks the default POSTPLAN_FIX_BIN"
+clean_slots; rm -f "$_DM_RUNNER"
+end_case conflict-fix-bin-empty-env
 fi
 
 # --- case: conflict-head0-only-on-refire ------------------------------------------------
-# Static pin: no first pass, holdrepeat re-fire or export may hand head0 on.
+# Static pin: no first pass or export may hand head0 on.
 if should_run "conflict-head0-only-on-refire"; then
 begin_case
 _cf_n_set="$(grep -c -- '--conflict-head0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
@@ -5148,7 +4198,7 @@ if should_run "conflict-refire-declined-restores"; then
 begin_case
 _cf_reset_knobs; _cf_setup
 CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 \
-    CF_PP2_RESULT='RESULT: post-plan DECLINED — terminal=hold-repeat-declined; declined: same hold' \
+    CF_PP2_RESULT='RESULT: post-plan DECLINED — nothing was run' \
     _cf_run --conflict-fix-prs="${_DM_PR}"
 _cf_assert_restored conflict-refire-declined-restores
 end_case conflict-refire-declined-restores

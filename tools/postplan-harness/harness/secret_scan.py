@@ -19,7 +19,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tomllib
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -516,6 +515,12 @@ def _head_config(run, worktree: str) -> str:
         text = _git_out(run, ["show", f"HEAD:{SCAN_CONFIG_FILES[0]}"], worktree)
     except _GitFailed as e:
         raise ScanUnavailable("no gitleaks config at HEAD") from e
+    # Imported here because macOS system Python 3.9 has no tomllib, and bin/postplan-fix
+    # imports this module under it.
+    try:
+        import tomllib
+    except ImportError as e:
+        raise ScanUnavailable("this Python has no tomllib to read the gitleaks config") from e
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:

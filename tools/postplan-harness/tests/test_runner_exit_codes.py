@@ -60,7 +60,7 @@ _EXIT_CODE_TABLE = (
     + [(t, None, 0) for t in (
         TerminalState.SHIPPED_ARMED, TerminalState.SHIPPED_HELD,
         TerminalState.NOTHING_TO_SHIP, TerminalState.DEGRADED,
-        TerminalState.HOLD_REPEAT_DECLINED, TerminalState.REBASED_HELD)]
+        TerminalState.REBASED_HELD)]
 )
 
 
@@ -71,14 +71,9 @@ def test_rebased_held_value_pinned():
 
 
 def test_verdict_line_rebased_held():
-    res = _res(TerminalState.REBASED_HELD, rebase_only={"noop": False, "hold": "7,8"})
-    line = runner.verdict_line(res, 0)
+    line = runner.verdict_line(_res(TerminalState.REBASED_HELD), 0)
     assert "terminal=rebased-held" in line
-    assert "rebased onto origin/master and pushed" in line
     assert "auto-merge not armed" in line
-    assert "prior hold 7,8" in line
-    noop = _res(TerminalState.REBASED_HELD, rebase_only={"noop": True, "hold": "3"})
-    assert "nothing pushed" in runner.verdict_line(noop, 0)
 
 
 def test_remote_unreachable_exits_76():
@@ -116,15 +111,6 @@ def test_success_and_nothing_to_ship_exit_0():
 
 def test_degraded_exits_zero():                 # no /post-plan skill fallback on a shipped+held PR
     assert runner.exit_code_for(_res(TerminalState.DEGRADED)) == 0
-
-def test_hold_repeat_declined_exits_zero():
-    assert runner.exit_code_for(_res(TerminalState.HOLD_REPEAT_DECLINED)) == 0
-
-
-def test_hold_repeat_declined_is_not_failed():
-    assert TerminalState.HOLD_REPEAT_DECLINED != TerminalState.FAILED
-    assert TerminalState.HOLD_REPEAT_DECLINED.value == "hold-repeat-declined"
-
 
 def test_degraded_does_not_shadow_rebase_sentinel():   # negative: ordering, not a duplicate
     assert runner.exit_code_for(_res(TerminalState.FAILED, "rebase-conflict")) == 3

@@ -6,14 +6,16 @@ import {
   cleanUpTradeNoteOffer,
   createTradeNoteOffer,
   getTradeNoteState,
+  setState,
   waiveTradeNotePlayer,
   type TradeNoteOffer,
 } from '../helpers/test-state';
+import { runUpdater } from '../helpers/updater';
 import type { APIRequestContext, Page } from '@playwright/test';
 
-// Each test makes its own player and offer. Trading specs clear the offer tables,
-// so this spec is in the `mutators` project (playwright.config.ts). The CI user's
-// team is the Metros.
+// Each test makes its own player and offer. The Waive test changes the Metros
+// roster and trading specs clear the offer tables, so this spec is in the
+// `mutators` project (playwright.config.ts). The CI user's team is the Metros.
 
 const REVIEW_URL = 'modules.php?name=Trading&op=reviewtrade';
 const DISMISS_URL = 'modules/Trading/dismisstradenote.php';
@@ -171,6 +173,69 @@ test.describe('Trade offers: auto-reject note', () => {
     expect(await box(dismiss)).toEqual(await box(accept));
   });
 
+  test('dismiss works while trades are closed', async ({ appState, page, request }) => {
+    const offer = await makeOffer(request, 'Stars', 'Metros', true);
+    await appState({ 'Current Season Phase': 'Regular Season', 'Allow Trades': 'No' });
+    await gotoWithRetry(page, REVIEW_URL);
+
+    await expect(page.getByText('trades are not allowed right now')).toBeVisible();
+    const card = noteCard(page, offer.offerId);
+    await expect(card).toContainText(`Trade Offer #${offer.offerId}`);
+    // The same card as on the open page: why, then what, then the button.
+    const paragraphs = card.locator('p');
+    await expect(paragraphs.nth(0)).toHaveText('This trade is no longer valid:');
+    await expect(paragraphs.nth(1)).toHaveText(`The Stars put ${offer.name} on waivers.`);
+    await expect(paragraphs.nth(2)).toHaveText('The offer was:');
+    await expect(paragraphs.nth(3)).toContainText('The Stars send');
+    await expect(paragraphs.nth(3)).toContainText(offer.name);
+    await expect(card.getByRole('button')).toHaveCount(1);
+    await expect(card.getByRole('button', { name: 'Dismiss' })).toHaveClass('ibl-btn ibl-btn--neutral');
+    const look = await card.evaluate((el) => {
+      const paragraphs = el.querySelectorAll('p');
+      return {
+        border: getComputedStyle(el).borderTopWidth,
+        messageWidth: getComputedStyle(el.querySelector('.trade-offer-card__message')!).maxWidth,
+        lastBottom: paragraphs[paragraphs.length - 1].getBoundingClientRect().bottom,
+        buttonTop: el.querySelector('button')!.getBoundingClientRect().top,
+      };
+    });
+    expect(look.border).toBe('1px');
+    expect(look.messageWidth).not.toBe('none');
+    expect(look.buttonTop).toBeGreaterThanOrEqual(look.lastBottom);
+    await expect(page.locator('form[name="tradeaccept"]')).toHaveCount(0);
+    await expect(page.locator('form[name="tradereject"]')).toHaveCount(0);
+    await expect(page.locator('form[name="Trade_Offer"]')).toHaveCount(0);
+    await expect(page.locator('a[href*="op=offertrade"]:visible')).toHaveCount(0);
+
+    await card.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page).toHaveURL(/result=note_dismissed/);
+    await expect(page.locator('.ibl-alert--success')).toHaveText('Trade offer dismissed.');
+    await expect(noteCard(page, offer.offerId)).toHaveCount(0);
+    await assertNoPhpErrors(page, 'after trade note dismiss while trades are closed');
+
+    const state = await getTradeNoteState(request, offer);
+    expect(state.offerRows).toBe(0);
+    expect(state.noteTeams).toEqual(['Stars']);
+  });
+
+  test('stale Accept after trades closed lands on the note', async ({ appState, page, request }) => {
+    const offer = await makeOffer(request, 'Stars', 'Metros', false);
+    await gotoWithRetry(page, REVIEW_URL);
+    const accept = offerForms(page, 'tradeaccept', offer.offerId).getByRole('button', { name: 'Accept' });
+    await expect(accept).toBeVisible();
+
+    await waiveTradeNotePlayer(request, offer.pid);
+    await appState({ 'Current Season Phase': 'Regular Season', 'Allow Trades': 'No' });
+    await accept.click();
+
+    await expect(page).toHaveURL(/result=auto_rejected/);
+    await expect(page.getByText('trades are not allowed right now')).toBeVisible();
+    await expect(noteCard(page, offer.offerId)).toContainText(offer.name);
+    const after = await getTradeNoteState(request, offer);
+    expect(after.offerRows).toBe(0);
+    expect(after.noteTeams).toEqual(['Metros', 'Stars']);
+  });
+
   test('dismiss without a token is refused', async ({ page, request }) => {
     const offer = await makeOffer(request, 'Stars', 'Metros', true);
 
@@ -183,6 +248,25 @@ test.describe('Trade offers: auto-reject note', () => {
     const state = await getTradeNoteState(request, offer);
     expect(state.offerRows).toBe(1);
     expect(state.noteTeams).toEqual([]);
+  });
+
+  test('waive button ends the offer', async ({ appState, page, request }) => {
+    const offer = await makeOffer(request, 'Metros', 'Stars', false);
+    await appState({ 'Current Season Phase': 'Free Agency', 'Allow Waiver Moves': 'Yes' });
+    await page.goto('modules.php?name=Waivers&action=waive');
+
+    const form = page.locator('form[name="Waiver_Move"]');
+    await form.locator('select[name="Player_ID"]').selectOption(String(offer.pid));
+    const submit = form.locator('button[type="submit"]').first();
+    // The inline onclick disables the button and submits, which races Playwright's navigation tracking.
+    await submit.evaluate(btn => (btn as HTMLElement).removeAttribute('onclick'));
+    await submit.click();
+
+    await expect(page).toHaveURL(/result=player_dropped/, { timeout: 15000 });
+    await expect(page.locator('.ibl-alert--success')).toBeVisible();
+    const state = await getTradeNoteState(request, offer);
+    expect(state.offerRows).toBe(0);
+    expect(state.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
   test('a team outside the offer cannot dismiss', async ({ page, request }) => {
@@ -199,6 +283,25 @@ test.describe('Trade offers: auto-reject note', () => {
     const state = await getTradeNoteState(request, offer);
     expect(state.offerRows).toBe(1);
     expect(state.noteTeams).toEqual([]);
+  });
+
+  test('Update All The Things button ends a dead offer', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const offer = await makeOffer(request, 'Stars', 'Metros', true);
+    expect((await getTradeNoteState(request, offer)).offerRows).toBe(1);
+
+    // The control panel and the updater read the phase from the DB, so the appState cookie has no effect.
+    const { previous } = await setState(request, { 'Current Season Phase': 'Regular Season' });
+    try {
+      await runUpdater(page);
+    } finally {
+      await setState(request, previous);
+    }
+
+    await expect(page.getByText('Dead trade offers rejected', { exact: true })).toBeVisible();
+    const state = await getTradeNoteState(request, offer);
+    expect(state.offerRows).toBe(0);
+    expect(state.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
   test('note passes accessibility and phone width', async ({ page, request }) => {

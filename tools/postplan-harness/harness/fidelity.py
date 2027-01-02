@@ -633,9 +633,9 @@ def extract_notes(llm, verdict_path: str, log=None,
 
 # --- Phase 5: sticky verdict comment composers -------------------------------
 
-# Byte-for-byte from .claude/review-shared/scripts/digest.sh. bin/digest-dm-build
-# reads these four labels out of the posted comment, so a drift here silently empties
-# the merge DM.
+# The owner of the four digest labels. bin/digest-dm-build and
+# .claude/review-shared/scripts/skip-review.sh read them out of the posted comment, so a
+# drift here silently empties the merge DM. bin/test-digest-dm-build pins the round trip.
 LABELS = (
     "**What changed:**",
     "**Why:**",

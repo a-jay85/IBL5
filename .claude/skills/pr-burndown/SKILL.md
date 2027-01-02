@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-29
+last_verified: 2027-01-01
 ---
 
 # /pr-burndown
@@ -798,10 +798,13 @@ short=$(jq -r --arg n "$n" '.[$n] // empty' "$j/heads.json")
 sha=""
 if [ -n "$short" ]; then sha=$(gh api "repos/a-jay85/IBL5/commits/$short" --jq .sha) || sha=""; fi
 text=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1] // empty | "\(.label): \(.does)"' "$j/judgment.json")
+merges=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1].merges | if type == "boolean" then tostring else "" end' "$j/judgment.json")
 if [ -z "$sha" ] || [ "${sha:0:${#short}}" != "$short" ]; then echo "no card head for #$n in $j/heads.json; nothing recorded" >&2
 elif [ -z "$text" ]; then echo "no option $k for #$n in $j/judgment.json; nothing recorded" >&2
-else bm_post "$n" pick "$sha" "$text"; fi
+else bm_post "$n" pick "$sha" "$text" "$merges"; fi
 ```
+
+The pick also stores the option's "merges" flag. The weekly comprehension digest reads it to tell a merge pick from a hold.
 
 - For a complaint or a hold reason, record the owner's own words. Set `J` the same way:
 

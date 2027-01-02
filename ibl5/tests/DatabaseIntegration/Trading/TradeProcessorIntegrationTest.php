@@ -628,6 +628,25 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pidY));
     }
 
+    // ── Scenario 11: the accept UPDATE itself refuses a waived player ──
+
+    public function testAcceptUpdateMatchesNoRowForAWaivedPlayer(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Waived Update Test', 1, 'PG');
+        $this->setOrdinal($pid, \League\JsbConstants::WAIVERS_ORDINAL + 1);
+        $repository = new \Trading\TradeAssetRepository($this->db);
+
+        self::assertSame(0, $repository->updatePlayerTeam($pid, 2, 1));
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+
+        // Same call succeeds once only the ordinal changes, so the ordinal is what refused it.
+        $this->setOrdinal($pid, \League\JsbConstants::WAIVERS_ORDINAL);
+
+        self::assertSame(1, $repository->updatePlayerTeam($pid, 2, 1));
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */

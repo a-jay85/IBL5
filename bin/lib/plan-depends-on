@@ -29,10 +29,11 @@
 #     - `gh pr list --head <branch>` when a slug dependency is in done/ or
 #       skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
 #       icebox/. A slug in none of these is `unmet` with no gh call.
-#     - `git config --get-regexp` when a slug in done/ has no PR on a branch of
-#       its own name, then one `gh pr list` per branch claimed for that slug.
-#   A merged PR found
-#   for a skipped plan is followed by bin/jsb-native-wt's landing check, which
+#     - `git config --get` for the plan that claimed the slug's own branch, when
+#       the slug is in done/.
+#     - `git config --get-regexp` when a slug in done/ has no PR of its own on a
+#       branch of its own name, then one `gh pr list` per branch claimed for it.
+#   A merged PR found for a skipped plan is followed by bin/jsb-native-wt's landing check, which
 #   fetches the jsb-native repo. A plan with a .jsb-hold record is unmet: only
 #   self-heal judges the commits that record names.
 #
@@ -141,34 +142,55 @@ archived_plan_merged() {
 }
 
 # branch_pr_state <gh> <repo root> <branch>: print the state of the branch's
-# latest PR (MERGED, OPEN or CLOSED), or nothing when it has none. Returns
-# non-zero when gh fails.
+# latest PR (MERGED, OPEN or CLOSED), then the epoch it merged or closed at when
+# it has one. Prints nothing when the branch has no PR. Returns non-zero when gh
+# fails.
 branch_pr_state() {
     (cd "$2" && GH_PROMPT_DISABLED=1 "$1" pr list --head "$3" \
-         --state all --limit 1 --json state --jq '.[0].state // empty' 2>/dev/null)
+         --state all --limit 1 --json state,closedAt \
+         --jq '.[0] | select(. != null) | .state + (if .closedAt then " \(.closedAt | fromdateiso8601)" else "" end)' \
+         2>/dev/null)
 }
 
-# claimed_plan_pr_state <gh> <repo root> <slug>: print the PR state that decides
+# branch_claimed_by_other <repo> <branch> <slug>: return 0 when git config records
+# that a plan other than <slug> claimed the branch. No record, or a config git
+# cannot read, proves nothing and returns 1.
+branch_claimed_by_other() {
+    local owner
+    owner=$(git -C "$1" config --get "automouseclaim.$2.plan" 2>/dev/null) || return 1
+    [ "$owner" != "$3" ]
+}
+
+# claimed_plan_pr_state <gh> <repo root> <slug> <plan file>: print the PR state that decides
 # for the branches claimed for this plan, or nothing when there is no PR or git
 # cannot read the claims. One plan can hold several claims, because a rebuild
 # claims a new branch and the old one keeps its record. An open PR on any of them
-# prints OPEN. Otherwise the newest claim decides alone (git lists it last), so an
-# older merged branch never hides a newer unmerged one. Returns 1 when gh fails,
-# or answers an unknown state, for any claimed branch.
+# prints OPEN. Otherwise the newest claim decides alone, so an older merged branch
+# never hides a newer unmerged one. git lists the newest claim last, because
+# branch-slug removes a branch's old record before it writes the new one. A PR that
+# ended before the plan file was written belongs to an older plan of the same name
+# and counts as no PR, and so does every ended PR when the file cannot be dated.
+# Returns 1 when gh fails, or answers an unknown state, for any claimed branch.
 claimed_plan_pr_state() {
-    local listed branches=() branch state="" open=""
+    local listed branches=() branch state="" open="" ended written
     listed=$(claimed_plan_branches "${AUTOMOUSE_CLAIMS_REPO:-$2}" "$3.md") || return 0
     while IFS= read -r branch; do
         [ -z "$branch" ] || branches+=("$branch")
     done <<< "$listed"
     [ "${#branches[@]}" -gt 0 ] || return 0
+    written=$(stat -L -c %Y "$4" 2>/dev/null || stat -L -f %m "$4" 2>/dev/null) || written=""
     for branch in "${branches[@]}"; do
         state=$(branch_pr_state "$1" "$2" "$branch") || return 1
+        ended=${state#* }
+        state=${state%% *}
         case "$state" in
             OPEN) open=1 ;;
             MERGED|CLOSED|"") ;;
             *) return 1 ;;
         esac
+        if [ "$state" != OPEN ]; then
+            [ "$ended" -gt "$written" ] 2>/dev/null || state=""
+        fi
     done
     [ -z "$open" ] || state=OPEN
     printf '%s\n' "$state"
@@ -304,18 +326,20 @@ plan_depends_on_status() {
         # Ask for a PR on a branch named after the slug first. The runner often
         # builds a plan on a branch with another name, and the handoff that held
         # that name is gone once the plan is in done/. The automouseclaim record
-        # in git config outlives both, so fall back to the branches it names.
-        local slug_state
-        if ! slug_state=$(branch_pr_state "$GH" "$repo_root" "$dep"); then
+        # in git config outlives both, so fall back to the branches it names. When
+        # another plan claimed the slug's own branch, a PR there is not this plan's.
+        local slug_state=""
+        if ! branch_claimed_by_other "${AUTOMOUSE_CLAIMS_REPO:-$repo_root}" "$dep" "$dep" \
+           && ! slug_state=$(branch_pr_state "$GH" "$repo_root" "$dep"); then
             printf 'unresolvable:%s:gh-error\n' "$dep"
             return 0
         fi
         if [ -z "$slug_state" ] \
-           && ! slug_state=$(claimed_plan_pr_state "$GH" "$repo_root" "$dep"); then
+           && ! slug_state=$(claimed_plan_pr_state "$GH" "$repo_root" "$dep" "$done_dir/$dep.md"); then
             printf 'unresolvable:%s:gh-error\n' "$dep"
             return 0
         fi
-        case "$slug_state" in
+        case "${slug_state%% *}" in
             MERGED) ;;
             OPEN)   printf 'unmet:%s\n' "$dep"; return 0 ;;
             CLOSED) printf 'unresolvable:%s:closed-unmerged\n' "$dep"; return 0 ;;

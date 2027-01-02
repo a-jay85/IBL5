@@ -470,11 +470,14 @@ setup_claims() {
 claim_branch() { git -C "$AUTOMOUSE_CLAIMS_REPO" config "automouseclaim.$1.plan" "$2"; }
 
 # make_gh_heads <branch>=<state>...: a gh stub that answers per --head branch.
-# State FAIL makes gh exit 1. A branch that is not listed has no PR.
+# State FAIL makes gh exit 1. A branch that is not listed has no PR. A MERGED or
+# CLOSED PR ended after the plan file was written, unless the pair gives its own
+# epoch, as in "alpha-work=MERGED 1000".
 make_gh_heads() {
     local pair
     mkdir -p "$TMP/stub/heads"
     for pair in "$@"; do
+        case "$pair" in *=MERGED|*=CLOSED) pair="$pair 4102444800" ;; esac
         printf '%s\n' "${pair#*=}" > "$TMP/stub/heads/${pair%%=*}"
     done
     cat > "$TMP/stub/gh" <<STUB
@@ -595,6 +598,63 @@ setup_claims p42; claim_branch old-work alpha; claim_branch new-work alpha
 make_gh_heads old-work=WEIRD new-work=MERGED
 assert_eq "claim case 42: unknown PR state on a claimed branch → gh-error" \
     "$(evaluate_claim p42)" "unresolvable:alpha:gh-error"
+
+# Claim cases 43-45 — another plan claimed the branch named after the slug
+setup_claims p43; claim_branch alpha other-plan; claim_branch alpha-2 alpha
+make_gh_heads alpha=MERGED alpha-2=OPEN
+assert_eq "claim case 43: another plan's PR MERGED on the slug branch, own PR OPEN → unmet" \
+    "$(evaluate_claim p43)" "unmet:alpha"
+make_gh_heads alpha=OPEN alpha-2=MERGED
+assert_eq "claim case 43: another plan's PR OPEN on the slug branch, own PR MERGED → met" \
+    "$(evaluate_claim p43)" "met"
+
+setup_claims p44; claim_branch alpha other-plan; make_gh_heads alpha=MERGED
+assert_eq "claim case 44: only another plan's PR on the slug branch → no-pr" \
+    "$(evaluate_claim p44)" "unresolvable:alpha:no-pr"
+
+setup_claims p45; claim_branch alpha alpha; make_gh_heads alpha=MERGED
+assert_eq "claim case 45: the slug branch claimed by its own plan → met" \
+    "$(evaluate_claim p45)" "met"
+
+# Claim cases 46-48 — a PR that ended before the plan file was written
+setup_claims p46; claim_branch alpha-work alpha; make_gh_heads "alpha-work=MERGED 1000"
+assert_eq "claim case 46: claimed branch's PR merged before the plan was written → no-pr" \
+    "$(evaluate_claim p46)" "unresolvable:alpha:no-pr"
+make_gh_heads "alpha-work=CLOSED 1000"
+assert_eq "claim case 46: claimed branch's PR closed before the plan was written → no-pr" \
+    "$(evaluate_claim p46)" "unresolvable:alpha:no-pr"
+
+setup_claims p47; claim_branch alpha-work alpha; make_gh_heads alpha-work=MERGED
+rm -f "$TMP/plans/alpha.md"
+assert_eq "claim case 47: a plan file that cannot be dated → no-pr" \
+    "$(evaluate_claim p47)" "unresolvable:alpha:no-pr"
+make_gh_heads alpha-work=OPEN
+assert_eq "claim case 47: an open PR needs no date → unmet" \
+    "$(evaluate_claim p47)" "unmet:alpha"
+
+# Claim case 48 — the jq filter turns gh's JSON into "<state> <epoch>"
+JQ48="$(grep -oE "'\.\[0\] \| select\(\. != null\) \| \.state.*'" "$REPO_ROOT/bin/lib/plan-depends-on" | tr -d "'")"
+assert_eq "claim case 48: a merged PR prints its state and end time" \
+    "$(jq -r "$JQ48" <<< '[{"state":"MERGED","closedAt":"2001-09-09T01:46:40Z"}]')" "MERGED 1000000000"
+assert_eq "claim case 48: an open PR prints its state alone" \
+    "$(jq -r "$JQ48" <<< '[{"state":"OPEN","closedAt":null}]')" "OPEN"
+assert_eq "claim case 48: no PR prints nothing" "$(jq -r "$JQ48" <<< '[]')" ""
+
+# Claim case 49 — the real branch-slug claims a branch a second time. That claim is
+# the newest, so it decides.
+setup_claims p49
+git -C "$AUTOMOUSE_CLAIMS_REPO" -c user.name=t -c user.email=t@example.invalid \
+    commit -q --allow-empty -m init
+for b49 in first-work second-work first-work; do
+    git -C "$AUTOMOUSE_CLAIMS_REPO" branch -f "$b49"
+    (cd "$AUTOMOUSE_CLAIMS_REPO" && "$REPO_ROOT/bin/automouse/branch-slug" claim "$b49" alpha)
+done
+make_gh_heads first-work=MERGED
+assert_eq "claim case 49: the branch claimed again is the newest, PR MERGED → met" \
+    "$(evaluate_claim p49)" "met"
+make_gh_heads first-work=CLOSED second-work=MERGED
+assert_eq "claim case 49: the branch claimed again is the newest, PR CLOSED → closed-unmerged" \
+    "$(evaluate_claim p49)" "unresolvable:alpha:closed-unmerged"
 
 reset_claims
 

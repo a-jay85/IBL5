@@ -221,6 +221,22 @@ def test_conclude_failure_removes_label_and_posts_one_comment(tmp_path, stub_gh)
         assert "<!-- postplan-label:" not in body
 
 
+def test_failure_comment_url_is_logged_but_not_for_a_stale_run(tmp_path, stub_gh):
+    """bin/post-plan-fleet deletes the last logged URL, so only this run's comment is logged."""
+    url = "https://github.com/a-jay85/IBL5/pull/42#issuecomment-7"
+    mark = "post-plan-now: failure-comment="
+
+    def lines(call, **env):
+        r = _run_badge(call, env_extra=env, stub_gh_dir=stub_gh)
+        assert r.returncode == 0, r.stderr
+        return [ln for ln in r.stdout.splitlines() if ln.startswith(mark)]
+
+    assert lines("conclude_status_badge 143 42", GH_FIXTURE=url)[-1] == mark + url
+    assert lines("conclude_status_badge 143 42", GH_FAIL="1") == [mark + "unknown"]
+    assert lines("conclude_status_badge 0 42", GH_FIXTURE=url) == []
+    assert lines('postplan_failure_comment 42 stale "" unknown', GH_FIXTURE=url) == []
+
+
 # ---------------------------------------------------------------------------
 # Test 3: label add
 # ---------------------------------------------------------------------------

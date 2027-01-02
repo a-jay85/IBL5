@@ -574,11 +574,14 @@ make_gh_heads old-work=MERGED new-work=CLOSED
 assert_eq "claim case 38: older PR MERGED, newest CLOSED → closed-unmerged" \
     "$(evaluate_claim p38)" "unresolvable:alpha:closed-unmerged"
 
-# Claim case 39 — a PR on the slug branch decides alone; claims are not asked
-setup_claims p39; claim_branch alpha-work alpha
+# Claim case 39 — a PR on the slug branch decides alone when it is open, or when
+# the plan claimed no branch. Otherwise the claims decide.
+setup_claims p39; make_gh_heads "alpha=MERGED 1000"
+assert_eq "claim case 39: slug PR MERGED, no claim → met" "$(evaluate_claim p39)" "met"
+claim_branch alpha-work alpha
 make_gh_heads alpha=MERGED alpha-work=FAIL
-assert_eq "claim case 39: slug PR MERGED → met without asking the claim" \
-    "$(evaluate_claim p39)" "met"
+assert_eq "claim case 39: slug PR MERGED, gh fails on the claim → gh-error" \
+    "$(evaluate_claim p39)" "unresolvable:alpha:gh-error"
 make_gh_heads alpha=OPEN alpha-work=MERGED
 assert_eq "claim case 39: slug PR OPEN beats a merged claim → unmet" \
     "$(evaluate_claim p39)" "unmet:alpha"
@@ -655,6 +658,57 @@ assert_eq "claim case 49: the branch claimed again is the newest, PR MERGED → 
 make_gh_heads first-work=CLOSED second-work=MERGED
 assert_eq "claim case 49: the branch claimed again is the newest, PR CLOSED → closed-unmerged" \
     "$(evaluate_claim p49)" "unresolvable:alpha:closed-unmerged"
+
+# Claim case 50 — an ended PR on the slug branch never hides a claimed branch
+setup_claims p50; claim_branch alpha-2 alpha
+make_gh_heads "alpha=MERGED 1000" alpha-2=OPEN
+assert_eq "claim case 50: old slug PR MERGED, claimed PR OPEN → unmet" \
+    "$(evaluate_claim p50)" "unmet:alpha"
+make_gh_heads "alpha=CLOSED 1000" alpha-2=MERGED
+assert_eq "claim case 50: old slug PR CLOSED, claimed PR MERGED → met" \
+    "$(evaluate_claim p50)" "met"
+
+setup_claims p51; claim_branch alpha alpha; claim_branch alpha-2 alpha
+make_gh_heads alpha=MERGED alpha-2=OPEN
+assert_eq "claim case 51: this plan's slug PR MERGED, its later PR OPEN → unmet" \
+    "$(evaluate_claim p51)" "unmet:alpha"
+
+setup_claims p52; claim_branch alpha-2 alpha; make_gh_heads alpha=MERGED
+printf '[broken\n' >> "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+assert_eq "claim case 52: slug PR MERGED, unreadable git config → no-pr" \
+    "$(evaluate_claim p52)" "unresolvable:alpha:no-pr"
+
+# Claim case 53 — BSD stat -L dates a broken symlink by the link itself. This stub
+# answers as BSD stat does: no -c option, and a time even for a broken link.
+setup_claims p53; claim_branch alpha-work alpha; make_gh_heads alpha-work=MERGED
+cat > "$TMP/stub/stat" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do [ "$arg" != -c ] || exit 1; done
+echo 1000
+STUB
+chmod +x "$TMP/stub/stat"
+assert_eq "claim case 53: BSD stat, readable plan file → met" "$(evaluate_claim p53)" "met"
+rm -f "$TMP/plans/alpha.md"
+assert_eq "claim case 53: BSD stat, plan file gone → no-pr" \
+    "$(evaluate_claim p53)" "unresolvable:alpha:no-pr"
+
+# skipped_merged <plan>: the URL skipped_plan_merged_pr prints for a skipped plan.
+skipped_merged() {
+    # shellcheck disable=SC2030,SC2031
+    ( PATH="$TMP/stub:$PATH"
+      # shellcheck source=/dev/null
+      . "$REPO_ROOT/bin/lib/plan-depends-on"
+      skipped_plan_merged_pr gh "$TMP/automouse/skipped" "$TMP/automouse/handoff" "$1.md" )
+}
+make_gh_heads "beta=4102444800 https://example.invalid/1"
+mkdir -p "$TMP/automouse/skipped"
+: > "$TMP/plans/beta.md"
+ln -s "$TMP/plans/beta.md" "$TMP/automouse/skipped/beta.md"
+assert_eq "claim case 53: BSD stat, readable skipped plan → its merged PR" \
+    "$(skipped_merged beta)" "https://example.invalid/1"
+rm -f "$TMP/plans/beta.md"
+assert_eq "claim case 53: BSD stat, skipped plan file gone → no PR" "$(skipped_merged beta)" ""
+rm -f "$TMP/stub/stat"
 
 reset_claims
 

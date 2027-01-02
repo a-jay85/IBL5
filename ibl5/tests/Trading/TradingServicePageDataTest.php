@@ -158,6 +158,46 @@ class TradingServicePageDataTest extends TestCase
         );
     }
 
+    public function testDeadOfferBecomesANoteAndLeavesTheOfferList(): void
+    {
+        $grouper = self::createStub(TradeOfferGrouperInterface::class);
+        $grouper->method('groupOffers')->willReturn([7 => ['items' => []], 8 => ['items' => []]]);
+        $grouper->method('enrichWithPreviewData')->willReturnArgument(0);
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('reviewNotes')->willReturn(['deadOfferIds' => [7], 'notes' => [7 => 'called off']]);
+
+        $data = $this->makeService(username: 'Metros', grouper: $grouper, autoReject: $autoReject)
+            ->getTradeReviewPageData('gm');
+
+        $this->assertSame([8], array_keys($data['tradeOffers']));
+        $this->assertSame([7 => 'called off'], $data['tradeNotes']);
+    }
+
+    public function testReviewPageDataWritesNothing(): void
+    {
+        $offers = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offers->expects($this->never())->method('autoRejectOffer');
+        $offers->expects($this->never())->method('deleteTradeOffer');
+        $notes = $this->createMock(\Trading\Contracts\TradeNoteRepositoryInterface::class);
+        $notes->expects($this->never())->method('insertNote');
+        $notes->expects($this->never())->method('deleteNote');
+        $finder = self::createStub(\Trading\Contracts\DeadTradeOfferFinderInterface::class);
+        $finder->method('findDead')->willReturn([7 => ['reasons' => ['gone'], 'notes' => [14 => 'called off']]]);
+        $autoReject = new \Trading\TradeAutoRejectService(
+            $offers,
+            $finder,
+            $notes,
+            self::createStub(TeamIdentityRepositoryInterface::class),
+            static function (string $team, string $message): void {
+                self::fail('The review page must not send a message');
+            },
+            new \Psr\Log\NullLogger(),
+            new \Psr\Log\NullLogger(),
+        );
+
+        $this->makeService(username: 'Metros', autoReject: $autoReject)->getTradeReviewPageData('gm');
+    }
+
     // ── Decline message ──────────────────────────────────────────
 
     public function testDeclineMessageNamesTheGmAndLinksACounterOffer(): void
@@ -207,6 +247,7 @@ class TradingServicePageDataTest extends TestCase
         ?TradeOfferGrouperInterface $grouper = null,
         bool $advances = false,
         array $teamRows = [],
+        ?\Trading\Contracts\TradeAutoRejectServiceInterface $autoReject = null,
     ): TradingService {
         $identity = self::createStub(TeamIdentityRepositoryInterface::class);
         $identity->method('getTeamnameFromUsername')->willReturn($username);
@@ -246,6 +287,7 @@ class TradingServicePageDataTest extends TestCase
             $grouper ?? self::createStub(TradeOfferGrouperInterface::class),
             $calculator,
             $season,
+            $autoReject,
         );
     }
 

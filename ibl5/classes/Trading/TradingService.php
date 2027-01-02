@@ -34,6 +34,7 @@ class TradingService implements TradingServiceInterface
      * Optional injected Season. When null, methods fall back to SharedSeason::get($db) (one shared instance per web request when armed).
      */
     private ?Season $season = null;
+    private Contracts\TradeAutoRejectServiceInterface $autoReject;
 
     public function __construct(
         TradeOfferRepositoryInterface $offerRepository,
@@ -42,7 +43,8 @@ class TradingService implements TradingServiceInterface
         \mysqli $mysqli_db,
         TradeOfferGrouperInterface $offerGrouper,
         FutureSalaryCalculatorInterface $futureSalaryCalculator,
-        ?Season $season = null
+        ?Season $season = null,
+        ?Contracts\TradeAutoRejectServiceInterface $autoReject = null
     ) {
         $this->offerRepository = $offerRepository;
         $this->formRepository = $formRepository;
@@ -52,6 +54,7 @@ class TradingService implements TradingServiceInterface
         $this->offerGrouper = $offerGrouper;
         $this->futureSalaryCalculator = $futureSalaryCalculator;
         $this->season = $season;
+        $this->autoReject = $autoReject ?? TradeAutoRejectService::fromDb($mysqli_db, $commonRepository);
     }
 
     /**
@@ -115,7 +118,7 @@ class TradingService implements TradingServiceInterface
     /**
      * @see TradingServiceInterface::getTradeReviewPageData()
      *
-     * @return array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>}
+     * @return array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, tradeNotes: array<int, string>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>}
      */
     public function getTradeReviewPageData(string $username): array
     {
@@ -129,6 +132,10 @@ class TradingService implements TradingServiceInterface
         $allTradeRows = $this->offerRepository->getAllTradeOffers();
         $tradeOffers = $this->offerGrouper->groupOffers($allTradeRows, $userTeam, $season->endingYear);
 
+        // A dead offer shows as a note instead of a card. This page only reads.
+        $review = $this->autoReject->reviewNotes($allTradeRows, $userTeam);
+        $tradeOffers = array_diff_key($tradeOffers, array_flip($review['deadOfferIds']));
+
         // Get teams for the team selection sidebar
         $allTeams = $this->formRepository->getAllTeamsWithCity();
         $teams = $this->buildTeamList($allTeams);
@@ -140,6 +147,7 @@ class TradingService implements TradingServiceInterface
             'userTeam' => $userTeam,
             'userTeamId' => $userTeamId,
             'tradeOffers' => $tradeOffers,
+            'tradeNotes' => $review['notes'],
             'teams' => $teams,
         ];
     }

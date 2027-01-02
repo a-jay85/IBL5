@@ -2116,6 +2116,20 @@ queue_path_for() {
     printf '%s/%s\n' "$QUEUE_DIR" "$e"
 }
 
+# plan_path_now <name> — the plan file itself, for use after the impl phase. It
+# finds the queue entry by name and follows its link, so a later rename cannot
+# break the path while the judge is reading it. When the entry is gone or its link
+# is unreadable, it prints the plan's place in $PLANS_DIR. Always returns 0; the
+# caller finds out whether the file reads.
+plan_path_now() {
+    local e p
+    if e=$(queue_path_for "$1") && p=$(readlink "$e") && [ -r "$p" ]; then
+        printf '%s\n' "$p"
+    else
+        printf '%s\n' "$PLANS_DIR/$1"   # entry gone or link unreadable
+    fi
+}
+
 # plan_still_queued — the claimed plan still has a queue entry under any prefix.
 # A reorder rename is not a disposition; only leaving queue/ is.
 plan_still_queued() { queue_entry_for_slug "$QUEUE_DIR" "$PLAN_SLUG" >/dev/null; }
@@ -3040,7 +3054,15 @@ run_manual_judge() {
     local plan_path=$1 wt=$2 out_file=$3 prompt jr_out rows head_sha base branch cap remaining judge_prompt log_before
     shopt -u patsub_replacement 2>/dev/null || true
     prompt=$(cat "$SELF_DIR/prompt-judge")
-    jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null) || jr_out=""
+    jr_out=$("$SELF_DIR/../lib/plan-model-consistency" --judge-rows "$plan_path" 2>/dev/null) || {
+        # Never hand the judge "(none)" for a plan nobody could read. The result line
+        # carries no verdict, so the caller sees `missing` and holds the plan.
+        echo "JUDGE NOT RUN — $PLAN_NAME: could not read its judge rows from $plan_path; the plan is held." >> "$LOG"
+        jq -nc --arg p "$plan_path" \
+            '{type: "result", result: ("The judge did not run, because its rows could not be read from " + $p)}' \
+            > "$out_file" || true
+        return 0   # judge-plan-unreadable
+    }
     rows=$(grep '^ROW:' <<< "$jr_out") || true
     [ -n "$rows" ] || rows='(none)'
     head_sha=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head_sha=unknown
@@ -4254,6 +4276,8 @@ while true; do
     # Opus judge gate (ADR 0221). The runner, never the impl agent, spawns the
     # judge and reads its verdict from this spawn's own output, so a Sonnet impl run cannot
     # skip or forge it. Anything other than this run's own pass holds the plan.
+    # The queue may have been renumbered since the claim, so look the plan up again.
+    NEXT_PLAN=$(plan_path_now "$PLAN_NAME")
     if [ -f "$HANDOFF_FILE" ] && plan_requires_judge "$NEXT_PLAN" "$BASE_MODEL"; then
         # Budget gate: a judge cut short by run_manual_judge's cap clamp yields
         # `missing` and would dispose a good plan. Defer instead, handoff kept,

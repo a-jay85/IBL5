@@ -31,6 +31,8 @@
 #   PR_REVIEW_NOW_GH         Override the gh binary the runner uses for the prior-review check.
 #   PR_REVIEW_NOW_SETTLE     Override the review-done settle command (stub for tests).
 #                            Unset = python3 runner.py from tools/postplan-harness.
+#   PR_REVIEW_NOW_EXEMPT     Override the patch-bump classifier script (stub for tests).
+#                            Unset = the main checkout's harness/boring_bump.py.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -223,6 +225,20 @@ fire_pr() {
             esac
             rm -f "$_stale"
         done
+    fi
+
+    # A proven patch-level dependency bump owes no review (ADR-0332 addendum 2026-12-31).
+    # The check runs from the main checkout, never from the PR's worktree. It exits before
+    # the runner exists, so the settle tail never writes a marker for this skip. Any error
+    # starts the review.
+    EXEMPT_PY="${PR_REVIEW_NOW_EXEMPT:-$ROOT/tools/postplan-harness/harness/boring_bump.py}"
+    if [ -f "$EXEMPT_PY" ] \
+            && EXEMPT_JSON="$(GH_API_CMD="${PR_REVIEW_NOW_GH:-gh} api" \
+                IBL5_GH_RETRY_DELAYS="${IBL5_GH_RETRY_DELAYS-2}" \
+                python3 -I "$EXEMPT_PY" exempt --repo=a-jay85/IBL5 "--pr=$PR" < /dev/null 2>/dev/null)" \
+            && jq -e '.exempt == true' <<< "$EXEMPT_JSON" >/dev/null 2>&1; then
+        printf 'pr-review-now: PR #%s is review-exempt (patch-level dependency bump); no review started\n' "$PR"
+        exit 0
     fi
 
     # BQ1 probed YES on 2026-08-21: disable-model-invocation gates the in-session Skill

@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-human-signoff-write-job — checks the one job of
+# .github/workflows/human-signoff.yml that writes the gate's result (backlog#3039).
+# It reads the real step bodies, conditions, needs and permissions from the
+# workflow by step name and job id. Nothing here calls GitHub.
+#
+# Run: bin/test-human-signoff-write-job  (exit 0 = all pass, 1 = a case failed)
+# HS_ONLY=union runs the run/skip table of the merged job against the three old jobs.
+# HS_ONLY=chain runs the count of queue waits and runner jobs.
+# HS_ONLY=perms runs the token scopes.
+# HS_ONLY=late runs the real write step on late, moved and broken reads.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LIB="$REPO_ROOT/bin/lib/human-signoff-classifier.sh"
+WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+EVAL_PY="$REPO_ROOT/bin/lib/gha-if-eval.py"
+STEP_CHECKOUT='Checkout the base ref (trusted classifier lib)'
+STEP_WRITE='Record or revoke the approved diff fingerprint'
+STEP_POST='Post the verdict on the PR head'
+STEP_LABEL='Sync the needs-a-human label with the gate result'
+STEP_SETTLE='Re-settle All checks settled on the PR head'
+STEP_DISPATCH='Dispatch the gate for a newer head after a record'
+T=''
+h_tmp T
+
+case "${HS_ONLY:-}" in
+    '' | union | chain | perms | late) ;;
+    *) h_fail "HS_ONLY names a block" "unknown block [$HS_ONLY]"; h_done ;;
+esac
+# hs_block <name>: rc 0 when this run includes the block.
+hs_block() { [ -z "${HS_ONLY:-}" ] || [ "${HS_ONLY:-}" = "$1" ]; }
+
+# The next five helpers are copies of the ones in bin/test-human-signoff-classifier.
+# hp_step_body <workflow> <step name>: the dedented run: text of the step.
+hp_step_body() {
+    awk -v name="      - name: $2" '
+        $0 == name { f = 1; next }
+        f == 1 && /^      - / { exit }
+        f == 1 && $0 == "        run: |" { f = 2; next }
+        f == 2 {
+            if ($0 == "" || substr($0, 1, 10) == "          ") { print substr($0, 11); next }
+            exit
+        }' "$1"
+}
+# hp_step_if <workflow> <step name>: the step's if: text, `true` when it has none, and
+# nothing when the step does not exist.
+hp_step_if() {
+    awk -v name="      - name: $2" '
+        $0 == name { f = 1; next }
+        f && (/^      - / || /^  [A-Za-z]/) { f = 2 }
+        f == 1 && /^        if: / { x = substr($0, 13) }
+        END { if (f) print (x == "" ? "true" : x) }' "$1" | sed -E 's/^\$\{\{ (.*) \}\}$/\1/'
+}
+# hp_job <workflow> <job id>: the job's block.
+hp_job() { awk -v j="  $2:" '$0 == j { f = 1; print; next } f && /^  [A-Za-z0-9_-]+:$/ { f = 0 } f' "$1"; }
+hp_job_if() { hp_job "$1" "$2" | sed -n -E 's/^    if: \$\{\{ (.*) \}\}$/\1/p'; }
+# hp_perms <job block>: the lines under its permissions: key.
+hp_perms() {
+    awk '/^    permissions:/ { f = 1; if ($0 != "    permissions:") print; next }
+        f && /^      / { print; next } { f = 0 }' <<< "$1"
+}
+
+# ---- union: no step runs where its old job did not ----
+if hs_block union; then
+    # Frozen copies of the job conditions of post-status (S), needs-a-human-label (L)
+    # and human-approved-fingerprint (F) before the three became one job. Never edit
+    # them to match the workflow: they are what the workflow is compared with.
+    OLD_S="!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true'"
+    OLD_L="!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')"
+    OLD_F="!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')"
+    jq -n --arg S "$OLD_S" --arg L "$OLD_L" --arg F "$OLD_F" \
+        --arg job "$(hp_job_if "$WF" post-status)" \
+        --arg checkout "$(hp_step_if "$WF" "$STEP_CHECKOUT")" \
+        --arg write "$(hp_step_if "$WF" "$STEP_WRITE")" \
+        --arg post "$(hp_step_if "$WF" "$STEP_POST")" \
+        --arg label "$(hp_step_if "$WF" "$STEP_LABEL")" \
+        --arg settle "$(hp_step_if "$WF" "$STEP_SETTLE")" \
+        --arg dispatch "$(hp_step_if "$WF" "$STEP_DISPATCH")" \
+        '$ARGS.named' > "$T/exprs.json"
+    cat > "$T/union.py" <<'PY'
+import importlib.util
+import itertools
+import json
+import re
+import sys
+
+spec = importlib.util.spec_from_file_location("gha_if_eval", sys.argv[1])
+gha = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gha)
+with open(sys.argv[2], encoding="utf-8") as fh:
+    exprs = json.load(fh)
+
+CASES = {
+    "job": "union: the job runs exactly when one old job ran",
+    "write": "union: the write step runs exactly as its old job did",
+    "label": "union: the label step runs exactly as its old job did",
+    "status": "union: the status steps run exactly as their old job did",
+    "nothing": "union: a branch dispatch or a cancelled run writes nothing",
+    "checkout": "union: the checkout runs for every step that reads master's files",
+}
+bad = {k: "" for k in CASES}
+
+
+class Memo(gha.Evaluator):
+    """The real evaluator. It looks each context path up once per row."""
+
+    def __init__(self, event):
+        super().__init__(lambda: event)
+        self.seen = {}
+
+    def ctx(self, segs):
+        key = ".".join(segs)
+        if key not in self.seen:
+            self.seen[key] = super().ctx(segs)
+        return self.seen[key]
+
+
+# GitHub adds success() to a condition that names no status function. Every earlier
+# step that can fail is continue-on-error, so here that means "not cancelled".
+STATUS_FN = re.compile(r"\b(always|cancelled|success|failure)\(")
+trees = {}
+for name, text in exprs.items():
+    if not text:
+        for k in bad:
+            bad[k] = bad[k] or "no condition found for " + name
+        continue
+    if not STATUS_FN.search(text):
+        text = "!cancelled() && (" + text + ")"
+    try:
+        trees[name] = gha.Parser(gha.tokenize(text)).parse()
+    except gha.Unsupported as exc:
+        for k in bad:
+            bad[k] = bad[k] or "cannot read " + name + ": " + str(exc)
+
+MASTER = "refs/heads/master"
+EVENTS = [("workflow_run", MASTER), ("workflow_dispatch", MASTER), ("workflow_dispatch", "refs/heads/x")]
+# The last dimension pairs the two inputs only one step reads each: poster and recorded.
+table = itertools.product(
+    ("success", "failure", "cancelled", "skipped"),
+    ("", "pass", "hold", "keep", "record", "drop", "superseded", "skip-merged"),
+    ("", "true"), ("", "7"), ("", "failure"), ("", "abc"), ("false", "true"), ("", "true"),
+    (False, True), EVENTS, (("evaluate", "true"), ("post-status", "")),
+)
+rows = 0
+if len(trees) == len(exprs):
+    for row in table:
+        result, verdict, stale, pr, state, head, closed, ignored, cancelled, (event, ref), (poster, recorded) = row
+        rows += 1
+        memo = Memo({
+            "event_name": event, "github_ref": ref, "run_cancelled": cancelled,
+            "needs": {
+                "mark-pending": {"result": "success", "outputs": {"head_sha": head, "closed": closed, "ignored": ignored}},
+                "human-signoff": {"result": result, "outputs": {
+                    "verdict": verdict, "stale_record": stale, "pr": pr, "state": state, "poster": poster}},
+            },
+            "steps": {"write": {"outputs": {"recorded": recorded}}},
+        })
+        got = {k: gha.truthy(memo.ev(tree)) for k, tree in trees.items()}
+        s, l, f = got["S"], got["L"], got["F"]
+        ok = {
+            "job": got["job"] == (s or l or f),
+            "write": got["write"] == f,
+            "label": got["label"] == l,
+            "status": got["post"] == (s and poster != "evaluate")
+            and got["settle"] == (s and verdict != "superseded")
+            and got["dispatch"] == (s and event == "workflow_run" and recorded == "true"),
+            "nothing": not (cancelled or (event == "workflow_dispatch" and ref != MASTER))
+            or not any(got[k] for k in ("job", "write", "post", "label", "settle", "dispatch")),
+            "checkout": got["checkout"] or not (got["write"] or got["settle"]),
+        }
+        for k, fine in ok.items():
+            if not fine and not bad[k]:
+                bad[k] = "first bad row %r gives %r" % (row, got)
+    if rows != 24576:
+        for k in bad:
+            bad[k] = bad[k] or "the table has %d rows, want 24576" % rows
+for k, label in CASES.items():
+    print(label + "\t" + bad[k])
+PY
+    UNION_OUT=$(python3 -I "$T/union.py" "$EVAL_PY" "$T/exprs.json" 2>&1) || UNION_OUT="union: the table runs"$'\t'"$UNION_OUT"
+    UNION_N=0
+    while IFS=$'\t' read -r u_label u_bad; do
+        UNION_N=$((UNION_N + 1))
+        if [ -z "$u_bad" ]; then h_pass "$u_label"; else h_fail "$u_label" "$u_bad"; fi
+    done <<< "$UNION_OUT"
+    h_eq "union: every case reported" 6 "$UNION_N"
+    # Neither step may run after a failed step, so each leans on GitHub's own success().
+    u_bad=''
+    for u_step in "$STEP_POST" "$STEP_SETTLE"; do
+        u_if=$(hp_step_if "$WF" "$u_step")
+        [ -n "$u_if" ] || u_bad+="[$u_step: no condition] "
+        if command grep -qE '(always|cancelled|success|failure)\(' <<< "$u_if"; then u_bad+="[$u_step: $u_if] "; fi
+    done
+    h_eq "union: the post and settle steps name no status function" "" "$u_bad"
+    if [ "${HS_ONLY:-}" = union ]; then h_done; fi
+fi
+
+# ---- chain: how many queue waits and runner jobs one approval takes ----
+if hs_block chain; then
+    # hs_chain <workflow>: "<waits> <jobs>". Waits is the longest needs: chain plus the
+    # stub's own job. Jobs is the job count plus the stub's.
+    hs_chain() {
+        python3 -I -c '
+import re
+import sys
+
+needs, job, in_jobs = {}, None, False
+for line in open(sys.argv[1], encoding="utf-8"):
+    if re.match(r"^[A-Za-z_]", line):
+        in_jobs = line.startswith("jobs:")
+        continue
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if in_jobs else None
+    if m:
+        job = m.group(1)
+        needs[job] = []
+        continue
+    m = re.match(r"^    needs: (.+)$", line) if job else None
+    if m:
+        needs[job] = [n for n in re.split(r"[\[\], ]+", m.group(1).strip()) if n]
+
+
+def depth(j):
+    return 1 + max([depth(n) for n in needs[j]] or [0])
+
+
+print(max(depth(j) for j in needs) + 1, len(needs) + 1)
+' "$1"
+    }
+    cat > "$T/old.yml" <<'YML'
+name: old shape
+on:
+  workflow_run:
+jobs:
+  mark-pending:
+    runs-on: x
+  human-signoff:
+    needs: mark-pending
+  post-status:
+    needs: [mark-pending, human-signoff, human-approved-fingerprint]
+  needs-a-human-label:
+    needs: [human-signoff, human-approved-fingerprint]
+  human-approved-fingerprint:
+    needs: human-signoff
+YML
+    h_eq "chain: the old five-job shape takes 5 waits and 6 jobs" "5 6" "$(hs_chain "$T/old.yml" 2>&1)"
+    h_eq "chain: the real workflow takes 4 waits and 4 jobs" "4 4" "$(hs_chain "$WF" 2>&1)"
+    if [ "${HS_ONLY:-}" = chain ]; then h_done; fi
+fi
+
+# ---- perms: each job's token scopes ----
+if hs_block perms; then
+    # hs_scopes <workflow> <job id>: the job's scopes, sorted, on one line.
+    hs_scopes() {
+        hp_perms "$(hp_job "$1" "$2")" | sed -E '/^ *#/d; s/^ +//; s/ +#.*$//' | sort | tr '\n' ',' | sed 's/,$//'
+    }
+    EVAL_SCOPES='actions: read,contents: read,issues: read,pull-requests: read,statuses: write'
+    WRITE_SCOPES='actions: write,checks: read,contents: read,issues: write,pull-requests: write,statuses: write'
+    h_eq "perms: evaluate grants exactly its five scopes" "$EVAL_SCOPES" "$(hs_scopes "$WF" human-signoff)"
+    h_eq "perms: post-status grants exactly its six scopes" "$WRITE_SCOPES" "$(hs_scopes "$WF" post-status)"
+    P_CODE=$(hp_job "$WF" post-status | sed -E '/^ *#/d')
+    if [ -n "$P_CODE" ] && ! command grep -qE 'hs_fetch_head|(^|[[:space:]{,])ref:|git( -C [^ ]+)? fetch' <<< "$P_CODE"; then
+        h_pass "perms: post-status fetches no PR head"
+    else
+        h_fail "perms: post-status fetches no PR head" "a fetch, a ref: or an empty job block"
+    fi
+    awk '$0 == "  human-signoff:" { f = 1 } f && $0 == "      issues: read" { $0 = "      issues: write"; f = 0 } { print }' "$WF" > "$T/perm-mut.yml"
+    if cmp -s "$WF" "$T/perm-mut.yml"; then
+        h_fail "perms: an evaluate job with issues: write is rejected" "the mutant equals the workflow"
+    elif [ "$(hs_scopes "$T/perm-mut.yml" human-signoff)" = "$EVAL_SCOPES" ]; then
+        h_fail "perms: an evaluate job with issues: write is rejected" "accepted"
+    else
+        h_pass "perms: an evaluate job with issues: write is rejected"
+    fi
+    if [ "${HS_ONLY:-}" = perms ]; then h_done; fi
+fi
+
+# ---- late: the real write step on late, moved and broken reads ----
+HEAD_A=1111111111111111111111111111111111111111
+HEAD_B=2222222222222222222222222222222222222222
+FP_X=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+FP_Y=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+FP_Z=cccccccccccccccccccccccccccccccccccccccc
+LABEL_AT=2026-11-02T22:58:17Z
+TITLE='hs:synchronize:'
+hp_step_body "$WF" "$STEP_WRITE" > "$T/write-step.sh"
+hp_step_body "$WF" "$STEP_POST" > "$T/post-step.sh"
+if [ ! -s "$T/write-step.sh" ] || [ ! -s "$T/post-step.sh" ]; then
+    h_fail "late-write: both step bodies are found" "one is empty"
+fi
+
+# make_gh_stub <dir>: writes <dir>/bin/gh, which answers from files in <dir>. Same stub as
+# bin/test-human-signoff-classifier, plus the pull request read: live-head holds the
+# head it prints, and a fail-pr-read file makes the read fail.
+make_gh_stub() {
+    mkdir -p "$1/bin"
+    cat > "$1/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+d="$HS_STUB_DIR"
+a="$*"
+printf '%s\n' "$a" >> "$d/gh.log"
+case "$a" in
+    *"--method DELETE"*"/labels/"*) exit 0 ;;
+    *"--method POST"*) exit 0 ;;
+    *"/pulls/"*)
+        [ -f "$d/fail-pr-read" ] && exit 1
+        if [ -f "$d/live-head" ]; then cat "$d/live-head"; else echo '[]'; fi ;;
+    *"/actions/workflows/human-signoff.yml/runs"*) printf '[{"workflow_runs": %s}]\n' "$(cat "$d/runs.json")" ;;
+    *"/actions/runs/"*) cat "$d/self-title" ;;
+    *"/labels"*) printf '[%s]\n' "$(cat "$d/labels.json")" ;;
+    *"/comments"*) printf '[%s]\n' "$(cat "$d/comments.json")" ;;
+    *"/events"*) printf '[%s]\n' "$(cat "$d/events.json")" ;;
+    *) echo '[]' ;;
+esac
+exit 0
+STUB
+    chmod +x "$1/bin/gh"
+}
+# lib_call <function> [args]: runs one lib function in its own strict shell.
+lib_call() {
+    # shellcheck disable=SC2016  # expands in the child bash
+    bash -c 'set -euo pipefail; lib=$1; shift; source "$lib"; "$@"' _ "$LIB" "$@"
+}
+# mk <case> <live head>: the base fixture. The label is held, there is no record and no
+# other run. Sets D.
+mk() {
+    D="$T/late-$1"
+    mkdir -p "$D/ws/bin/lib" "$D/tmp"
+    make_gh_stub "$D"
+    cp "$LIB" "$D/ws/bin/lib/human-signoff-classifier.sh"
+    printf '%s\n' "$2" > "$D/live-head"
+    printf '%s' "$TITLE" > "$D/self-title"
+    printf '[{"name":"human-approved"}]' > "$D/labels.json"
+    jq -n --arg c "$LABEL_AT" '[{event:"labeled",label:{name:"human-approved"},created_at:$c}]' > "$D/events.json"
+    printf '[]' > "$D/comments.json"
+    printf '[]' > "$D/runs.json"
+}
+# record <fp> <head>: one bot record comment, newer than the label.
+record() {
+    jq -n --arg b "$(lib_call hs_record_comment_body "$1" "$2")" \
+        '[{user:{login:"github-actions[bot]",type:"Bot"},created_at:"2026-11-02T23:01:00Z",body:$b}]' > "$D/comments.json"
+}
+# run_write <run head> <reason> <fp>: runs the real write step for a drop in $D.
+# Sets W_RC, W_OUT, W_LOG (gh calls) and W_GOUT ($GITHUB_OUTPUT).
+run_write() {
+    local body
+    body=$(lib_call hs_drop_comment_body "$2" "$1")
+    : > "$D/gh.log"
+    : > "$D/out"
+    W_RC=0
+    # shellcheck disable=SC2016  # expands in the child bash
+    W_OUT=$(cd "$D/ws" && env -i PATH="$D/bin:$PATH" HOME="$D" HS_STUB_DIR="$D" GH_TOKEN=x GH_REPO=o/r PR=7 \
+        VERDICT=drop BODY="$body" APPROVED_AT='' REASON="$2" FP="$3" HEAD_SHA="$1" \
+        GITHUB_RUN_ID=100 GITHUB_EVENT_NAME=workflow_run RUNNER_TEMP="$D/tmp" GITHUB_OUTPUT="$D/out" \
+        bash -c 'set -euo pipefail; source "$0"' "$T/write-step.sh" 2>&1) || W_RC=$?
+    W_LOG=$(cat "$D/gh.log")
+    W_GOUT=$(cat "$D/out")
+}
+# held_bad <value>: what is wrong with a run that held its revoke (empty when nothing is).
+held_bad() {
+    local bad=''
+    [ "$W_RC" = 0 ] || bad+=" rc=$W_RC"
+    [ "$W_GOUT" = "held=$1" ] || bad+=" output=[$W_GOUT]"
+    [[ "$W_LOG" != *'--method'* ]] || bad+=" wrote"
+    printf '%s' "$bad"
+}
+# revoke_bad: what is wrong with a run that revoked (empty when nothing is).
+revoke_bad() {
+    local bad=''
+    [ "$W_RC" = 0 ] || bad+=" rc=$W_RC"
+    [ -z "$W_GOUT" ] || bad+=" output=[$W_GOUT]"
+    [[ "$W_LOG" == *'--method POST repos/o/r/issues/7/comments'*'hs-approved-diff: revoked'* ]] || bad+=" no-revoked-comment"
+    [[ "$W_LOG" == *'--method DELETE repos/o/r/issues/7/labels/human-approved'* ]] || bad+=" no-label-DELETE"
+    printf '%s' "$bad"
+}
+late() { # label bad
+    if [ -z "$2" ]; then h_pass "late-write: $1"; else h_fail "late-write: $1" "$2; out: $W_OUT; gh: $W_LOG"; fi
+}
+
+mk replay "$HEAD_B"; record "$FP_Y" "$HEAD_B"
+run_write "$HEAD_A" missing "$FP_X"
+late "a late run of an older head keeps the label a record covers" "$(held_bad moved)"
+
+mk changed "$HEAD_A"; record "$FP_Y" "$HEAD_A"
+run_write "$HEAD_A" mismatch "$FP_X"
+bad=$(revoke_bad)
+run_write "$HEAD_A" missing "$FP_X"
+late "a changed diff on the live head still loses the label" "$bad$(revoke_bad)"
+
+mk moved-changed "$HEAD_B"; record "$FP_Y" "$HEAD_A"
+run_write "$HEAD_A" mismatch "$FP_X"
+bad=$(held_bad moved)
+run_write "$HEAD_B" mismatch "$FP_Z"
+late "a changed diff under a moved head loses the label in the new head's run" "$bad$(revoke_bad)"
+
+mk comments "$HEAD_A"; printf '{"message":"Server Error"}' > "$D/comments.json"
+run_write "$HEAD_A" missing "$FP_X"
+late "unreadable comments revoke" "$(revoke_bad)"
+
+mk pr-read "$HEAD_A"; : > "$D/fail-pr-read"
+run_write "$HEAD_A" missing "$FP_X"
+late "a failed live-head read revokes" "$(revoke_bad)"
+
+mk malformed null
+run_write "$HEAD_A" missing "$FP_X"
+bad=$(revoke_bad)
+printf '%s\n' "${HEAD_B%2}" > "$D/live-head"
+run_write "$HEAD_A" missing "$FP_X"
+late "a malformed live head revokes" "$bad$(revoke_bad)"
+
+mk inflight "$HEAD_A"
+jq -n --arg t "$TITLE" '[{id:200,status:"in_progress",display_title:$t,created_at:"2026-11-02T23:01:00Z"}]' > "$D/runs.json"
+run_write "$HEAD_A" missing "$FP_X"
+late "an approving run in flight still defers" "$(held_bad deferred)"
+
+mk reason "$HEAD_A"; record "$FP_Y" "$HEAD_A"
+run_write "$HEAD_A" missing "$FP_X"
+bad=$(revoke_bad)
+[[ "$W_LOG" == *'the PR diff changed after the label was applied'* ]] || bad+=" wrong-reason"
+late "a differing record is reported as a changed diff" "$bad"
+
+printf 'not json' > "$T/bad-comments.json"
+# shellcheck disable=SC2016  # expands in the child bash
+A_OUT=$(bash -c 'set -euo pipefail; source "$1"
+    hs_eval_approval synchronize "" ui-paths human-approved "$2" "$3" > /dev/null 2>&1 || true
+    echo "$HS_VERDICT $HS_DROP_REASON $HS_GATE_RED"' _ "$LIB" "$FP_X" "$T/bad-comments.json" 2>&1) || A_OUT="crashed: $A_OUT"
+h_eq "late-write: an unreadable record grants no approval" "drop error 1" "$A_OUT"
+
+# post_count [HELD=<value>]: how many statuses the real post step posts for a red drop.
+post_count() {
+    : > "$D/gh.log"
+    # shellcheck disable=SC2016  # expands in the child bash
+    env -i PATH="$D/bin:$PATH" HOME="$D" HS_STUB_DIR="$D" GH_TOKEN=x GH_REPO=o/r PR=7 HEAD_SHA="$HEAD_A" \
+        STATE=failure VERDICT=drop POSTER=post-status RUN_URL=u "$@" \
+        bash -e "$T/post-step.sh" > /dev/null 2>&1 || printf 'rc=%s ' "$?"
+    command grep -c -- "--method POST repos/o/r/statuses/$HEAD_A" "$D/gh.log" || true
+}
+mk post "$HEAD_A"
+h_eq "late-write: a held run posts no status" "0 then 1" "$(post_count HELD=moved) then $(post_count)"
+
+h_done

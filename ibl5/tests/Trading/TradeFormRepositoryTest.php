@@ -124,6 +124,6 @@ class TradeFormRepositoryTest extends WideUnitTestCase
     {
         $this->repository->getTeamPlayerCount(2);
 
-        $this->assertStringEndsWith('AND ordinal <= 960', $this->getExecutedQueries()[0]);
+        $this->assertStringEndsWith('AND (ordinal IS NULL OR ordinal <= 960)', $this->getExecutedQueries()[0]);
     }
 }

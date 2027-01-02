@@ -245,7 +245,7 @@ test.describe('Trade offer ownership: the sending side must own each checked ass
     await expect(alert).toContainText(REFUSAL_TEXT);
     // innerText follows the CSS, so this fails without the newline or without pre-line.
     expect((await alert.innerText()).split('\n')).toEqual([
-      'Your trade offer was not sent because one of the checked items no longer belongs to the team sending it.',
+      'Your trade offer was not sent because one of the checked items no longer belongs to the team sending it, or the player is on waivers or has retired.',
       'Check your players and picks, then send the offer again.',
     ]);
     await expect(alert).not.toContainText('Reload');

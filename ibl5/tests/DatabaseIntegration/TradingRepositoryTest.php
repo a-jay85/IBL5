@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use Database\BaseMysqliRepository;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 
 use Trading\TradeCashRepository;
@@ -37,6 +39,7 @@ class TradingRepositoryTest extends DatabaseTestCase
 
     protected function tearDown(): void
     {
+        BaseMysqliRepository::clearSharedLeagueContext();
         unset($_SERVER['SERVER_NAME']);
         parent::tearDown();
     }
@@ -223,6 +226,18 @@ class TradingRepositoryTest extends DatabaseTestCase
         self::assertSame($baseline + 3, $count);
     }
 
+    public function testGetTeamPlayerCountIncludesNullOrdinalButNotWaivedOrRetired(): void
+    {
+        $baseline = $this->formRepo->getTeamPlayerCount(3);
+
+        $this->insertTestPlayer(200030104, 'Trade Count P1', ['teamid' => 3, 'ordinal' => 100]);
+        $this->db->query('UPDATE ibl_plr SET ordinal = NULL WHERE pid = 200030104');
+        $this->insertTestPlayer(200030105, 'Trade Count P2', ['teamid' => 3, 'ordinal' => \League\JsbConstants::WAIVERS_ORDINAL + 1]);
+        $this->insertTestPlayer(200030106, 'Trade Count P3', ['teamid' => 3, 'ordinal' => 300, 'retired' => 1]);
+
+        self::assertSame($baseline + 1, $this->formRepo->getTeamPlayerCount(3));
+    }
+
     public function testGetTeamPlayerCountOffseasonExcludesExpired(): void
     {
         // Player with cy=1, cyt=1 — next year is cy+1=2, salary_yr2=0 → expired
@@ -252,6 +267,18 @@ class TradingRepositoryTest extends DatabaseTestCase
 
         // Only the active player adds to the count
         self::assertSame($baseline + 1, $count);
+    }
+
+    public function testRosterReadsStayOnIblTablesInOlympicsContext(): void
+    {
+        $baseline = $this->formRepo->getTeamPlayerCount(3);
+        $this->insertTestPlayer(200030113, 'Trade IBL Only', ['teamid' => 3, 'ordinal' => 100]);
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+        BaseMysqliRepository::setSharedLeagueContext($context);
+
+        self::assertSame($baseline + 1, $this->formRepo->getTeamPlayerCount(3));
+        self::assertContains(200030113, array_column($this->formRepo->getTeamPlayersForTrading(3), 'pid'));
     }
 
     // ── Player existence check ──────────────────────────────────

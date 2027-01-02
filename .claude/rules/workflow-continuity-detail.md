@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-31
+last_verified: 2027-01-01
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -19,8 +19,6 @@ Internals behind `.claude/rules/workflow-continuity.md` § Post-Plan. Read befor
 
 Background for `.claude/rules/workflow-continuity.md` § Worktree Setup.
 
-Skip creation only when this task's worktree already exists (or the plan names one).
-
 `bin/wt-stack stop` acts only on a stack that `start` brought up, so a stack the user started with `bin/wt-up` keeps running.
 
 ## Engine
@@ -38,7 +36,6 @@ branch; it survives you closing Claude Code. Engine selection:
   (`harness/slim_review.py`, ADR-0328) and posts its findings in the sticky
   `<!-- pr-ready-verdict -->` comment. An important finding or a degraded seat leaves the PR
   unarmed with one DM. It exits **0**, **1**, **3**, **75** (usage pause) or **76** (GitHub unreachable).
-  There is no plan-fidelity review or verdict.
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten
   on GitHub), a **folder that could not follow the remote head** (`uncommitted-edits` or
@@ -47,17 +44,18 @@ branch; it survives you closing Claude Code. Engine selection:
   an **expired login** (`llm-auth-expired`), and a **hung step**: `subprocess-timeout` (a
   bounded step past its timeout, git calls included) or `precommit-hang`
   (`bin/pre-commit-hook` past 300 s). The `RESULT:` line names the step. When
-  `bin/post-plan-fleet`'s 90-minute timeout fires, its DM names the last step started.
+  `bin/post-plan-fleet`'s 90-minute timeout fires, its DM names the last step or phase 7 wait.
   The run stops for a human. After a usage limit,
   re-run `bin/post-plan-now` once it resets. After an expired login, run `claude`, `/login`, then re-run.
+  A run that only waited for GitHub's checks sends a `STILL WAITING` DM outside #errors, and the fleet deletes its failure comment. Live reads must prove an open non-draft PR at the same head, no blocker, and required checks passed or still running. Otherwise the DM is loud and names each blocker, such as a missing `human-approved`.
   A remote head that only adds merged stacked child PRs is adopted after the phase 6 review. The harness disarms, then reviews, runs CI and arms once more. A second move is `remote-head-diverged`.
   A conflict on a generated file flagged `regen_on_conflict` in the ladder's `GENERATED_FILES`
   registry skips the LLM resolver. Two entries carry the flag: `ibl5/phpstan-baseline.neon` and
   the glob `ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/*.png` (that one directory
   only). For a VR PNG both sides modified, the harness takes master's copy with no generator run;
   a modify/delete conflict still goes to the resolver. The branch's screenshot is dropped on
-  purpose. Visual Regression stays red until a human applies the `update-baselines` label, which
-  regenerates it in CI. The harness never adds that label. For the baseline, once every other
+  purpose. Visual Regression stays red until a human (never the harness) applies the
+  `update-baselines` label, which regenerates it in CI. For the baseline, once every other
   conflicted file resolves, the harness takes master's copy, runs
   `bin/regen-baselines` on the merged tree and commits the output in the replay. It then
   rewrites that file's section of the lost-work pre-patch to the master-to-merged diff, so the
@@ -86,11 +84,11 @@ On the commit path that detection is structural: any non-zero `git commit` is tr
 gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is still caught.
 `bin/post-plan-now` also exits **6** from its in-flight duplicate-run guard.
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
-It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
+It also exits **7** when run from the main checkout (ADR-0062).
 `cd` into the target worktree and re-run.
-Post-plan arms auto-merge only when the slim review seat passes (ADR-0328) and the /pr-review done marker exists (ADR-0332). An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
+Post-plan arms auto-merge only when the slim review seat passes (ADR-0328) and a `pr-review-done` marker matches the PR's current tree or the same PR diff (ADR-0332). An important finding or a degraded seat leaves the PR unarmed. A hold also disarms an armed PR. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree or the same PR diff (ADR-0332). Post-plan does not start that review. `bin/review-late-push-starter` starts it once CI is green and the run has ended (ADR-0332 addendum 2026-12-16). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
+A patch-level bump of ibl5/package.json and ibl5/bun.lock, proven by harness/boring_bump.py, needs no marker (addendum 2026-12-31). `bin/review-late-push-starter` starts the review once CI is green and the run ended. Then `bin/pr-review-now` calls `runner.py --review-done-settle`, which arms through the same gate. An important finding that no diff line carries, or a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
 
 **PR-cycle skips.** `bin/pr-cycle` skips human-only holds. A DIRTY one gets rebase-only,
 a BLOCKED-CHECK one a red-CI rescue, and a stale one a full run:
@@ -112,7 +110,7 @@ the PR. Phase 6.5 then arms it by the rule in the section above.
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. The same arming rule applies.
+not an error.
 
 A plan-blind `bin/post-plan-now` fire runs `bin/capture-intent --auto` itself, before it
 detaches. It refuses with exit 11 only from a shell that has a session id. In any other shell

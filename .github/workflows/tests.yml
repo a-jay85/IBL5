@@ -1173,6 +1173,14 @@ jobs:
       - name: Run-body expression interpolation
         if: ${{ !cancelled() }}
         run: bin/check-workflow-run-interpolation
+      # bot push race: two overlapping master runs push the same generated file, so
+      # one goes red or drops its newer numbers (backlog#2411, PR #4705). The harness
+      # runs first so a broken matcher fails loudly.
+      - name: Check bot pushes to master survive a second run
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-workflow-bot-push
+          bin/check-workflow-bot-push
       # concurrency-key: a workflow_run workflow with cancel-in-progress must lead a
       # group segment with the head SHA (and, at workflow level, the trigger event),
       # so a skipped sibling or a stale event cannot cancel a live run (backlog#1655).

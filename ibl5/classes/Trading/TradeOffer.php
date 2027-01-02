@@ -329,7 +329,8 @@ class TradeOffer implements TradeOfferInterface
     }
 
     /**
-     * Mirrors the ownership conditions of the accept-time updates in TradeAssetRepository.
+     * Mirrors the conditions of the accept-time updates in TradeAssetRepository. A NULL
+     * ordinal counts as active there, so it does here.
      */
     private function canSend(int $senderTeamId, string $type, int $itemId): bool
     {
@@ -343,8 +344,8 @@ class TradeOffer implements TradeOfferInterface
 
         return $player !== null
             && $player['teamid'] === $senderTeamId
-            && $player['ordinal'] !== null
-            && $player['ordinal'] <= \League\JsbConstants::WAIVERS_ORDINAL;
+            && $player['retired'] === 0
+            && ($player['ordinal'] === null || $player['ordinal'] <= \League\JsbConstants::WAIVERS_ORDINAL);
     }
 
     /**

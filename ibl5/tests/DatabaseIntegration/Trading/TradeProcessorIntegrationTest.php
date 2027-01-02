@@ -560,6 +560,73 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pid));
     }
 
+    public function testWaivedPlayerCannotChangeTeams(): void
+    {
+        $pidA = 200043501;
+        $pidB = 200043502;
+        $this->seedPlayer($pidA, 'Waived Test A', 1, 'PG');
+        $this->seedPlayer($pidB, 'Waived Test B', 2, 'SG');
+        $offer = $this->seedPendingTrade([
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $this->setOrdinal($pidA, \League\JsbConstants::WAIVERS_ORDINAL + 1);
+
+        $result = $this->processor->processTrade($offer);
+
+        self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidA));
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+    }
+
+    public function testPlayerAtTheWaiverLineStillMoves(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Waived Test A', 1, 'PG');
+        $offer = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $this->setOrdinal($pid, \League\JsbConstants::WAIVERS_ORDINAL);
+
+        self::assertTrue($this->processor->processTrade($offer)['success']);
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
+    public function testPlayerWithNoOrdinalCountsAsActiveAndMoves(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Waived Test A', 1, 'PG');
+        $offer = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $this->db->query("UPDATE ibl_plr SET ordinal = NULL WHERE pid = {$pid}");
+
+        self::assertTrue($this->processor->processTrade($offer)['success']);
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
+    // ── Scenario 10: players the offer form would no longer list ──
+
+    public function testRetiredPlayerCannotBeTraded(): void
+    {
+        $pidX = 200043501;
+        $pidY = 200043502;
+        $this->seedPlayer($pidX, 'Retired Test X', 1, 'PG');
+        $this->seedPlayer($pidY, 'Retired Test Y', 2, 'SG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        (new \JsbParser\Repositories\RetRepository($this->db))->markPlayerRetired($pidX);
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidX));
+        self::assertSame(2, $this->getPlayerTeamId($pidY));
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */
@@ -611,6 +678,15 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
     }
 
     private function setPlayerOrdinal(int $pid, int $ordinal): void
+    {
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET ordinal = ? WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('ii', $ordinal, $pid);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    private function setOrdinal(int $pid, int $ordinal): void
     {
         $stmt = $this->db->prepare("UPDATE ibl_plr SET ordinal = ? WHERE pid = ?");
         self::assertNotFalse($stmt);

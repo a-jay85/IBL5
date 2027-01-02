@@ -10,13 +10,19 @@ use Module\ModuleServices;
 /**
  * Composition root for modules/Trading/index.php.
  *
- * maketradeoffer.php, accepttradeoffer.php, rejecttradeoffer.php and dismisstradenote.php
- * call controller() too.
+ * maketradeoffer.php, accepttradeoffer.php, rejecttradeoffer.php and dismisstradenote.php call
+ * iblOnlyGuard() and controller().
  */
 final class TradingFactory implements ModuleFactoryInterface
 {
     public function __construct(private readonly ModuleServices $services)
     {
+    }
+
+    /** Built apart from controller() so a refused request constructs no trade objects. */
+    public function iblOnlyGuard(): \League\IblOnlyActionGuard
+    {
+        return new \League\IblOnlyActionGuard($this->services->leagueContext());
     }
 
     public function controller(): \Trading\TradingController

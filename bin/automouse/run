@@ -2578,13 +2578,20 @@ postplan_budget() {
     fi
 }
 
-# Best-effort cleanup after a post-plan wall-kill. The shim SIGKILLs
-# bin/post-plan-now's bash before its TERM trap can call conclude_status_badge,
+# Best-effort cleanup after a post-plan wall-kill. A tree that ignores TERM is
+# SIGKILLed before bin/post-plan-now's TERM trap can call conclude_status_badge,
 # so the post-plan-running label would stay on the PR. Reuse post-plan-now's
 # own helper (defined above its sourced-guard) from a subshell; never fail.
+# When the trap did run and posted its comment, this phase's log holds the URL.
+# Status 0 then removes the label without posting a second comment.
 postplan_release_label_after_cap() {
     local status=$1 pr=$2
     case "$pr" in ''|*[!0-9]*) return 0 ;; esac
+    if [ -n "${PP_LOG_BEFORE:-}" ] && awk -v skip="$PP_LOG_BEFORE" \
+        'NR > skip && /^post-plan-now: failure-comment=https:/ { found = 1 } END { exit !found }' \
+        "$LOG" 2>/dev/null; then
+        status=0
+    fi
     ( source "$SELF_DIR/../post-plan-now" && conclude_status_badge "$status" "$pr" ) \
         >> "$LOG" 2>&1 || true
     return 0

@@ -21,7 +21,7 @@ cd /Users/ajaynicolas/GitHub/IBL5 \
   && [ "$(gh pr list -R a-jay85/IBL5 --head @@SLUG@@-part-J --base <baseRefName> --state merged --json number --jq length)" -ge 1 ] \
   && { [ -d ../IBL5-worktrees/@@SLUG@@-part-K ] || bin/wt-new --existing @@SLUG@@-part-K; } \
   && cd ../IBL5-worktrees/@@SLUG@@-part-K && git fetch origin <baseRefName> @@SLUG@@-part-K \
-  && { git merge-base --is-ancestor origin/@@SLUG@@-part-K @@SLUG@@-part-K || git merge-base --is-ancestor origin/<baseRefName> @@SLUG@@-part-K; } \
+  && { git merge-base --is-ancestor origin/@@SLUG@@-part-K @@SLUG@@-part-K || git log -g --format=%H @@SLUG@@-part-K | grep -qx "$(git rev-parse origin/@@SLUG@@-part-K)"; } \
   && git rebase --onto origin/<baseRefName> "$(git config --get branch.@@SLUG@@-part-K.iblBaseTip || echo <tip>)" @@SLUG@@-part-K \
   && git config branch.@@SLUG@@-part-K.iblBase <baseRefName> \
   && git config branch.@@SLUG@@-part-K.iblBaseTip "$(git rev-parse origin/<baseRefName>)" \

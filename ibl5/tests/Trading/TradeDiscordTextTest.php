@@ -15,6 +15,28 @@ class TradeDiscordTextTest extends TestCase
         return intdiv(strlen((string) mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2);
     }
 
+    public function testCalledOffWithNoReasonsIsOneSentence(): void
+    {
+        self::assertSame('This trade is no longer valid.', TradeDiscordText::calledOff([]));
+    }
+
+    public function testCalledOffListsOneReasonPerLine(): void
+    {
+        self::assertSame(
+            "This trade is no longer valid:\nFirst.\nSecond.",
+            TradeDiscordText::calledOff(['First.', 'Second.'])
+        );
+    }
+
+    public function testCalledOffOverTheLimitKeepsTheFirstLineAndCountsTheRest(): void
+    {
+        $text = TradeDiscordText::calledOff(array_fill(0, 100, str_repeat('a', 50)));
+
+        self::assertStringStartsWith("This trade is no longer valid:\n", $text);
+        self::assertMatchesRegularExpression('/\nand \d+ more$/', $text);
+        self::assertLessThanOrEqual(TradeDiscordText::LIMIT, self::units($text));
+    }
+
     /** @return array<string, array{int}> */
     public static function withinLimitProvider(): array
     {

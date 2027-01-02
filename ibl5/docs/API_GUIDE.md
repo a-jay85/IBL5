@@ -1,6 +1,6 @@
 ---
 description: REST API architectural overview — auth, rate limiting, ETag caching, controller inventory, route table, and full per-endpoint reference.
-last_verified: 2026-12-23
+last_verified: 2027-01-01
 ---
 
 # API Guide
@@ -214,7 +214,7 @@ The following failures apply to every authenticated endpoint and are **not** rep
 - `429 Too Many Requests` — rate limit exceeded (raised by `RateLimiter`)
 - Router-level `404` — no route matches the path (no error envelope)
 
-Per-endpoint entries list only the error codes that the controller itself raises. The full closed set is: `400 bad_request` · `403 forbidden` · `404 no_boxscore` · `404 not_found` · `409 trade_illegal` · `409 trade_auto_rejected` · `500 processing_error`. See [HTTP Status Codes](#http-status-codes) for the complete status-code table.
+Per-endpoint entries list only the error codes that the controller itself raises. The full closed set is: `400 bad_request` · `403 forbidden` · `404 no_boxscore` · `404 not_found` · `409 trade_illegal` · `409 trade_try_again` · `409 trade_auto_rejected` · `500 processing_error`. See [HTTP Status Codes](#http-status-codes) for the complete status-code table.
 
 ### GET /health
 Returns API liveness and database reachability status; does not use the standard envelope.
@@ -474,7 +474,7 @@ Content-Type: application/json
 ```
 **Response `200`:** standard envelope; `data` fields: `accepted` (bool, always `true`), `story` (string — trade story text).
 **Conditional requests:** not supported.
-**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_illegal`: the trade now breaks a salary cap or roster limit, or it failed on a player or pick although the check for a called-off offer found nothing wrong; the message gives every reason, one per line, and the offer stays pending. `409 trade_auto_rejected`: a player or pick in the offer can no longer be sent; the offer is removed and each team gets a note. `500 processing_error`: trade processing failed.
+**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_illegal`: the trade now breaks a salary cap or roster limit; the message gives every reason, one per line, and the offer stays pending. `409 trade_try_again`: the site had a passing fault; nothing moved, the offer stays pending and the GM can accept again. `409 trade_auto_rejected`: the site called off the offer because a player, pick, cash amount, other item or team in it can no longer be used. Nothing moved, the offer is removed and each team gets a note with the whole offer. The message is "This trade is no longer valid:" and then every reason, one per line. `500 processing_error`: trade processing failed.
 **Service key.** A missing or standard-tier key gets `403 forbidden` with the message `Only the IBLbot service key can accept trades.` This check runs before the offer ID or body is read.
 
 ### POST /trades/{offerId}/decline
@@ -495,7 +495,7 @@ Content-Type: application/json
 ```
 **Response `200`:** standard envelope; `data` fields: `declined` (bool, always `true`), `offering_team` (string — team name of the offering side), `offering_gm_discord_id` (string — Discord ID of the offering GM).
 **Conditional requests:** not supported.
-**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_auto_rejected` means a player or pick in the offer can no longer be sent; the offer is removed, each team gets a note, no decline message is sent and the response message gives the reasons.
+**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_auto_rejected`: the site called off the offer before the decline because a player, pick or team in it can no longer be used. Nothing moved, the offer is removed, each team gets a note with the whole offer and no decline message is sent. The message is "This trade is no longer valid:" and then every reason, one per line.
 **Service key.** A missing or standard-tier key gets `403 forbidden` with the message `Only the IBLbot service key can decline trades.` This check runs before the offer ID or body is read.
 
 ### POST /bug-pipeline/enqueue
@@ -724,7 +724,7 @@ $stmt->execute();
 - **400** Bad Request — Invalid parameters
 - **401** Unauthorized — Missing/invalid authentication
 - **404** Not Found — Resource not found
-- **409** Conflict: The request is valid but a league rule refuses it (`trade_illegal`), or the trade offer was called off (`trade_auto_rejected`)
+- **409** Conflict: The request is valid but a league rule refuses it (`trade_illegal`), a passing fault stopped it (`trade_try_again`), or the site called off the trade offer (`trade_auto_rejected`)
 - **429** Too Many Requests — Rate limit exceeded
 - **500** Internal Server Error
 

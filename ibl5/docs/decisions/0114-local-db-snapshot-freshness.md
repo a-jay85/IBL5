@@ -1,6 +1,6 @@
 ---
 description: Introduces ibl5/bin/db-sync-now (lock, throttle, marker, --from-backup), a detached sim-hook in bin/sim-recap-tick, a main-stack guard in bin/db-test-up, and a bin/db-sync-cron-setup nightly launchd agent — keeping the local developer DB within one sim or one night of prod.
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 ---
 
 # ADR-0114: Local DB snapshot freshness
@@ -71,9 +71,13 @@ The sim-hook in `generate()` fires `ibl5/bin/db-sync-now` as a background proces
 
 **Rejected:** writing a "sync wanted" flag file that a separate drainer processes. That design requires a second scheduled job, a second failure surface (what if the drainer crashes?), and delays in-season freshness by however long the drain interval is — for no benefit beyond avoiding the `nohup` pattern. The sync self-guards (lock, throttle, container check), so firing it per-sim from multiple concurrent ticks is safe: the second invocation exits 0 with `already running`, the others are throttled.
 
+## Addendum — sim trigger is Mac-host only (2027-01-01) <!-- slop-ok -->
+
+Decision 1 and Decision 8 fire the sync from `bin/sim-recap-tick` after a sim is stored. Since ADR-0154 and ADR-0196 the tick runs on both GitHub Actions and the Mac. The sync now fires only in `launchd` host mode, and the Actions host logs `db-sync skipped`. A sim stored by Actions reaches the local DB through the nightly restore or a manual run.
+
 ## Consequences
 
-- Positive: the local developer DB refreshes within one sim-tick cycle (~5 minutes) of a new sim landing on prod during the active season.
+- Positive: when the Mac tick stores a sim, it starts a local DB refresh right away.
 - Positive: an overnight restore catches off-season accumulation with no user action.
 - Positive: `ibl5/bin/db-sync-now --status` and the marker file give instant human-readable observability at any time; the `BROKEN` state is never silent.
 - Positive: `bin/db-test-up` on the main stack can no longer silently race a running sync.

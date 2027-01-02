@@ -344,7 +344,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $responder->expects($this->never())->method('success');
         $responder->expects($this->once())
             ->method('error')
-            ->with(409, 'trade_auto_rejected', 'This trade offer was called off. First. Second.');
+            ->with(409, 'trade_auto_rejected', "This trade is no longer valid:\nFirst.\nSecond.");
 
         $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys(), $autoReject);
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);

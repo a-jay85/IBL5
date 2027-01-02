@@ -128,6 +128,22 @@
     margin: 0.25rem 0;
 }
 
+/* A called-off offer card has two blocks: why it ended, then what the offer was.
+   Lines sit close inside a block. The gap between the blocks matches the gap under
+   the card title (.trade-offer-card__header). */
+.trade-offer-card__message {
+    max-width: 60ch;
+}
+
+.trade-offer-card__offer {
+    margin-top: 0.5rem;
+}
+
+.trade-offer-card .trade-offer-card__message p,
+.trade-offer-card .trade-offer-card__offer p {
+    margin: 0;
+}
+
 /* Submit button uses site accent orange (scoped override of forms.css .ibl-btn--primary) */
 .trading-layout__submit .ibl-btn--primary {
     background: var(--gradient-accent);
@@ -171,6 +187,10 @@
     justify-content: center;
     gap: 0.5rem;
     margin-bottom: 0.5rem;
+}
+
+.trade-offer-card__actions--bottom {
+    margin: 1rem 0 0;
 }
 
 .trade-offer-card__form {

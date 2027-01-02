@@ -123,12 +123,12 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 
     public function testAutoRejectOfferSavesEveryNoteThroughTheGivenRepository(): void
     {
-        /** @var \ArrayObject<int, array{int, int, string}> $saved */
+        /** @var \ArrayObject<int, array{int, int, string, list<array<string, string|null>>}> $saved */
         $saved = new \ArrayObject();
         $notes = self::createStub(\Trading\Contracts\TradeNoteRepositoryInterface::class);
         $notes->method('insertNote')->willReturnCallback(
-            static function (int $offerId, int $teamId, string $note) use ($saved): int {
-                $saved->append([$offerId, $teamId, $note]);
+            static function (int $offerId, int $teamId, string $note, array $items) use ($saved): int {
+                $saved->append([$offerId, $teamId, $note, $items]);
 
                 return 1;
             }
@@ -136,8 +136,10 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $this->mockDb->setMockTradeInfo([['tradeofferid' => 5, 'approval' => 'Stars']]);
         $repo = new TradeOfferRepository($this->mockDb, self::createStub(TradeCashRepositoryInterface::class), $notes);
 
-        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => [1 => 'metros', 2 => 'stars']));
-        $this->assertSame([[5, 1, 'metros'], [5, 2, 'stars']], $saved->getArrayCopy());
+        $items = [['type' => 'pick', 'description' => 'The Stars send a pick.', 'notes' => null, 'from' => 'Stars', 'to' => 'Metros']];
+        $dead = ['reasons' => ['gone'], 'notes' => [1 => 'metros', 2 => 'stars'], 'items' => $items];
+        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => $dead));
+        $this->assertSame([[5, 1, 'metros', $items], [5, 2, 'stars', $items]], $saved->getArrayCopy());
     }
 
     public function testAutoRejectOfferReadsEveryCashRowBeforeDeletingIt(): void
@@ -165,7 +167,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $repo->autoRejectOffer(5, static function (array $rows, array $cashSeen) use (&$seen): array {
             $seen = $cashSeen;
 
-            return [];
+            return ['reasons' => [], 'notes' => [], 'items' => []];
         });
 
         self::assertSame($cashRows, $seen);
@@ -179,7 +181,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $this->mockDb->setMockTradeInfo([['tradeofferid' => 5, 'approval' => 'Stars']]);
         $repo = new TradeOfferRepository($this->mockDb, $cash);
 
-        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => []));
+        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => ['reasons' => ['gone'], 'notes' => [], 'items' => []]));
 
         $this->assertQueryExecuted('DELETE FROM ibl_trade_info');
         $this->assertQueryExecuted('DELETE FROM ibl_trade_offers');

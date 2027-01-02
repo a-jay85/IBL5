@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -326,3 +326,48 @@ The evaluate job now posts each verdict that needs no other write. Its `poster` 
 **Patch-id.** `git diff` now runs in the checkout of master, so it reads master's `.gitattributes`. An approved PR that edits `.gitattributes` can get a new patch-id. That PR drops its label once and needs a fresh approval.
 
 **Jobs that stay separate.** `mark-pending` keeps its own job because evaluate's concurrency group reads its outputs. The settle and merge-line steps stay in `post-status`, so evaluate gets no `actions: write`.
+
+## Update 2027-01-01: one write job, and a late run re-reads the head
+
+On 2027-01-01 the gate removed `human-approved` from four PRs that the owner had approved (backlog#3039). Runner queues were hours long that night. The job logs and the Actions API show two causes. All times are UTC.
+
+**First wave, 07:46 to 10:40.** No approving gate run existed. The owner applied the labels at 05:16. GitHub created no stub run for the label event on PRs 5034, 5149 and 5151. For PR 5080 the stub run 53093370685 succeeded, and no gate run followed it. So nothing wrote a fingerprint record, and a later run of each PR revoked the label.
+
+| PR | Run that revoked | What it read |
+|----|------------------|--------------|
+| 5034 | 53093372150 | no record, no run in flight |
+| 5080 | 53093364321 | no record, no run in flight |
+| 5149 | 53107249123 | no record, after one `deferred` hold |
+| 5151 | the revoke at 10:40 | no record, after one `deferred` hold |
+
+**A stale read and a false message, 11:21.** Run 53110057842 judged PR 5034 and stopped reading comments at 10:30:43 with no record found. Run 53109227528 wrote record `7dd6a654` at 10:33:03. The write job of the first run then waited for a runner until 11:21:30. It found that the record differed from its own fingerprint `68bbfe8b` and removed the label. Its comment said that no record exists. The live head was `5a3b601f` by then, also with fingerprint `68bbfe8b`. One blank added line had moved in a merge of master, and the fingerprint counts whitespace, so the diff had changed under the gate's rule.
+
+**Live-head read.** A late run of an older head no longer revokes. The write step re-reads the live PR head before a revoke. When the head has moved, the run sets `held=moved`, removes nothing and posts nothing. The newer head's own run judges the label. A failed or malformed read goes on to `hs_drop_hold`, which revokes as before.
+
+**The comment names the true cause.** `hs_drop_hold` sets `HS_DROP_NOW`. A run that started with no record and finds a differing one at write time now says that the diff changed. The comment for a missing record says that GitHub may never have started the run that records it.
+
+**One write job.** The steps of `human-approved fingerprint` and `needs-a-human label` moved into `human-signoff status`. Each step keeps the condition of its old job. The job holds the union of the three old grants: `contents: read`, `checks: read`, and write on `statuses`, `actions`, `issues` and `pull-requests`. It checks out master only and fetches no PR object. Evaluate handles PR head objects, so it stays a separate job and its grants did not change.
+
+| Measure | Before | After |
+|---------|--------|-------|
+| Queue waits in a row for an approval or a revoke (the stub and `mark-pending` wait side by side) | 4 | 3 |
+| Queue waits by `needs` edges, with the stub counted | 5 | 4 |
+| Runner jobs per approval | 6 | 4 |
+| Runner jobs per `pass`, `hold` or `keep` | 5 | 4 |
+| Runner jobs per ignored label event | 1 | 1 |
+
+**The trigger stays `requested`.** Two options were open:
+
+- Keep `requested`. An ignored label event takes one short `mark-pending` job, and `mark-pending` still polls the stub run.
+- Switch to `completed`. An ignored label event would take no runner, and the poll would go away. After the owner removes the label, the old success would stay live for a stub wait plus a gate wait.
+
+The rejections of `completed` on 2026-11-28 and 2026-12-22 stand. An approval waits in 3 queues in a row under both options.
+
+**A head can stay pending.** Suppose GitHub drops the approving run. The newer head's run finds no record and defers, because an older head's run is still unfinished. That late run then holds as `moved`. The newer head stays `pending`, which blocks the merge. The same head stayed `pending` before this change too, because the late run posted only on its own head. The sweep in `bin/settle-pr-status` dispatches the gate for a head that has been `pending` for more than 7200 seconds. It skips the dispatch while any of the newest 100 gate runs is unfinished, or when those 100 runs reach back 90 minutes or less, so a busy night can take much longer. The dispatched run revokes the label and posts a failure. The owner then applies the label again.
+
+**Left alone.** Both of these would loosen the gate:
+
+- A fingerprint that ignores whitespace. A moved blank line still drops the label.
+- A record written from an approving stub run that got no gate run. With no record, the gate still revokes.
+
+Two follow-ups are filed. [backlog#3046](https://github.com/a-jay85/IBL5-backlog/issues/3046) covers the stub poll, which gives up after 60 reads at 3 seconds apart. [backlog#3047](https://github.com/a-jay85/IBL5-backlog/issues/3047) covers a `mismatch` revoke that does not wait for a re-approval in the queue.

@@ -52,7 +52,7 @@ class DeadTradeOfferFinderTest extends TestCase
     private static function player(array $overrides = []): array
     {
         return $overrides + [
-            'name' => 'Al Ash', 'teamid' => 2, 'ordinal' => 1,
+            'name' => 'Al Ash', 'teamid' => 2, 'ordinal' => 1, 'retired' => 0,
         ];
     }
 
@@ -84,6 +84,8 @@ class DeadTradeOfferFinderTest extends TestCase
             'free agent' => ['1', 'Stars', [10 => self::player(['teamid' => 0])], [], 'The Stars no longer have Al Ash, who is now a free agent.'],
             'moved player' => ['1', 'Stars', [10 => self::player(['teamid' => 3])], [], 'The Stars no longer have Al Ash, who is now on the Bulls.'],
             'waived player' => ['1', 'Stars', [10 => self::player(['ordinal' => JsbConstants::WAIVERS_ORDINAL + 1])], [], 'The Stars put Al Ash on waivers.'],
+            'retired player' => ['1', 'Stars', [10 => self::player(['retired' => 1])], [], 'The Stars can no longer send Al Ash, who has retired.'],
+            'retired beats free agent' => ['1', 'Stars', [10 => self::player(['retired' => 1, 'teamid' => 0])], [], 'The Stars can no longer send Al Ash, who has retired.'],
             'missing pick' => ['0', 'Stars', [], [], 'The Stars no longer have a draft pick in this offer, because it was used or replaced.'],
             'pick with no owner' => ['0', 'Stars', [], [10 => $pick + ['owner_teamid' => 0]], 'The Stars no longer have the 2027 Bulls round 1 pick, which no team owns now.'],
             'moved pick' => ['0', 'Stars', [], [10 => $pick + ['owner_teamid' => 3]], 'The Stars no longer have the 2027 Bulls round 1 pick, which the Bulls now own.'],

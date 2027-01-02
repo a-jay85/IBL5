@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration\Trading;
 
 use Database\BaseMysqliRepository;
+use JsbParser\Repositories\RetRepository;
 use League\LeagueContext;
 use Monolog\Handler\TestHandler;
 use Monolog\Logger;
@@ -112,6 +113,27 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND teamid = 1"));
         self::assertSame(1, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND teamid = 2"));
         self::assertSame(['Metros', 'Stars'], $this->sortedMessaged());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function retiredEntryPointProvider(): array
+    {
+        return ['rejectIfDead' => ['rejectIfDead'], 'sweep' => ['sweep']];
+    }
+
+    #[DataProvider('retiredEntryPointProvider')]
+    public function testOfferForARetiredPlayerIsRemovedAndNoted(string $entryPoint): void
+    {
+        $offerId = $this->seedPlayerOffer();
+        // The .ret import's own write: the player keeps his team.
+        self::assertSame(1, (new RetRepository($this->db))->markPlayerRetired(self::PID_A));
+
+        $entryPoint === 'sweep' ? $this->service()->sweep() : $this->service()->rejectIfDead($offerId);
+
+        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
+        self::assertSame(0, $this->countRows("ibl_trade_offers WHERE id = $offerId"));
+        $reason = 'The Metros can no longer send Auto A, who has retired.';
+        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND note LIKE '%$reason%'"));
     }
 
     public function testAuditEntryKeepsTheCashOfBothTeams(): void

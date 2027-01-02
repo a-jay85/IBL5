@@ -1,6 +1,6 @@
 ---
 description: Trading module naming convention — Trading* prefix vs Trade* prefix rule.
-last_verified: 2026-12-23
+last_verified: 2027-01-01
 ---
 
 # Trading Module Naming Convention
@@ -21,10 +21,10 @@ Within `Trading/`, the `Trading*` prefix is reserved for **module-level entry po
 
 ## Auto-rejected offers
 
-A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer is also dead when the team sending a player or pick is one the league does not have. An unknown receiving team does not make it dead, and neither does an unknown team on a cash row. `DeadTradeOfferFinder` is the only place that decides this.
+A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, have retired, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer is also dead when the team sending a player or pick is one the league does not have. An unknown receiving team does not make it dead, and neither does an unknown team on a cash row. `DeadTradeOfferFinder` is the only place that decides this.
 
 Cash, cap space and roster size never cause an auto-reject.
 
 The review page only reads. These events write: an accepted trade, an Accept press, a Reject press and a Dismiss press.
 
-Each team has its own row in `ibl_trade_notes`, so one team's Dismiss leaves the other team's note in place. The audit entry holds the offer's rows and its cash. A returning player does not bring the offer back.
+Each team has its own row in `ibl_trade_notes`, so one team's Dismiss leaves the other team's note in place. The audit entry holds the offer's rows and its cash. Once a write has removed an offer, a returning player does not bring it back. Until then the review page only shows the offer as called off, and the offer is live again if the player returns.

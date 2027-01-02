@@ -606,6 +606,27 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pid));
     }
 
+    // ── Scenario 10: players the offer form would no longer list ──
+
+    public function testRetiredPlayerCannotBeTraded(): void
+    {
+        $pidX = 200043501;
+        $pidY = 200043502;
+        $this->seedPlayer($pidX, 'Retired Test X', 1, 'PG');
+        $this->seedPlayer($pidY, 'Retired Test Y', 2, 'SG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        (new \JsbParser\Repositories\RetRepository($this->db))->markPlayerRetired($pidX);
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidX));
+        self::assertSame(2, $this->getPlayerTeamId($pidY));
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */

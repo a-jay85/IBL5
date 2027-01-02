@@ -33,7 +33,7 @@ interface TradeProcessorInterface
     /**
      * Error returned by processTrade() when a player or draft pick in the offer no
      * longer belongs to the team sending it (another accepted offer took it), the
-     * player was waived after the offer was made, or the sending team name is
+     * player was waived or retired after the offer was made, or the sending team name is
      * unknown. Nothing in the trade moves. The caller then auto-rejects the offer. A
      * GM sees this message only when the dead-offer check finds nothing wrong, and
      * then the offer is still pending.
@@ -60,8 +60,8 @@ interface TradeProcessorInterface
      *  - For players: Updates teamid in ibl_plr
      *  - For players and picks: moves the asset only while the sending team still owns
      *    it. A pick row that no longer exists returns DRAFT_PICK_UNAVAILABLE_ERROR; a
-     *    player or pick the sender no longer owns, a player on waivers, or an unknown
-     *    sender name returns ASSET_NOT_OWNED_ERROR. Either way every item rolls back.
+     *    player or pick the sender no longer owns, a player who is on waivers or
+     *    retired, or an unknown sender name returns ASSET_NOT_OWNED_ERROR. Either way every item rolls back.
      *  - For cash: Creates cash transaction records via CashTransactionHandler
      *  - Creates news story with category ID 2, topic ID 31
      *  - Sends email to ibldepthcharts@gmail.com (production only)

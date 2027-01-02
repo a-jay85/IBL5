@@ -1059,6 +1059,7 @@ class QueryAwareMockDatabase extends MockDatabase
                     'pos' => 'PG',
                     'teamid' => preg_match('/\bpid\s*=\s*\'?(101|201)\b/', $query) === 1 ? 1 : 2,
                     'ordinal' => 1,
+                    'retired' => 0,
                 ]
             ]);
         }

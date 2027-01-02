@@ -115,6 +115,11 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
 
         $name = $player['name'];
+        // A retired player keeps his teamid, so this comes before the team checks.
+        if ($player['retired'] !== 0) {
+            return "The {$from} can no longer send {$name}, who has retired.";
+        }
+
         $holderId = $player['teamid'];
         if ($holderId === 0) {
             return "The {$from} no longer have {$name}, who is now a free agent.";

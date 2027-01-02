@@ -1,6 +1,6 @@
 ---
 description: Trading module naming convention — Trading* prefix vs Trade* prefix rule.
-last_verified: 2027-01-01
+last_verified: 2027-01-02
 ---
 
 # Trading Module Naming Convention
@@ -21,7 +21,7 @@ Within `Trading/`, the `Trading*` prefix is reserved for **module-level entry po
 
 ## Auto-rejected offers
 
-A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, have retired, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer is also dead when the team sending a player or pick is one the league does not have. An unknown receiving team does not make it dead, and neither does an unknown team on a cash row. `DeadTradeOfferFinder` is the only place that decides this.
+A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, have retired, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer is also dead when it names a team the league does not have, as sender or receiver, on any row. `DeadTradeOfferFinder` is the only place that decides this.
 
 Two more causes count only after an accept has failed and rolled back: cash with no saved amount, and an item type the site does not know. `findUnprocessable()` checks them with the offer's rows locked, so two requests at once call an offer off one time. The review page and the sweep never look for them.
 

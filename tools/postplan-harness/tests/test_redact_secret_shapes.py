@@ -14,6 +14,7 @@ import re
 import string
 import subprocess
 import sys
+import textwrap
 import time
 
 import pytest
@@ -1611,13 +1612,52 @@ def test_fixture_literal_stays_split():
     assert "abcd1234" + "efgh5678" not in source
 
 
-@pytest.mark.parametrize("workflow", ["plan-checks.yml", "python-tests.yml"])
-def test_ci_gitleaks_downloads_retry(workflow):
-    with open(os.path.join(REPO_DIR, ".github", "workflows", workflow), encoding="utf-8") as f:
+def test_ci_gitleaks_download_retries():
+    with open(os.path.join(REPO_DIR, ".github", "workflows", "plan-checks.yml"), encoding="utf-8") as f:
         lines = [line for line in f if "curl" in line and "gitleaks.tar.gz" in line]
     assert lines
     for line in lines:
         assert "--retry 3" in line
+
+
+def _gitleaks_build_step():
+    """The env values and script of python-tests.yml's gitleaks build step."""
+    path = os.path.join(REPO_DIR, ".github", "workflows", "python-tests.yml")
+    with open(path, encoding="utf-8") as f:
+        step = f.read().split("- name: Build gitleaks", 1)[1].split("- name:", 1)[0]
+    env, script = step.split("run: |\n", 1)
+    return dict(re.findall(r"(GITLEAKS_\w+): (\S+)", env)), textwrap.dedent(script)
+
+
+@pytest.mark.parametrize("fail_first,good_sum,want_rc", [
+    (0, True, 0),    # a clean build
+    (2, True, 0),    # two failed tries of each command, then a good one
+    (9, True, 1),    # the network never comes back
+    (0, False, 1),   # the module source is not the pinned one
+])
+def test_ci_gitleaks_build_retries_and_checks_the_pin(tmp_path, fail_first, good_sum, want_rc):
+    env, script = _gitleaks_build_step()
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    served = env["GITLEAKS_SUM"] if good_sum else "h1:other"
+    (shim / "go").write_text(
+        "#!/usr/bin/env bash\n"
+        f'n=$(cat "{tmp_path}/$1" 2>/dev/null || echo 0); echo $((n + 1)) > "{tmp_path}/$1"\n'
+        f'if [ "$n" -lt {fail_first} ]; then exit 1; fi\n'
+        f"if [ \"$1\" = mod ]; then echo '{{\"Sum\": \"{served}\"}}'; exit 0; fi\n"
+        'printf "#!/bin/sh\\necho built\\n" > "$GOBIN/gitleaks"; chmod +x "$GOBIN/gitleaks"\n')
+    (shim / "sleep").write_text("#!/bin/sh\n")
+    for tool in ("go", "sleep"):
+        (shim / tool).chmod(0o755)
+    # GitHub runs a step with no explicit shell as `bash -e`.
+    done = subprocess.run(
+        ["bash", "-e", "-c", script], capture_output=True, text=True,
+        env={**os.environ, **env, "PATH": f"{shim}:{os.environ['PATH']}",
+             "RUNNER_TEMP": str(tmp_path), "GITHUB_PATH": str(tmp_path / "path")})
+    assert (done.returncode == 0) == (want_rc == 0), done.stdout + done.stderr
+    assert ("built" in done.stdout) == (want_rc == 0)
+    if not good_sum:
+        assert not (tmp_path / "install").exists()
 
 
 @pytest.mark.parametrize("template", [

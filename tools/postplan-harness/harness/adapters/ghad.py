@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import body_cap, followcap, netretry, public_cut, review_done
+from .. import body_cap, boring_bump, followcap, netretry, public_cut, review_done
 from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
@@ -1156,6 +1156,11 @@ class LiveGh(RecordingGh):
         return {"current_tree": current_tree, "head_tree": head_tree,
                 "current_fp": self.pr_diff_fingerprint(pr, cur_head),
                 "comments": self.pr_comments_json(pr)}
+
+    def pr_boring_bump(self, pr: int) -> dict:
+        """Ask whether the PR is only patch-level bumps of ibl5's JS packages."""
+        return boring_bump.classify_pr(
+            lambda path: json.loads(self._gh("api", path)), self._repo(), pr)
 
     def pr_diff_fingerprint(self, pr: int, head: str) -> str | None:
         """The PR diff fingerprint at `head`, or None on any failure."""

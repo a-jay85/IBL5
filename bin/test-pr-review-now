@@ -125,6 +125,10 @@ clear_live_labels() { : > "$SCRATCH/launchctl-list.txt"; }
 
 # Run the driver in a sealed environment: scratch HOME (so plists land in the scratch
 # tree), stubbed claude, shim dir on PATH.
+# No case but the review-exempt ones may reach GitHub through the patch-bump classifier. A
+# path that does not exist starts the review.
+export PR_REVIEW_NOW_EXEMPT=/nonexistent
+
 run_driver() {
     env HOME="$SCRATCH" \
         PATH="$SCRATCH/.local/bin:$PATH" \
@@ -806,6 +810,51 @@ grep -qF 'Fired PR' <<< "$out" && fail "inlock-duplicate: printed Fired for a sk
 clean_slots
 rm -rf /tmp/pr-review-now-*-1918*
 end_case pr-review-now-inlock-duplicate
+
+# --- case 18: pr-review-now-review-exempt ------------------------------------------------
+# A proven patch-level dependency bump starts nothing. Any other classifier answer starts.
+begin_case
+EXEMPT_STUB="$SCRATCH/exempt-stub.py"
+printf '#!/usr/bin/env bash\ntouch "%s"\n' "$SCRATCH/settle-called" > "$SCRATCH/settle-stub"
+chmod +x "$SCRATCH/settle-stub"
+cat > "$EXEMPT_STUB" <<'STUB_EOF'
+import sys
+assert sys.argv[1:] == ["exempt", "--repo=a-jay85/IBL5", "--pr=1919"], sys.argv
+print('{"exempt": true}')
+STUB_EOF
+: > "$SCRATCH/launchctl-calls.txt"
+out="$(PR_REVIEW_NOW_EXEMPT="$EXEMPT_STUB" PR_REVIEW_NOW_SETTLE="$SCRATCH/settle-stub" \
+    run_driver 1919 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] || fail "review-exempt: exited $rc, want 0 (out: $out)"
+grep -qF 'PR #1919 is review-exempt (patch-level dependency bump); no review started' <<< "$out" \
+    || fail "review-exempt: no exempt line (got: $out)"
+grep -qF 'Fired PR' <<< "$out" && fail "review-exempt: fired a review (got: $out)"
+grep -q '^launchctl submit' "$SCRATCH/launchctl-calls.txt" && fail "review-exempt: submitted a job"
+[[ ! -e /tmp/pr-review-now-runner-1919.sh ]] || fail "review-exempt: runner written"
+[[ ! -e /tmp/pr-review-now-prompt-1919.md ]] || fail "review-exempt: prompt written"
+[[ ! -e "$SCRATCH/settle-called" ]] || fail "review-exempt: settle called"
+clean_slots
+rm -rf /tmp/pr-review-now-*-1919*
+end_case pr-review-now-review-exempt
+
+# --- case 19: pr-review-now-not-exempt-starts --------------------------------------------
+begin_case
+not_exempt() {  # $1 = PR, $2 = label, $3 = classifier path
+    out="$(PR_REVIEW_NOW_EXEMPT="$3" run_driver "$1" 2>&1)"; rc=$?
+    [[ $rc -eq 0 ]] || fail "not-exempt $2: exited $rc, want 0 (out: $out)"
+    grep -qF "Fired PR #$1" <<< "$out" || fail "not-exempt $2: no review started (got: $out)"
+    grep -qF 'is review-exempt' <<< "$out" && fail "not-exempt $2: printed the exempt line"
+    clean_slots
+    rm -rf /tmp/pr-review-now-*-"$1"*
+}
+printf 'print(%s)\n' "'{\"exempt\": false}'" > "$SCRATCH/exempt-false.py"
+printf 'print(%s)\nraise SystemExit(2)\n' "'{\"exempt\": true}'" > "$SCRATCH/exempt-exit2.py"
+printf 'print(%s)\n' "'{\"exempt\": \"true\"}'" > "$SCRATCH/exempt-string.py"
+not_exempt 1920 "false answer" "$SCRATCH/exempt-false.py"
+not_exempt 1921 "exit 2" "$SCRATCH/exempt-exit2.py"
+not_exempt 1922 "missing file" "$SCRATCH/no-such-classifier.py"
+not_exempt 1923 "string answer" "$SCRATCH/exempt-string.py"
+end_case pr-review-now-not-exempt-starts
 
 # --- real-agents-dir guard ----------------------------------------------------------------
 begin_case

@@ -3291,14 +3291,6 @@ else
     # The same push does not lift a hold.
     _ci_wait_arm 65v "$_SHA_A" "$_pages" "$_held_line$_off_line$_wait_line"
     _ci_wait_loud 65v 'arm: HELD PR #1: 1 important finding'
-    # A red-CI rescue works on a PR an earlier run held, and writes no arm line while it waits.
-    _rescue_line='[11:39:00] phase2 red-ci-rescue: prior hold {ui-paths} is owner-only or human-only; rebasing, no review\n'
-    _ci_wait_arm 65ra "$_SHA_A" "$_pages" "$_rescue_line$_wait_line"
-    _ci_wait_loud 65ra 'phase2 red-ci-rescue: prior hold {ui-paths}'
-    # Once the rescue has armed the PR, a later wait is a plain one.
-    _cw_view="$_auto_on" _ci_wait_arm 65rb "$_SHA_A" "$_pages" \
-        "$_rescue_line"'[11:40:40] arm: ARMED PR #1 on review verdict READY (red-CI rescue interdiff review)\n'"$_wait_line"
-    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65rb: a rescue that armed the PR must stay out of #errors"
     end_case runner-timeout-ci-wait-armed-stays-quiet
     fi
 

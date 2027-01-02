@@ -1217,11 +1217,9 @@ _drop_failure_comment() {
 # auto-merge off for the owner. Empty when it is WAITING (the /pr-review runner arms it), or
 # when the run wrote none. Empty too when the run armed and then turned auto-merge off to push
 # a CI fix: the new head needs its own /pr-review, which arms it.
-# A red-CI rescue starts from an earlier run's hold, so its opening line counts as held
-# until that run arms the PR itself.
 _arm_state() {
     local last="" off='phase7 armed recheck: disarmed before a fix push'
-    local shape='^\[[0-9:]+\] (arm: (HELD|WAITING|ARMED|disarm FAILED|sticky re-read FAILED) |phase7 final arm: FAILED |phase2 red-ci-rescue: prior hold )'
+    local shape='^\[[0-9:]+\] (arm: (HELD|WAITING|ARMED|disarm FAILED|sticky re-read FAILED) |phase7 final arm: FAILED )'
     last=$(grep -E "$shape|^\[[0-9:]+\] $off" "$1" 2>/dev/null | sed -E 's/^\[[0-9:]+\] //' \
         | awk -v off="$off" 'index($0, off) == 1 { if (last ~ /^arm: ARMED /) last = ""; next }
                              { last = $0 } END { print last }' || true)
@@ -1253,7 +1251,7 @@ if [ "$RC" = 124 ]; then
             | tail -n 1 | sed -E 's/^\[[0-9:]+\] //' | cut -c1-160 || true)
         _to_last=$(tail -n 1 "$_to_dir/audit.log" 2>/dev/null || true)
         # A conflict fix that gave up needs a person, so it never counts as a plain wait.
-        if [ "$_to_stage" = post-plan-now ] && ! { [ "$_cf_ran" = 1 ] && [ "$_cf_fixed" = 0 ]; } \
+        if ! { [ "$_cf_ran" = 1 ] && [ "$_cf_fixed" = 0 ]; } \
             && [[ "$_to_last" =~ ^\[[0-9:]+\]\ phase7:\ (reusing\ background\ CI\ watch|watching\ CI)\ for\ ([0-9a-f]{8})($|\ ) ]]; then
             TIMEOUT_WAIT=$(_ci_wait_state "${BASH_REMATCH[2]}")
             if [[ "$TIMEOUT_WAIT" == *$'\n'facts:* ]]; then

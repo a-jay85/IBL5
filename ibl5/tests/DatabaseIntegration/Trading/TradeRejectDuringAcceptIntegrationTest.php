@@ -12,6 +12,7 @@ use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\DatabaseIntegration\DatabaseNameResolver;
 use Tests\DatabaseIntegration\DatabaseTestCase;
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\TradeDecisionService;
 use Trading\TradeItemType;
@@ -176,6 +177,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
             self::createStub(TeamIdentityRepositoryInterface::class),
             $auditLogger,
             self::createStub(LoggerInterface::class),
+            self::createStub(TradeAutoRejectServiceInterface::class),
         );
     }
 
@@ -196,6 +198,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
             $teams,
             new TradeOfferRepository($this->db),
             $keys,
+            self::createStub(TradeAutoRejectServiceInterface::class),
             self::createStub(LoggerInterface::class)
         );
         $controller->handle(

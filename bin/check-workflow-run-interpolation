@@ -14,7 +14,8 @@
 # Deny-list: a github.* reference that overlaps an entry in the awk BEGIN block
 # fails in every run: or script: body, in workflows and composite actions alike.
 # The list covers github.head_ref, PR/issue/comment/review/discussion text, commit
-# messages, authors and committers, edit history, fork repo text, workflow_run
+# messages, authors and committers, signed commit payloads, comment diff hunks
+# and paths, wiki page names and titles, edit history, fork repo text, workflow_run
 # head fields, check_suite and check_run PR head refs, status event commit and
 # branch names, client_payload, event inputs, ref names, labels and releases.
 # Before matching, each expression is lower-cased, blanks around . and [ are
@@ -127,6 +128,8 @@ BEGIN {
   d = d " github.event.release.name github.event.release.body github.event.release.tag_name"
   d = d " github.event.head_commit.committer github.event.commits.*.committer"
   d = d " github.event.changes github.event.answer.body"
+  d = d " github.event.commit.commit.verification.payload github.event.comment.diff_hunk"
+  d = d " github.event.comment.path github.event.pages.*.title"
   d = d " github.event.pull_request.head.repo.description github.event.pull_request.head.repo.homepage"
   d = d " github.event.workflow_run.head_repository.description github.event.workflow_run.head_repository.homepage"
   ndeny = split(d, DENY, " ")

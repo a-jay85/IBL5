@@ -184,3 +184,7 @@ def test_prefix_literals_match_consumers():
     with open(os.path.join(REPO, "bin/review-late-push-starter")) as fh:
         starter = fh.read()
     assert f'"{review_done.REVIEW_WAIT_PREFIX}"*)' in starter
+    with open(os.path.join(REPO, "bin/post-plan-fleet")) as fh:
+        fleet = fh.read()
+    assert f'"pending:{review_done.REVIEW_WAIT_PREFIX}"*)' in fleet
+    assert review_done.REVIEW_HOLD_PREFIX not in fleet

@@ -339,8 +339,63 @@ if [ -f "$LIB" ]; then
     else
         fail "L9 drop_failed with an empty list keeps every run (got: $got)"
     fi
+
+    GATE_YML="$(dirname "$LIB")/../../.github/workflows/all-checks-settled.yml"
+    got="$(ccg_gate_skip_json "$GATE_YML")"; rc=$?
+    if [ "$rc" = 0 ] && jq -e 'index("All checks settled") and index("Aggregate MSI")
+        and index("auto-mergeable label") and (index("phpstan") | not)' <<< "$got" >/dev/null; then
+        ok "L10 gate_skip_json reads the merge gate's own --self and --ignore lists"
+    else
+        fail "L10 gate_skip_json reads the merge gate's own --self and --ignore lists (rc=$rc got: $got)"
+    fi
+
+    GATE_TMP="$(mktemp)"
+    bad=""
+    # Each body is a list the reader must refuse: no --ignore, unquoted, empty, or two of them.
+    for body in "--self='A'" "--self='A'|--ignore=B" "--self='A'|--ignore=''" \
+        "--self='A'|--ignore='B'|--ignore='C'" "--self='A'|--ignore='B'|x --ignore=C"; do
+        tr '|' '\n' <<< "$body" > "$GATE_TMP"
+        got="$(ccg_gate_skip_json "$GATE_TMP")" && bad="$bad [$body passed]"
+        [ "$got" = "[]" ] || bad="$bad [$body printed $got]"
+    done
+    got="$(ccg_gate_skip_json "$GATE_TMP.missing")" && bad="$bad [missing file passed]"
+    [ "$got" = "[]" ] || bad="$bad [missing file printed $got]"
+    rm -f "$GATE_TMP"
+    if [ -z "$bad" ]; then
+        ok "L11 gate_skip_json refuses a list it cannot read and skips nothing"
+    else
+        fail "L11 gate_skip_json refuses a list it cannot read and skips nothing ($bad)"
+    fi
+
+    # The anchor list: same file and reader as the gate, each name tied to the workflow that makes it.
+    got="$(ccg_gate_anchors_json "$GATE_YML")"; rc=$?
+    want='["Tests and Analysis=tests.yml","E2E Tests=e2e-tests.yml","Meta checks=pr-meta-checks.yml","Infection PHP (per-PR diff)=mutation-pr.yml"]'
+    if [ "$rc" = 0 ] && [ "$(jq -c 'map(.name + "=" + .file)' <<< "$got")" = "$want" ]; then
+        ok "L12 gate_anchors_json ties each required check to its workflow file"
+    else
+        fail "L12 gate_anchors_json ties each required check to its workflow file (rc=$rc got: $got)"
+    fi
+    WF_TMP="$(mktemp -d)"
+    bad=""
+    printf 'jobs:\n  a:\n    name: A\n' > "$WF_TMP/a.yml"
+    printf 'jobs:\n  b:\n    name: B\n' > "$WF_TMP/b1.yml"
+    cp "$WF_TMP/b1.yml" "$WF_TMP/b2.yml"
+    # Refused: no list, unquoted, two lists, a name nobody makes, a name two workflows make.
+    for body in "--self='A'" "--anchor=A" "--anchor='A'|--anchor='A'" "--anchor='A,Z'" "--anchor='A,B'"; do
+        tr '|' '\n' <<< "$body" > "$WF_TMP/gate.yml"
+        got="$(ccg_gate_anchors_json "$WF_TMP/gate.yml")" && bad="$bad [$body passed]"
+        [ -z "$got" ] || bad="$bad [$body printed $got]"
+    done
+    echo "--anchor='A'" > "$WF_TMP/gate.yml"
+    got="$(ccg_gate_anchors_json "$WF_TMP/gate.yml")" || bad="$bad [good list refused]"
+    rm -rf "$WF_TMP"
+    if [ -z "$bad" ]; then
+        ok "L13 gate_anchors_json refuses a list or a name it cannot place"
+    else
+        fail "L13 gate_anchors_json refuses a list or a name it cannot place ($bad)"
+    fi
 else
-    fail "L1-L9 cannot run: $LIB is missing"
+    fail "L1-L13 cannot run: $LIB is missing"
 fi
 
 # --- G1-G9: ccg_ghost_reason (ghost workflow run) -----------------------------

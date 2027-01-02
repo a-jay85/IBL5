@@ -45,7 +45,7 @@ class TradeOffer implements TradeOfferInterface
     public const MISSING_ASSET_ERROR = "Your trade offer was not sent because one of the checked items is not a real player or draft pick.\nCheck your players and picks, then send the offer again.";
 
     /** What the sender sees when a checked row is not on the team that would send it. */
-    public const UNOWNED_ASSET_ERROR = "Your trade offer was not sent because one of the checked items no longer belongs to the team sending it.\nCheck your players and picks, then send the offer again.";
+    public const UNOWNED_ASSET_ERROR = "Your trade offer was not sent because one of the checked items no longer belongs to the team sending it, or the player is on waivers or has retired.\nCheck your players and picks, then send the offer again.";
 
     /** Shown when the same player or draft pick is checked twice for one team. */
     public const REPEATED_ASSET_ERROR = "Your trade offer was not sent because the same player or draft pick is checked more than once.\nCheck your players and picks, then send the offer again.";
@@ -329,7 +329,8 @@ class TradeOffer implements TradeOfferInterface
     }
 
     /**
-     * Mirrors the ownership conditions of the accept-time updates in TradeAssetRepository.
+     * Mirrors the conditions of the accept-time updates in TradeAssetRepository. A NULL
+     * ordinal counts as active there, so it does here.
      */
     private function canSend(int $senderTeamId, string $type, int $itemId): bool
     {
@@ -343,8 +344,8 @@ class TradeOffer implements TradeOfferInterface
 
         return $player !== null
             && $player['teamid'] === $senderTeamId
-            && $player['ordinal'] !== null
-            && $player['ordinal'] <= \League\JsbConstants::WAIVERS_ORDINAL;
+            && $player['retired'] === 0
+            && ($player['ordinal'] === null || $player['ordinal'] <= \League\JsbConstants::WAIVERS_ORDINAL);
     }
 
     /**

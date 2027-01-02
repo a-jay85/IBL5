@@ -166,8 +166,11 @@ def _run(monkeypatch, tmp_path, git, gh, llm, *, failed, commit=("b" * 40,),
             raise nxt
         return nxt
 
+    last_lines: list[str] = []
+
     def fake_watch(worktree, pr, sha, out_dir, bg, **kw):
         watched.append(sha)
+        last_lines.append(lines[-1] if lines else "")
         return outcomes.pop(0) if outcomes else CiOutcome(-1, [], "exhausted")
 
     monkeypatch.setattr(runner, "_commit_with_gate_remediation", fake_commit)
@@ -180,15 +183,21 @@ def _run(monkeypatch, tmp_path, git, gh, llm, *, failed, commit=("b" * 40,),
     monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **kw: None)
     # A no-change attempt reaches the rerun probe, which sleeps and watches live.
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
-    monkeypatch.setattr(runner.ciwatch, "watch_live",
-                        lambda *a, **kw: live_watch or CiOutcome(-1, [], "probe not scripted"))
+    live_last: list[str] = []
+
+    def fake_live(*a, **kw):
+        live_last.append(lines[-1] if lines else "")
+        return live_watch or CiOutcome(-1, [], "probe not scripted")
+
+    monkeypatch.setattr(runner.ciwatch, "watch_live", fake_live)
     res = res if res is not None else RunResult(terminal=TerminalState.FAILED)
     out = runner._ci_fix_loop(git, gh, llm, lines.append, res, worktree=None, pr=4242,
                               sha="a" * 40, outcome=CiOutcome(8, list(failed), "red"),
                               out_dir=str(tmp_path), mode="live", fixture={},
                               run_started=(time.time() if run_started is None
                                            else run_started))
-    return SimpleNamespace(out=out, res=res, lines=lines, watched=watched)
+    return SimpleNamespace(out=out, res=res, lines=lines, watched=watched,
+                           last_lines=last_lines, live_last=live_last)
 
 
 def _has(lines, needle):
@@ -202,6 +211,31 @@ def _trail_text(gh):
 # ---------------------------------------------------------------------------
 # Characterization: today's Phase 7 commit and push failure paths
 # ---------------------------------------------------------------------------
+
+def test_rewatch_after_a_fix_push_logs_the_wait_last(monkeypatch, tmp_path):
+    """bin/post-plan-fleet reads a killed run as a plain wait only from the last line."""
+    r = _run(monkeypatch, tmp_path, CiFixGit(), CiFixGh(), ScriptedLlm(), failed=["PHPUnit"],
+             rewatch=(CiOutcome(0, []),))
+    assert r.watched
+    assert [ln[:33] for ln in r.last_lines] == [
+        f"phase7: watching CI for {sha[:8]} " for sha in r.watched]
+
+
+@pytest.mark.parametrize("reused", [True, False])
+def test_phase7_rewatch_logs_the_wait_last(monkeypatch, tmp_path, reused):
+    sha, lines, seen = "c" * 40, [], []
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch",
+                        lambda *a, **kw: SimpleNamespace(sha=sha) if reused else None)
+    monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **kw: None)
+    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse",
+                        lambda *a, **kw: seen.append(lines[-1:]) or CiOutcome(0, []))
+    runner._phase7_rewatch(CiFixGh(), lines.append,
+                           RunResult(terminal=TerminalState.FAILED), None, 4242, sha,
+                           str(tmp_path), time.time())
+    want = ("phase7: reusing background CI watch for cccccccc" if reused
+            else "phase7: watching CI for cccccccc (gh pr checks --watch)…")
+    assert seen == [[want]]
+
 
 def test_secret_scan_stop_at_commit_ends_the_run(monkeypatch, tmp_path):
     git, gh, llm = CiFixGit(), CiFixGh(), ScriptedLlm()
@@ -285,6 +319,8 @@ def test_char_probe_reruns_failed_run_on_no_change(monkeypatch, tmp_path):
              commit=("",))
     assert gh.reruns == ["777"]
     assert _has(r.lines, "phase7 ci-fix rerun probe: outcome=")
+    # bin/post-plan-fleet reads a killed run as a plain wait only from the last line.
+    assert r.live_last == ["phase7: watching CI for aaaaaaaa (gh pr checks --watch)…"]
 
 
 @pytest.mark.parametrize("red_after, proposal, calls", [
@@ -1229,6 +1265,7 @@ def test_fast_watch_regrace_pending_rewatches_green(monkeypatch, tmp_path):
                                   live_watch=CiOutcome(0, [], "fresh green"))
     assert llm.calls == []
     assert r.out[1].exit_code == 0
+    assert r.live_last == ["phase7: watching CI for aaaaaaaa (gh pr checks --watch)…"]
 
 
 def test_fast_watch_regrace_pending_indeterminate_keeps_red(monkeypatch, tmp_path):

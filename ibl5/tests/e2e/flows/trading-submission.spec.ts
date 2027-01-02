@@ -11,7 +11,10 @@ import {
   type FormData,
 } from '../helpers/trading';
 import {
+  cleanUpTradeNoteOffer,
+  createRivalOffer,
   getSavedRows,
+  getTradeNoteState,
   plantOlderTradeStory,
   plantReadbackTrade,
   removeOlderTradeStory,
@@ -19,6 +22,7 @@ import {
   setCashTradeOffer,
   setStaleTradeOffer,
   setWaivedTradeOffer,
+  type RivalOffer,
 } from '../helpers/test-state';
 
 // Serial: tests create and consume trade offers sequentially.
@@ -686,6 +690,14 @@ test.describe('Trade submission: accept and reject', () => {
   let plantedStoryMaxId: number | null = null;
   let olderStoryId: number | null = null;
 
+  const rivalOffers: RivalOffer[] = [];
+
+  test.afterEach(async ({ request }) => {
+    for (const rival of rivalOffers.splice(0)) {
+      await cleanUpTradeNoteOffer(request, rival);
+    }
+  });
+
   test.afterAll(async ({ request }) => {
     await restoreReadbackTrade(
       request,
@@ -870,6 +882,10 @@ test.describe('Trade submission: accept and reject', () => {
     const cashBefore = await getSavedRows(request, 'cash-considerations');
     expect(cashBefore.filter((r) => Number(r.id) > planted.cashMaxId)).toEqual([]);
 
+    const rival = await createRivalOffer(request, acceptedOfferId);
+    rivalOffers.push(rival);
+    expect((await getTradeNoteState(request, rival)).offerRows).toBe(1);
+
     await submitFormAndAssertEffect(page, {
       submit: async () => {
         await Promise.all([
@@ -913,6 +929,10 @@ test.describe('Trade submission: accept and reject', () => {
 
         const items = await getSavedRows(request, 'trade-items', { offer: acceptedOfferId });
         expect(items.map((r) => r.approval)).toEqual(['completed', 'completed', 'completed']);
+
+        const rivalState = await getTradeNoteState(request, rival);
+        expect(rivalState.offerRows, 'the other offer for the traded player must be called off').toBe(0);
+        expect(rivalState.noteTeams).toEqual([...rival.teams].sort());
       },
     });
 
@@ -989,65 +1009,47 @@ test.describe('Trade fixtures: read-back and waived offers stay apart', () => {
 // Stale offer: the sender no longer holds one asset
 // ---------------------------------------------------------------------------
 
-test.describe('Trade accept: stale offer is refused (UI)', () => {
+test.describe('Trade accept: stale offer is called off (UI)', () => {
   test.afterEach(async ({ request }) => {
     await setStaleTradeOffer(request, false);
   });
 
-  test('accept stale offer via UI is refused and keeps the offer', async ({ appState, page, request }) => {
+  // Pressing Accept on an offer that dies after the page loads is covered by
+  // trading-auto-reject-note.spec.ts.
+  test('stale offer shows a note in place of its Accept button', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     const before = await setStaleTradeOffer(request, true);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
-    const staleCard = page.locator('.trade-offer-card').filter({
-      has: page.locator('[data-preview-offer="9101"]'),
-    });
-    await expect(staleCard).toHaveCount(1);
-
-    await Promise.all([
-      page.waitForURL(/result=accept_error/),
-      staleCard.locator('.ibl-btn--success').click(),
-    ]);
-    await expect(page.locator('.ibl-alert--error')).toContainText(
-      'no longer belongs to the team sending it',
-    );
-    await assertNoPhpErrors(page, 'after stale accept');
-
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(staleCard, 'refused offer stays so the GM can reject it').toHaveCount(1);
+    const note = page.locator('[data-trade-note="9101"]');
+    await expect(note).toContainText('Cougars Forward');
+    await expect(note.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+    await expect(page.locator('[data-preview-offer="9101"]')).toHaveCount(0);
+    await assertNoPhpErrors(page, 'on review page with a stale offer');
 
     const after = await setStaleTradeOffer(request, false);
-    expect(after.teamid, 'pid 24 must not move on a refused accept').toBe(before.teamid);
+    expect(after.teamid, 'pid 24 must not move').toBe(before.teamid);
   });
 });
 
-test.describe('Trade accept: waived player is refused (UI)', () => {
+test.describe('Trade accept: waived player offer is called off (UI)', () => {
   test.afterEach(async ({ request }) => {
     await setWaivedTradeOffer(request, false);
   });
 
-  test('accept offer with a waived player is refused and keeps the offer', async ({ appState, page, request }) => {
+  test('offer with a waived player shows a note in place of its Accept button', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     const before = await setWaivedTradeOffer(request, true);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
-    const card = page.locator('.trade-offer-card').filter({
-      has: page.locator('[data-preview-offer="9102"]'),
-    });
-    await expect(card).toHaveCount(1);
-
-    await Promise.all([
-      page.waitForURL(/result=accept_error/),
-      card.locator('.ibl-btn--success').click(),
-    ]);
-    await expect(page.locator('.ibl-alert--error')).toContainText('on waivers');
-    await assertNoPhpErrors(page, 'after waived accept');
-
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(card, 'refused offer stays so the GM can reject it').toHaveCount(1);
+    const note = page.locator('[data-trade-note="9102"]');
+    await expect(note).toContainText('put Waived Trade Target on waivers');
+    await expect(note.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+    await expect(page.locator('[data-preview-offer="9102"]')).toHaveCount(0);
+    await assertNoPhpErrors(page, 'on review page with a waived player offer');
 
     const after = await setWaivedTradeOffer(request, false);
-    expect(after.teams, 'neither player moves on a refused accept').toEqual(before.teams);
+    expect(after.teams, 'neither player moves').toEqual(before.teams);
   });
 });
 

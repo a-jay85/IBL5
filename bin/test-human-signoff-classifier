@@ -161,6 +161,21 @@ fi
 HS_GROUP_EXPECT="format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.ignored == 'true' && format('-ignored-{0}', github.run_id) || needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '')"
 # hs_wf_job <workflow-file> <job-id>: the job's lines through the next job key.
 hs_wf_job() { sed -n "/^  $2:\$/,/^  [A-Za-z0-9_-]*:\$/p" "$1"; }
+# The steps of post-status, the one job that writes after the verdict (backlog#3039).
+HS_S_CHECKOUT='Checkout the base ref (trusted classifier lib)'
+HS_S_WRITE='Record or revoke the approved diff fingerprint'
+HS_S_POST='Post the verdict on the PR head'
+HS_S_LABEL='Sync the needs-a-human label with the gate result'
+HS_S_SETTLE='Re-settle All checks settled on the PR head'
+HS_S_DISPATCH='Dispatch the gate for a newer head after a record'
+# hs_wf_step <workflow-file> <step-name>: that step of post-status, comments above the next step left out.
+hs_wf_step() {
+    awk -v n="      - name: $2" '
+        $0 == "  post-status:" { j = 1; next }
+        j && /^  [A-Za-z0-9_-]+:$/ { j = 0; s = 0 }
+        j && (/^      - / || /^      #/) { s = ($0 == n) }
+        j && s' "$1"
+}
 # hs_wf_job_group <workflow-file> <job-id>: the job-level concurrency group, ${{ }} stripped. rc 1 = none.
 hs_wf_job_group() {
     local blk g
@@ -252,7 +267,8 @@ EVAL="$REPO_ROOT/bin/lib/gha-if-eval.py"
 HS_T_GATE=$(hs_wf_job "$HS_T_WF" human-signoff)
 HS_T_PEND=$(hs_wf_job "$HS_T_WF" mark-pending)
 HS_T_POST=$(hs_wf_job "$HS_T_WF" post-status)
-HS_T_LABEL=$(hs_wf_job "$HS_T_WF" needs-a-human-label)
+HS_T_LABEL=$(hs_wf_step "$HS_T_WF" "$HS_S_LABEL")
+HS_T_POST_IF=$(grep '^    if: ' <<< "$HS_T_POST") || HS_T_POST_IF=''
 if [[ "$HS_T_GATE" == *'workflow_run.display_title'* ]]; then h_fail "trigger-wf: evaluate never reads the payload display_title"; else h_pass "trigger-wf: evaluate never reads the payload display_title"; fi
 # shellcheck disable=SC2016  # literal workflow text
 {
@@ -289,8 +305,8 @@ if grep -q '^concurrency:' "$HS_T_WF" "$HS_T_STUB"; then h_fail "trigger-wf: no 
 hs_t_same "trigger-wf: evaluate job group" "$(hs_wf_job_group "$HS_T_WF" human-signoff)" "$HS_GROUP_EXPECT"
 hs_t_same "trigger-wf: only one job declares concurrency" "$(grep -c '^    concurrency:$' "$HS_T_WF")" 1
 if hs_wf_job_group "$HS_T_WF" mark-pending > /dev/null; then h_fail "trigger-wf: mark-pending has no group"; else h_pass "trigger-wf: mark-pending has no group"; fi
-want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != ''"
-want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
+want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST_IF" "if: \${{ !cancelled() && needs.human-signoff.result != 'cancelled' && (github.event_name"
+want "trigger-wf: the label step skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
 # The eval step's no-open-PR branch holds. A closed-PR skip never reaches it.
 hs_t_same "eval: one no-open-PR branch" "$(grep -cF 'No open PR into master for' "$HS_T_WF")" 1
 hs_t_same "eval: the no-open-PR branch holds" "$(grep -A1 -F 'No open PR into master for' "$HS_T_WF" | sed -n '2s/^ *//p')" 'echo "verdict=hold" >> "$GITHUB_OUTPUT"'
@@ -299,10 +315,11 @@ want "trigger-wf: pending post skips a closed PR" "$HS_T_MP" "if: steps.closed.o
 hs_t_same "trigger-wf: checkout, closed read, then pending post" "$(awk '/- name: Checkout master \(trusted classifier lib\)$/{k=NR} /- name: Read whether the head belongs only to a closed PR$/{c=NR} /- name: Post pending so an older verdict/{p=NR} END{print (k && c && p && k < c && c < p) ? "ordered" : "unordered"}' <<< "$HS_T_MP")" ordered
 want "trigger-wf: mark-pending publishes closed" "$HS_T_MP" 'closed: ${{ steps.closed.outputs.closed }}'
 want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' }}"
-want "trigger-wf: post-status skips a closed PR" "$HS_T_POST" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
-want "trigger-wf: post-status skips a merged-head verdict" "$HS_T_POST" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}"
-want "trigger-wf: needs-a-human-label needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
-want "trigger-wf: fingerprint needs a finished evaluate" "$(hs_wf_job "$HS_T_WF" human-approved-fingerprint)" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
+want "trigger-wf: post-status skips a closed PR" "$(hs_wf_step "$HS_T_WF" "$HS_S_POST")" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
+want "trigger-wf: post-status skips a merged-head verdict" "$(hs_wf_step "$HS_T_WF" "$HS_S_POST")" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster != 'evaluate' }}"
+want "trigger-wf: the post-status job skips a closed, ignored or merged head" "$HS_T_POST_IF" "((needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged') || "
+want "trigger-wf: the label step needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
+want "trigger-wf: the write step needs a finished evaluate" "$(hs_wf_step "$HS_T_WF" "$HS_S_WRITE")" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
 
 # mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
 HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''
@@ -468,6 +485,7 @@ HS_I_PEND_IF=$(sed -n '/^      - name: Post pending so an older verdict on this 
 {
 HS_I_EVAL_IF=$(sed -n 's/^    if: ${{ \(.*\) }}$/\1/p' <<< "$HS_T_GATE") || HS_I_EVAL_IF=''
 HS_I_POST_IF=$(sed -n 's/^    if: ${{ \(.*\) }}$/\1/p' <<< "$HS_T_POST") || HS_I_POST_IF=''
+HS_I_STEP_IF=$(hs_wf_step "$HS_T_WF" "$HS_S_POST" | sed -n 's/^        if: ${{ \(.*\) }}$/\1/p') || HS_I_STEP_IF=''
 }
 HS_I_FAKE="$HS_T_DIR/ignored"
 mkdir -p "$HS_I_FAKE/bin" "$HS_I_FAKE/ws/.hs-base/bin"
@@ -495,11 +513,11 @@ hs_ig_fix() {
 # hs_ig_if <expression> <ignored value>: yes, no, or a diagnostic.
 hs_ig_if() {
     local x
-    x=$(sed -e "s/!cancelled()/'a' == 'a'/" -e "s/steps\.closed\.outputs\.closed/'false'/" \
-        -e "s/needs\.mark-pending\.outputs\.closed/'false'/" -e "s/needs\.mark-pending\.outputs\.head_sha/'abc'/" \
-        -e "s/steps\.ignored\.outputs\.ignored/'$2'/" -e "s/needs\.mark-pending\.outputs\.ignored/'$2'/" \
-        -e "s/needs\.human-signoff\.result/'skipped'/" -e "s/needs\.human-signoff\.outputs\.verdict/''/" \
-        -e "s/github\.event_name/'workflow_run'/" -e "s/github\.ref/'refs\/heads\/master'/" <<< "$1")
+    x=$(sed -e "s/!cancelled()/'a' == 'a'/g" -e "s/steps\.closed\.outputs\.closed/'false'/g" \
+        -e "s/needs\.mark-pending\.outputs\.closed/'false'/g" -e "s/needs\.mark-pending\.outputs\.head_sha/'abc'/g" \
+        -e "s/steps\.ignored\.outputs\.ignored/'$2'/g" -e "s/needs\.mark-pending\.outputs\.ignored/'$2'/g" \
+        -e "s/needs\.human-signoff\.result/'skipped'/g" -e "s/needs\.human-signoff\.outputs\.[a-z_]*/''/g" \
+        -e "s/github\.event_name/'workflow_run'/g" -e "s/github\.ref/'refs\/heads\/master'/g" <<< "$1")
     case "$x" in '' | *steps.* | *needs.* | *github.*) echo "unresolved [$x]"; return 0 ;; esac
     case "$(python3 -I "$EVAL" "$HS_I_FAKE/event.json" <<< "$x" 2>&1)" in
         true) echo yes ;;
@@ -519,6 +537,7 @@ hs_ig_flow() {
     hs_t_same "ignored-flow: $1: pending posted" "$(hs_ig_if "$HS_I_PEND_IF" "$ign")" "$2"
     hs_t_same "ignored-flow: $1: evaluate runs" "$(hs_ig_if "$HS_I_EVAL_IF" "$ign")" "$3"
     hs_t_same "ignored-flow: $1: status written" "$(hs_ig_if "$HS_I_POST_IF" "$ign")" "$4"
+    hs_t_same "ignored-flow: $1: status step runs" "$(hs_ig_if "$HS_I_STEP_IF" "$ign")" "$4"
     hs_t_same "ignored-flow: $1: the step writes nothing" "$(grep -c POST "$HS_I_FAKE/calls")" 0
 }
 hs_ig_fix 'hs:labeled:post-plan-running' completed skipped '["post-plan-running"]' success
@@ -1098,10 +1117,9 @@ hp_who() {
     fi
     # The job-level if: sees a job that a newer run cancelled, so there cancelled() is false.
     jq -n --arg n "$name" --arg r "$ref" --argjson c "$cancel" --arg s "$state" --arg p "$poster" --arg v "$v" --arg h "$held" --arg q "$result" \
-        '{event_name: $n, github_ref: $r, run_cancelled: $c, steps: {state: {outputs: {state: $s, poster: $p}}},
+        '{event_name: $n, github_ref: $r, run_cancelled: $c, steps: {state: {outputs: {state: $s, poster: $p}}, write: {outputs: {held: $h}}},
           needs: {"mark-pending": {result: "success", outputs: {head_sha: "abc", closed: "false", ignored: ""}},
-                  "human-signoff": {result: $q, outputs: {verdict: $v, state: $s, poster: $p, pr: "7"}},
-                  "human-approved-fingerprint": {result: "success", outputs: {held: $h}}}}' > "$ev"
+                  "human-signoff": {result: $q, outputs: {verdict: $v, state: $s, poster: $p, pr: "7"}}}}' > "$ev"
     if [ "$ran" = 1 ]; then
         case "$(hp_if "$ev" "$(hp_step_if "$wf" "$HP_EP")")" in
             true) for s in $(hp_post "$(hp_step_body "$wf" "$HP_EP")" STATE="$state" VERDICT="$v"); do out+="E:$s "; done ;;
@@ -1154,6 +1172,7 @@ hp_row "drop, gate red" P:failure drop 1
 hp_row "drop, gate green" P:success drop 0
 hp_row "held drop, rescued" none drop 1 rescued
 hp_row "held drop, deferred" none drop 1 deferred
+hp_row "held drop, moved" none drop 1 moved
 hp_row "superseded" none superseded ''
 hp_row "skip-merged" none skip-merged ''
 hp_row "eval step crashed, lib present" E:failure '' ''
@@ -1257,7 +1276,7 @@ hp_tree_mut evaluate-not-a-writer '      actions: read
     # Each event' '      actions: read
     # Each event'
 hp_who_mut keep-unchecked 'success:keep)' 'never:keep)' E:success keep '' '' label-gone
-hp_who_mut held-exit-gone 'if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head'"'"'s status. Posting nothing."; exit 0; fi' ':' P:failure drop 1 rescued
+hp_who_mut held-exit-gone 'if [ -n "${HELD:-}" ]; then echo "The write step held the revoke ($HELD); another run judges this PR. Posting nothing."; exit 0; fi' ':' P:failure drop 1 rescued
 hp_who_mut post-status-always "poster != 'evaluate'" "poster != 'x'" 'E:success P:success' pass ''
 }
 rm -rf "${HP_DIR:?}"
@@ -1268,7 +1287,7 @@ if [ "${HS_ONLY:-}" = poster ]; then h_done; fi
 # post-status after the owner removed human-approved. The run: script is taken
 # from the yml and run with a fake gh that logs each status POST.
 HS_P_DIR=$(mktemp -d)
-HS_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$REPO_ROOT/.github/workflows/human-signoff.yml" | sed -n '/^        run: |$/,$s/^          //p') || HS_P_BODY=''
+HS_P_BODY=$(hs_wf_step "$REPO_ROOT/.github/workflows/human-signoff.yml" "$HS_S_POST" | sed -n '/^        run: |$/,$s/^          //p') || HS_P_BODY=''
 cat > "$HS_P_DIR/gh" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
@@ -2148,7 +2167,8 @@ HS_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
 # hs_job_block <job_id> — the job's lines, up to the next top-level job key.
 hs_job_block() { awk -v j="  $1:" '$0 == j {f=1; print; next} f && /^  [A-Za-z0-9_-]+:$/ {f=0} f' "$HS_WF"; }
 GATE_BLOCK=$(hs_job_block human-signoff)
-WRITE_BLOCK=$(hs_job_block human-approved-fingerprint)
+WRITE_BLOCK=$(hs_job_block post-status)
+WRITE_STEP=$(hs_wf_step "$HS_WF" "$HS_S_WRITE")
 # The status-posting job re-settles `All checks settled` after posting, because
 # that aggregator no longer hears this gate finish (Owner amendments, plan 2026-11-23).
 POST_BLOCK=$(hs_job_block post-status)
@@ -2166,7 +2186,7 @@ want "HSR3 dispatch run-name format" "$(grep '^run-name:' "$HS_WF")" \
 # shellcheck disable=SC2016  # literal workflow text
 want "wf: post-status re-runs settle-pr-status for the head" "$POST_BLOCK" 'bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA"'
 want "wf: post-status settles the All checks settled context" "$POST_BLOCK" "--context='All checks settled'"
-want "wf: post-status settle step is skipped for a superseded run" "$POST_BLOCK" "needs.human-signoff.outputs.verdict != 'superseded'"
+want "wf: post-status settle step is skipped for a superseded run" "$(hs_wf_step "$HS_WF" "$HS_S_SETTLE")" "needs.human-signoff.outputs.verdict != 'superseded'"
 # A Dependabot-triggered run has a read-only token. The re-settle must warn and
 # go on, or the failed job puts a red check on master's tip (PR #4165 review).
 # shellcheck disable=SC2016  # literal workflow text
@@ -2192,7 +2212,7 @@ else
     h_fail "wf: post-status forces the line dispatch on a success verdict only" "line=[$sig_line] unset=$(sig_count) empty=$(sig_count '') failure=$(sig_count failure) success=$(sig_count success)"
 fi
 # The label sync writes with the same token, so each write warns on failure too.
-LABEL_SYNC_BLOCK=$(hs_job_block needs-a-human-label)
+LABEL_SYNC_BLOCK=$(hs_wf_step "$HS_WF" "$HS_S_LABEL")
 want "wf: label add warns instead of failing" "$LABEL_SYNC_BLOCK" '::warning::Could not add needs-a-human'
 want "wf: label remove warns instead of failing" "$LABEL_SYNC_BLOCK" '::warning::Could not remove needs-a-human'
 # Both writers of `All checks settled` must pass the same verdict flags, or the
@@ -2234,6 +2254,7 @@ else
     h_fail "wf: wait budget fits twice in the gate timeout" "timeout=[$gate_to] attempts=[$aw_n] sleep=[$aw_s]"
 fi
 if [ -n "$write_to" ]; then h_pass "wf: write job has timeout-minutes"; else h_fail "wf: write job has timeout-minutes" "none"; fi
+want "wf: write step keeps its own time limit" "$WRITE_STEP" '        timeout-minutes: 5'
 # A job-level permissions block zeroes every scope it omits, so the write job's
 # checkout of the shared lib needs contents: read.
 write_perms=$(awk '/^    permissions:$/ {f=1; next} f && /^      / {print; next} f {exit}' <<< "$WRITE_BLOCK")
@@ -2265,13 +2286,13 @@ want "guard: keep skips the wait" "$(guard_says keep "")" "SKIP"
 # shellcheck disable=SC2016  # literal workflow text
 want "wf: eval step reads issue events" "$GATE_BLOCK" '"repos/$GH_REPO/issues/$PR/events"'
 # shellcheck disable=SC2016  # literal workflow text
-want "wf: write job guards the record" "$WRITE_BLOCK" 'hs_record_write_ok "$APPROVED_AT" "$LABELS_NOW"'
+want "wf: write job guards the record" "$WRITE_STEP" 'hs_record_write_ok "$APPROVED_AT" "$LABELS_NOW"'
 want "wf: gate publishes approved_at" "$GATE_BLOCK" 'approved_at: ${{ steps.eval.outputs.approved_at }}'
 # shellcheck disable=SC2016  # literal workflow text
 want "wf: approving label is bounded by the stub run" "$GATE_BLOCK" 'APPROVED_AT=$(hs_newest_label_at "$RUNNER_TEMP/hs-events.json" "${HS_STUB_CREATED_AT:-}")'
 want "wf: stub run created_at feeds the bound" "$GATE_BLOCK" 'HS_STUB_CREATED_AT: ${{ github.event.workflow_run.created_at }}'
 # shellcheck disable=SC2016  # literal workflow text
-want "wf: drop still deletes the label" "$WRITE_BLOCK" 'gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved"'
+want "wf: drop still deletes the label" "$WRITE_STEP" 'gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved"'
 
 # ---- trusted lib: both jobs load the classifier from master ----
 # trusted_lib_ok <workflow-file> — rc 0 when the gate sources both libs from
@@ -2281,7 +2302,7 @@ want "wf: drop still deletes the label" "$WRITE_BLOCK" 'gh api --method DELETE "
 trusted_lib_ok() {
     local wf="$1" gate write base_step
     gate=$(awk -v j="  human-signoff:" '$0 == j {f=1; print; next} f && /^  [A-Za-z0-9_-]+:$/ {f=0} f' "$wf")
-    write=$(awk -v j="  human-approved-fingerprint:" '$0 == j {f=1; print; next} f && /^  [A-Za-z0-9_-]+:$/ {f=0} f' "$wf")
+    write=$(awk -v j="  post-status:" '$0 == j {f=1; print; next} f && /^  [A-Za-z0-9_-]+:$/ {f=0} f' "$wf")
     # shellcheck disable=SC2016  # literal workflow text
     command grep -qF 'HS_LIB="$GITHUB_WORKSPACE/.hs-base/bin/lib"' <<< "$gate" || return 1
     # shellcheck disable=SC2016  # literal workflow text
@@ -2315,7 +2336,7 @@ sed 's|source "$HS_LIB/human-signoff-classifier.sh"|source "$HS_LIB/human-signof
 # shellcheck disable=SC2016  # literal workflow text
 awk '{ print } $0 == "          path: .hs-base" { print "          ref: ${{ needs.mark-pending.outputs.head_sha }}" }' "$HS_WF" > "$TL_DIR/head-ref.yml"
 # shellcheck disable=SC2016  # literal workflow text
-awk '{ print } $0 == "  human-approved-fingerprint:" { w = 1 }
+awk '{ print } $0 == "  post-status:" { w = 1 }
     w && $0 == "          persist-credentials: false" { print "          ref: ${{ needs.mark-pending.outputs.head_sha }}"; w = 0 }' "$HS_WF" > "$TL_DIR/write-ref.yml"
 for neg in head-ui head-hs head-ref write-ref; do
     if cmp -s "$HS_WF" "$TL_DIR/$neg.yml"; then h_fail "mutant identical: trusted-lib $neg"; fi
@@ -2597,7 +2618,7 @@ run_step() {
     # shellcheck disable=SC2016  # expands in the child bash
     STEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
         GH_REPO=a-jay85/IBL5 PR=7 VERDICT="${DS_VERDICT:-drop}" BODY="${DS_BODY_TEXT:-$DS_BODY_TXT}" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
-        GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
+        HEAD_SHA="$MH_H1" GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
         GITHUB_OUTPUT="$d/out" "${renv[@]}" \
         bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || STEP_RC=$?
     STEP_LOG=$(cat "$d/gh.log")
@@ -2831,52 +2852,78 @@ mh_case "moved-head: null literal live head does not dispatch" 1 "" "$MH_H1" "nu
 mh_case "moved-head: 39-char live head does not dispatch" 1 "" "$MH_H1" "222222222222222222222222222222222222222"
 mh_case "moved-head: empty live head does not dispatch" 1 "" "$MH_H1" ""
 
-# hs_status_wiring_ok <workflow_file> [part] — rc 0 when the write job's outputs
-# reach post-status and the needs-a-human label job. part: post-needs | post-held | post-dispatch
+# hs_step_if_expect <step-name>: the exact if: of each post-status step (wrapper
+# stripped). The write and label strings are the conditions of the two jobs that held
+# those steps before backlog#3039, unchanged. rc 1 for a step with no pinned string.
+hs_step_if_expect() {
+    local s="needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true'"
+    case "$1" in
+        "$HS_S_CHECKOUT") printf '%s\n' "needs.human-signoff.outputs.verdict != 'superseded' || needs.human-signoff.outputs.stale_record == 'true'" ;;
+        "$HS_S_WRITE") printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        "$HS_S_POST") printf '%s\n' "$s && needs.human-signoff.outputs.poster != 'evaluate'" ;;
+        "$HS_S_LABEL") printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        "$HS_S_SETTLE") printf '%s\n' "$s && needs.human-signoff.outputs.verdict != 'superseded'" ;;
+        "$HS_S_DISPATCH") printf '%s\n' "!cancelled() && $s && github.event_name == 'workflow_run' && steps.write.outputs.recorded == 'true'" ;;
+        *) return 1 ;;
+    esac
+}
+# hs_step_line <workflow_file> <step-name>: the line number of that step, empty when absent.
+hs_step_line() { awk -v n="      - name: $2" '$0 == n { print NR; exit }' "$1"; }
+# hs_status_wiring_ok <workflow_file> [part]: rc 0 when the write step's outputs
+# reach the later steps of post-status. part: post-needs | post-held | post-dispatch
 # | need-needs | need-held | write; none checks all.
 # shellcheck disable=SC2016  # literal workflow text
 hs_status_wiring_ok() {
-    local f="$1" part="${2:-all}" post need write
-    post=$(HS_WF="$f" hs_job_block post-status)
-    need=$(HS_WF="$f" hs_job_block needs-a-human-label)
-    write=$(HS_WF="$f" hs_job_block human-approved-fingerprint)
+    local f="$1" part="${2:-all}" job post need write disp w n
+    job=$(HS_WF="$f" hs_job_block post-status)
+    post=$(hs_wf_step "$f" "$HS_S_POST")
+    need=$(hs_wf_step "$f" "$HS_S_LABEL")
+    write=$(hs_wf_step "$f" "$HS_S_WRITE")
+    disp=$(hs_wf_step "$f" "$HS_S_DISPATCH")
+    w=$(hs_step_line "$f" "$HS_S_WRITE")
+    [ -n "$w" ] || return 1
     if [ "$part" = all ] || [ "$part" = post-needs ]; then
-        command grep -qxF '    needs: [mark-pending, human-signoff, human-approved-fingerprint]' <<< "$post" || return 1
-        command grep -qE '^    if: .*!cancelled\(\) && ' <<< "$post" || return 1
+        command grep -qxF '    needs: [mark-pending, human-signoff]' <<< "$job" || return 1
+        command grep -qE '^    if: .*!cancelled\(\) && ' <<< "$job" || return 1
+        n=$(hs_step_line "$f" "$HS_S_POST")
+        [ -n "$n" ] && [ "$w" -lt "$n" ] || return 1
     fi
     if [ "$part" = all ] || [ "$part" = post-held ]; then
-        command grep -qF 'HELD: ${{ needs.human-approved-fingerprint.outputs.held }}' <<< "$post" || return 1
+        command grep -qxF '          HELD: ${{ steps.write.outputs.held }}' <<< "$post" || return 1
         command grep -qE 'if \[ -n "\$\{HELD:-\}" \]; then .*exit 0; fi$' <<< "$post" || return 1
     fi
     if [ "$part" = all ] || [ "$part" = post-dispatch ]; then
-        command grep -qxF "        if: \${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
-        command grep -qxF "        if: \${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
+        n=$(hs_step_line "$f" "$HS_S_DISPATCH")
+        [ -n "$n" ] && [ "$w" -lt "$n" ] || return 1
+        command grep -qxF "        if: \${{ $(hs_step_if_expect "$HS_S_DISPATCH") }}" <<< "$disp" || return 1
+        command grep -qxF "        if: \${{ $(hs_step_if_expect "$HS_S_CHECKOUT") }}" <<< "$(hs_wf_step "$f" "$HS_S_CHECKOUT")" || return 1
     fi
     if [ "$part" = all ] || [ "$part" = need-needs ]; then
-        command grep -qxF '    needs: [human-signoff, human-approved-fingerprint]' <<< "$need" || return 1
-        command grep -qE '^    if: .*!cancelled\(\)' <<< "$need" || return 1
+        n=$(hs_step_line "$f" "$HS_S_LABEL")
+        [ -n "$n" ] && [ "$w" -lt "$n" ] || return 1
+        command grep -qE '^        if: .*!cancelled\(\)' <<< "$need" || return 1
     fi
     if [ "$part" = all ] || [ "$part" = need-held ]; then
-        command grep -qF 'HELD: ${{ needs.human-approved-fingerprint.outputs.held }}' <<< "$need" || return 1
+        command grep -qxF '          HELD: ${{ steps.write.outputs.held }}' <<< "$need" || return 1
         command grep -qE 'if \[ -n "\$\{HELD:-\}" \]; then .*exit 0; fi$' <<< "$need" || return 1
     fi
     if [ "$part" = all ] || [ "$part" = write ]; then
-        command grep -qxF '      actions: read' <<< "$write" || return 1
-        command grep -qF 'held: ${{ steps.write.outputs.held }}' <<< "$write" || return 1
-        command grep -qF 'recorded: ${{ steps.write.outputs.recorded }}' <<< "$write" || return 1
-        command grep -qE '^ +id: write$' <<< "$write" || return 1
+        command grep -qxF '      actions: write' <<< "$job" || return 1
+        command grep -qF 'echo "held=$HS_DROP_HOLD" >> "$GITHUB_OUTPUT"' <<< "$write" || return 1
+        command grep -qF 'echo "recorded=true" >> "$GITHUB_OUTPUT"' <<< "$write" || return 1
+        command grep -qxF '        id: write' <<< "$write" || return 1
     fi
     return 0
 }
 hs_wiring_case() { # name part
     if hs_status_wiring_ok "$HS_WF" "$2"; then h_pass "$1"; else h_fail "$1" "wiring check [$2] failed on the real workflow"; fi
 }
-hs_wiring_case "wf: post-status waits for the write job" post-needs
+hs_wiring_case "wf: the post step runs after the write step" post-needs
 hs_wiring_case "wf: post-status posts nothing when held" post-held
 hs_wiring_case "wf: newer-head dispatch needs a posted record from a workflow_run run" post-dispatch
-hs_wiring_case "wf: needs-a-human label waits for the write job" need-needs
-hs_wiring_case "wf: needs-a-human label skips when held" need-held
-hs_wiring_case "wf: write job grants actions: read and publishes recorded" write
+hs_wiring_case "wf: the needs-a-human step runs after the write step" need-needs
+hs_wiring_case "wf: the needs-a-human step skips when held" need-held
+hs_wiring_case "wf: post-status grants actions: write and the write step publishes recorded" write
 
 # mut_parses <text> — rc 0 when the text parses as bash. A mutant that does
 # not parse proves nothing: the run fails on a syntax error (backlog#2353).
@@ -2920,15 +2967,22 @@ ds_wf_mut_check() { # label old new
     if hs_status_wiring_ok "$f"; then WIRING_BAD+=" [$1: accepted]"; fi
 }
 WIRING_BAD=""
-ds_wf_mut_check "post needs lacks write job" 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [mark-pending, human-signoff]'
-ds_wf_mut_check "post needs lacks mark-pending" 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'
-ds_wf_mut_check "post if lacks !cancelled()" "if: \${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending" "if: \${{ needs.human-signoff.result != 'cancelled' && needs.mark-pending"
-# The post-status HELD exit line, deleted.
-DS_HELD_LINE=$(command grep -F 'The write job held the revoke ($HELD); the approving run posts' "$HS_WF" || true)
+ds_wf_mut_check "post needs lacks evaluate" 'needs: [mark-pending, human-signoff]' 'needs: [mark-pending]'
+ds_wf_mut_check "post needs lacks mark-pending" 'needs: [mark-pending, human-signoff]' 'needs: [human-signoff]'
+ds_wf_mut_check "post if lacks !cancelled()" "if: \${{ !cancelled() && needs.human-signoff.result != 'cancelled' && (github.event_name" "if: \${{ needs.human-signoff.result != 'cancelled' && (github.event_name"
+# The post step's HELD exit line, deleted. Then the label step's.
+DS_HELD_LINE=$(command grep -F 'The write step held the revoke ($HELD); another run judges this PR' "$HS_WF" || true)
 ds_wf_mut_check "post HELD exit deleted" "$DS_HELD_LINE"$'\n' ''
-ds_wf_mut_check "need needs reverted" 'needs: [human-signoff, human-approved-fingerprint]' 'needs: human-signoff'
-ds_wf_mut_check "need if lacks !cancelled()" "if: \${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr" "if: \${{ needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr"
-ds_wf_mut_check "write job lacks actions: read" $'      # Lists human-signoff runs for the drop-hold check.\n      actions: read\n' ''
+DS_HELD_LINE=$(command grep -F 'The write step held the revoke ($HELD); another run owns the label' "$HS_WF" || true)
+ds_wf_mut_check "label HELD exit deleted" "$DS_HELD_LINE"$'\n' ''
+ds_wf_mut_check "post HELD reads the retired job" '          HELD: ${{ steps.write.outputs.held }}' '          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}'
+ds_wf_mut_check "label HELD input deleted" $'          LABELS: ${{ needs.human-signoff.outputs.labels }}\n          HELD: ${{ steps.write.outputs.held }}\n' $'          LABELS: ${{ needs.human-signoff.outputs.labels }}\n'
+ds_wf_mut_check "label if lacks !cancelled()" "if: \${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr" "if: \${{ needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr"
+ds_wf_mut_check "label step has no condition" "        if: \${{ $(hs_step_if_expect "$HS_S_LABEL") }}"$'\n' ''
+ds_wf_mut_check "write step lost its id" $'        id: write\n' ''
+ds_wf_mut_check "post-status lacks actions: write" $'      actions: write\n      checks: read\n' $'      actions: read\n      checks: read\n'
+ds_wf_mut_check "dispatch without a record" " && steps.write.outputs.recorded == 'true'" ''
+ds_wf_mut_check "checkout skips a stale record" " || needs.human-signoff.outputs.stale_record == 'true' }}" ' }}'
 if [ -z "$WIRING_BAD" ]; then
     h_pass "wf: status wiring rejects each mutant"
 else
@@ -3249,21 +3303,19 @@ hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
         human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true'" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true'" ;;
-        needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
-        human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && ((needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged') || (needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '') || ((needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded'))))" ;;
         *) return 1 ;;
     esac
 }
 
 # ---- awk helper smoke: negative, positive, not-found, multi-line ----
 HS_JOB_IF_RC_EXPECTED=0 # human-signoff carries one pinned if: (it waits on mark-pending)
-out=$(wf_job_if "$WF_DIR/human-signoff.yml" needs-a-human-label)
+out=$(wf_job_if "$WF_DIR/human-signoff.yml" post-status)
 rc=$?
-if [ "$rc" -eq 0 ] && [ "$out" = "$(hs_if_expect needs-a-human-label)" ]; then
-    h_pass "wf_job_if needs-a-human-label prints the pinned if:"
+if [ "$rc" -eq 0 ] && [ "$out" = "$(hs_if_expect post-status)" ]; then
+    h_pass "wf_job_if post-status prints the pinned if:"
 else
-    h_fail "wf_job_if needs-a-human-label prints the pinned if:" "rc=$rc out=[$out]"
+    h_fail "wf_job_if post-status prints the pinned if:" "rc=$rc out=[$out]"
 fi
 wf_job_if "$WF_DIR/human-signoff.yml" human-signoff > /dev/null 2>&1
 expect "wf_job_if human-signoff exit code (expected-rc variable)" "$HS_JOB_IF_RC_EXPECTED" "$?"
@@ -3341,12 +3393,10 @@ wf_job_block() {
         s { print }
     ' "$1"
 }
-# EXEMPT_HS: dependent jobs that need the gate job's outputs.
-EXEMPT_HS=(needs-a-human-label human-approved-fingerprint)
 # hs_job_ok <workflow-file> <job-id> — 0 when the job carries exactly one `if:`,
-# equal to its pinned string, and each EXEMPT_HS job needs the gate job. Silent.
+# equal to its pinned string. Silent.
 hs_job_ok() {
-    local ex id ifx blk want
+    local id ifx blk want
     id=$2
     want=$(hs_if_expect "$id") || return 1
     hs_group_ok "$1" || return 1
@@ -3354,16 +3404,24 @@ hs_job_ok() {
     [ "$(command grep -c '^    if: ' <<< "$blk")" = 1 ] || return 1
     ifx=$(wf_job_if "$1" "$id" 2> /dev/null) || return 1
     [ "$ifx" = "$want" ] || return 1
-    for ex in "${EXEMPT_HS[@]}"; do
-        if [ "$ex" = "$id" ]; then
-            case "$id" in
-                needs-a-human-label) grep -qxF "    needs: [human-signoff, human-approved-fingerprint]" <<< "$blk" || return 1 ;;
-                *) grep -qxF "    needs: human-signoff" <<< "$blk" || return 1 ;;
-            esac
-        fi
-    done
     return 0
 }
+# hs_steps_ok <workflow-file>: 0 when post-status holds exactly the six named steps, in
+# order, and each carries exactly one if:, equal to its pinned string. Silent.
+hs_steps_ok() {
+    local n blk names
+    names=$(wf_job_block "$1" post-status | sed -n 's/^      - //p')
+    [ "$names" = "$(printf 'name: %s\n' "$HS_S_CHECKOUT" "$HS_S_WRITE" "$HS_S_POST" "$HS_S_LABEL" "$HS_S_SETTLE" "$HS_S_DISPATCH")" ] || return 1
+    while IFS= read -r n; do
+        blk=$(hs_wf_step "$1" "${n#name: }")
+        [ "$(command grep '^        if: ' <<< "$blk")" = "        if: \${{ $(hs_step_if_expect "${n#name: }") }}" ] || return 1
+    done <<< "$names"
+}
+if hs_steps_ok "$WF_DIR/human-signoff.yml"; then
+    h_pass "hs post-status steps keep their order and their pinned conditions"
+else
+    h_fail "hs post-status steps keep their order and their pinned conditions"
+fi
 HS_IDS=$(wf_job_ids "$WF_DIR/human-signoff.yml")
 if [ -z "$HS_IDS" ]; then
     h_fail "hs job ids found" "wf_job_ids printed nothing"
@@ -3606,6 +3664,20 @@ if mutate hs-if-loosened "$WF_DIR/human-signoff.yml" "$M2C" -e "/^    if: .*gith
         h_pass "mutant hs-if-loosened per-job guard catches it"
     fi
 fi
+
+# 2c2. A write or label step that loses its condition runs on every pass.
+for HS_M_STEP in "$HS_S_WRITE" "$HS_S_LABEL"; do
+    M2C2="$EV_DIR/m-hs-step-if-gone.yml"
+    HS_M_IF="        if: \${{ $(hs_step_if_expect "$HS_M_STEP") }}"
+    command grep -vxF -- "$HS_M_IF" "$WF_DIR/human-signoff.yml" > "$M2C2"
+    if cmp -s "$WF_DIR/human-signoff.yml" "$M2C2"; then
+        h_fail "mutant identical: step condition gone ($HS_M_STEP)"
+    elif hs_steps_ok "$M2C2"; then
+        h_fail "mutant step condition gone ($HS_M_STEP): guard catches it" "accepted"
+    else
+        h_pass "mutant step condition gone ($HS_M_STEP): guard catches it"
+    fi
+done
 
 # 2d. hs-if-second: a second `if:` line after mark-pending's real one.
 M2D="$EV_DIR/m-hs-if-second.yml"
@@ -4587,17 +4659,17 @@ fi
 
 # workflow_label_sync_uses_github_token: a label written with github.token
 # starts no workflow run, so the label the job adds cannot retrigger the gate.
-LABEL_JOB=$(wf_job_block "$HS_YML" needs-a-human-label)
+LABEL_JOB=$(hs_wf_step "$HS_YML" "$HS_S_LABEL")
 # shellcheck disable=SC2016 # literal workflow expression text, not shell expansion
 if grep -qxF '          GH_TOKEN: ${{ github.token }}' <<< "$LABEL_JOB"; then
     h_pass "workflow_label_sync_uses_github_token"
 else
-    h_fail "workflow_label_sync_uses_github_token" "needs-a-human-label GH_TOKEN is not github.token"
+    h_fail "workflow_label_sync_uses_github_token" "the label step's GH_TOKEN is not github.token"
 fi
 if grep -q 'secrets\.' <<< "$LABEL_JOB"; then
-    h_fail "workflow_label_sync_uses_github_token: label job reads no secret"
+    h_fail "workflow_label_sync_uses_github_token: label step reads no secret"
 else
-    h_pass "workflow_label_sync_uses_github_token: label job reads no secret"
+    h_pass "workflow_label_sync_uses_github_token: label step reads no secret"
 fi
 
 # workflow_e2e_uploads_gallery_json: the upload name starts with the prefix the
@@ -4690,7 +4762,7 @@ hs_live_reread_ok() {
     [ -n "$v" ] && [ -n "$l" ] && [ -n "$a" ] && [ -n "$s" ] && [ -n "$c" ] || return 1
     [ "$v" -lt "$l" ] && [ "$l" -lt "$a" ] && [ "$a" -lt "$c" ] && [ "$s" -lt "$c" ] || return 1
     [ "$a" -lt "$s" ] || return 1
-    wf_job_block "$1" needs-a-human-label | command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' || return 1
+    command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' <<< "$(hs_wf_step "$1" "$HS_S_LABEL")" || return 1
 }
 if hs_live_reread_ok "$HS_YML"; then
     h_pass "live re-read: human-signoff.yml re-reads the PR between the wait and the verdict"
@@ -4721,10 +4793,10 @@ hs_stale_record_ok() {
     [ "$(command grep -cF 'echo "verdict=$HS_VERDICT"' "$1")" = 0 ] || return 1
     command grep -qF 'if [ "$STALE_RECORD" = true ]; then OUT_VERDICT=superseded; fi' "$1" || return 1
     command grep -qF 'stale_record: ${{ steps.eval.outputs.stale_record }}' "$1" || return 1
-    blk=$(wf_job_block "$1" human-approved-fingerprint)
+    blk=$(hs_wf_step "$1" "$HS_S_WRITE")
     command grep -qF "|| (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded'))" <<< "$blk" || return 1
     command grep -qF "VERDICT: \${{ (needs.human-signoff.outputs.verdict == 'superseded' && needs.human-signoff.outputs.stale_record == 'true') && 'record' || needs.human-signoff.outputs.verdict }}" <<< "$blk" || return 1
-    lbl=$(wf_job_block "$1" needs-a-human-label)
+    lbl=$(hs_wf_step "$1" "$HS_S_LABEL")
     command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' <<< "$lbl" || return 1
 }
 if hs_stale_record_ok "$HS_YML"; then
@@ -5263,15 +5335,27 @@ hs_trust_boundary_ok() {
         || command grep -qE '^ *(- )?uses:' "$stub"; then
         echo T8; return 1
     fi
-    for id in post-status needs-a-human-label human-approved-fingerprint; do
-        blk=$(HS_WF="$gate" hs_job_block "$id")
-        command grep -E '^    if: ' <<< "$blk" | command grep -qF "$clause" || { echo T9; return 1; }
-    done
+    # The write job carries the clause, and so does each of its steps but the checkout.
+    head_blk=$(HS_WF="$gate" hs_job_block post-status)
+    blk=$(command grep -E '^    if: ' <<< "$head_blk") || blk=''
+    command grep -qF "$clause" <<< "$blk" || { echo T9; return 1; }
+    ids=$(command grep -E '^      - ' <<< "$head_blk") || ids=''
+    command grep -qxF "      - name: $HS_S_WRITE" <<< "$ids" || { echo T9; return 1; }
+    while IFS= read -r id; do
+        [ "$id" != "      - name: $HS_S_CHECKOUT" ] || continue
+        blk=$(hs_wf_step "$gate" "${id#      - name: }" | command grep -E '^        if: ') || blk=''
+        command grep -qF "$clause" <<< "$blk" || { echo T9; return 1; }
+    done <<< "$ids"
     blk=$(HS_WF="$gate" hs_job_block mark-pending | hs_steps_with 'context=human-signoff') || blk=''
     command grep -E '^        if: ' <<< "$blk" | command grep -qF "$inner" || { echo T9; return 1; }
     command grep -qx '    needs: mark-pending' <<< "$(HS_WF="$gate" hs_job_block human-signoff)" || { echo T10; return 1; }
-    command grep -qx '    needs: \[mark-pending, human-signoff, human-approved-fingerprint\]' <<< "$(HS_WF="$gate" hs_job_block post-status)" || { echo T10; return 1; }
-    command grep -qF "needs.human-signoff.outputs.verdict != 'skip-merged'" <<< "$(HS_WF="$gate" hs_job_block post-status)" || { echo T11; return 1; }
+    command grep -qx '    needs: \[mark-pending, human-signoff\]' <<< "$head_blk" || { echo T10; return 1; }
+    blk=$(command grep -E '^    if: ' <<< "$head_blk") || blk=''
+    command grep -qF "needs.human-signoff.outputs.verdict != 'skip-merged'" <<< "$blk" || { echo T11; return 1; }
+    for id in "$HS_S_POST" "$HS_S_SETTLE" "$HS_S_DISPATCH"; do
+        blk=$(hs_wf_step "$gate" "$id" | command grep -E '^        if: ') || blk=''
+        command grep -qF "needs.human-signoff.outputs.verdict != 'skip-merged'" <<< "$blk" || { echo T11; return 1; }
+    done
     return 0
 }
 
@@ -5331,11 +5415,19 @@ tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'
 tb_mut stub-gets-scope T8 stub 'permissions: {}' 'permissions: write-all'
-tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}" "needs.mark-pending.outputs.closed != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}"
-tb_mut post-status-skip-merged-dropped T11 gate "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}" "needs.mark-pending.outputs.ignored != 'true' }}"
+tb_mut post-status-any-ref T9 gate "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && ((needs.mark-pending" "((needs.mark-pending"
+tb_mut write-step-any-ref T9 gate "verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "verdict == 'superseded')) }}"
+tb_mut label-step-any-ref T9 gate "needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.human-signoff.outputs.state != '' }}"
+tb_mut post-step-any-ref T9 gate "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster"
+tb_mut settle-step-any-ref T9 gate "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'superseded'" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'superseded'"
+tb_mut dispatch-step-any-ref T9 gate "(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && github.event_name == 'workflow_run'" "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && github.event_name == 'workflow_run'"
+tb_mut post-status-skip-merged-dropped T11 gate "needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged') ||" "needs.mark-pending.outputs.ignored != 'true') ||"
+tb_mut post-step-skip-merged-dropped T11 gate "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster" "needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster"
+tb_mut settle-step-skip-merged-dropped T11 gate "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'superseded'" "needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'superseded'"
+tb_mut dispatch-step-skip-merged-dropped T11 gate "needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && github.event_name == 'workflow_run'" "needs.mark-pending.outputs.ignored != 'true' && github.event_name == 'workflow_run'"
 tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && steps.ignored.outputs.ignored != 'true'${NL}" "        if: steps.closed.outputs.closed != 'true' && steps.ignored.outputs.ignored != 'true'${NL}"
 tb_mut gate-skips-pending T10 gate 'needs: mark-pending' 'needs: []'
-tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'
+tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff]' 'needs: [human-signoff]'
 }
 rm -rf "$TB"
 

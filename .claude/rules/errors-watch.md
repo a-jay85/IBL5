@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
-last_verified: 2026-12-29
+last_verified: 2027-01-01
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -119,6 +119,6 @@ Every tick first runs `bin/master-red-watch --state`. When a gating workflow is 
 
 ## Turn on and pause
 
-From the main checkout, run `bin/errors-watch-setup --install` to turn it on and `bin/errors-watch-setup --uninstall` to pause it. The launchd health check expects the job only while its plist is installed. `bin/errors-watch --dry-run` lists new posts and their keys without writing state.
+From the main checkout, run `bin/errors-watch-setup --install` to turn it on and `bin/errors-watch-setup --uninstall` to pause it. The launchd health check expects the job only while its plist is installed. When the job is missing, the health check posts to #dev, because only this job acts on #errors. `bin/errors-watch --dry-run` lists new posts and their keys without writing state.
 
 Harness: `bin/test-errors-watch`.

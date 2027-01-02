@@ -32,4 +32,12 @@ interface TradingControllerInterface
      * @param array<string, mixed> $post
      */
     public function rejectTradeOffer(mixed $user, array $post): void;
+
+    /**
+     * Dismiss the acting team's note about an auto-rejected offer, then redirect.
+     *
+     * @param mixed $user Current user object
+     * @param array<string, mixed> $post POSTed form data
+     */
+    public function dismissTradeNote(mixed $user, array $post): void;
 }

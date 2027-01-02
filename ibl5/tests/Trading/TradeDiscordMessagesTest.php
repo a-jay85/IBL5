@@ -265,6 +265,7 @@ class TradeDiscordMessagesTest extends TestCase
             $this->teamsWithIds($ids),
             self::createStub(LoggerInterface::class),
             self::createStub(LoggerInterface::class),
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
         );
 
         $service->reject(42, 'Metros');

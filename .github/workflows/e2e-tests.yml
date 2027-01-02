@@ -106,6 +106,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.action != 'labeled'
         with:
           fetch-depth: 0
+          filter: blob:none
       # Change-detection strategy: bin/website-affecting (domain gate), NOT a
       # static glob. The `src` output must answer "does this diff affect app
       # rendering?" — a question encoded as a deny-regex + carve-outs + a

@@ -180,10 +180,17 @@ trim() {
 # it. The runner stores its text when the up file applies, and ibl5/bin/migrate
 # runs that stored copy only on a revert deploy. So it is neither a migration
 # to check for applying nor one old code runs against.
+# Exits 3 when git fails, so an error never reads as "no migrations changed".
+# Call it only as a plain assignment: set -e then stops the caller.
 changed_migrations() {
-    git -C "$MIGRATIONS_DIR" diff -z --relative --name-only --diff-filter=AM \
-        "$SINCE"...HEAD -- '*.sql' \
-        | tr '\0' '\n' | grep -v -e '^000_baseline_schema\.sql$' -e '\.down\.sql$' || true
+    local names
+    names="$(git -C "$MIGRATIONS_DIR" diff -z --relative --name-only --diff-filter=AM \
+        "$SINCE"...HEAD -- '*.sql' | tr '\0' '\n')" || {
+        echo "OLD-CODE-COMPAT: FALSE-GREEN: git diff failed, cannot list changed migrations" >&2
+        exit 3
+    }
+    printf '%s\n' "$names" \
+        | grep -v -e '^000_baseline_schema\.sql$' -e '\.down\.sql$' || true
 }
 
 added_lines() {
@@ -377,13 +384,14 @@ if [ "$APPLIED" = "0" ] || [ "$APPLIED" != "$EXPECTED" ]; then
     echo "OLD-CODE-COMPAT: FALSE-GREEN: runner applied $APPLIED migrations, expected $EXPECTED"
     exit 3
 fi
+CHANGED_MIGRATIONS="$(changed_migrations)"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
     if ! grep -qxF -- "  -> $f" "$WORK/migrate.log"; then
         echo "OLD-CODE-COMPAT: FALSE-GREEN: changed migration $f was not applied (runner skips names outside ^[0-9]{1,3}[a-z]?_)"
         exit 3
     fi
-done <<< "$(changed_migrations)"
+done <<< "$CHANGED_MIGRATIONS"
 
 # 5. Seed from the old tree. A failure is a real break, handled by verdict().
 SEED_EXIT=0

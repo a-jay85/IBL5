@@ -441,6 +441,8 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0  # check-baseline-drift needs the merge-base (ADR 0144-baseline-drift-merge-base-gate)
+        # Old file versions are fetched on demand, which skips most of the clone time.
+        filter: blob:none
 
     # create-config defaults to 'true': scripts/ require_once __DIR__ . '/../config.php',
     # which is gitignored. Without it PHPStan reports requireOnce.fileNotFound for every

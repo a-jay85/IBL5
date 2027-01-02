@@ -239,6 +239,10 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
       page,
       request,
     }) => {
+      expect(
+        standingsBefore.length,
+        'The load test above saves these rows. Run the whole file instead of this test alone.',
+      ).toBeGreaterThan(0);
       const rows = await getSavedRows(request, 'standings');
       expect(rows.map((row) => row.teamid)).toEqual(standingsBefore.map((row) => row.teamid));
 

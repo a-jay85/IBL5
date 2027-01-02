@@ -1,6 +1,6 @@
 ---
 description: The fourteen site actions the league owner says matter most, each with the E2E test that proves it works. A unit test fails when a named test disappears.
-last_verified: 2027-01-01
+last_verified: 2027-01-02
 ---
 
 # Critical Site Actions
@@ -39,7 +39,7 @@ Spec paths are relative to `tests/e2e/`. If you rename or remove a listed test, 
 | Sim results | A sim run loads a new game from a save and the results pages show it. | flows/engine-shadow-spawn-on-update.spec.ts | `the updater loads a new game from a save and the results pages show it` |
 | Standings | The standings page shows the record columns for every team. | flows/standings.spec.ts | `standings tables have expected columns` |
 | Standings | Clinch markers show only valid values. | flows/standings.spec.ts | `clinch indicators are valid` |
-| Standings | The updater saves each team's record, win percentage and games behind, worked out from the played games. The test first sets every saved record to 0-99. The page then lists the saved records, best first. | flows/engine-shadow-spawn-on-update.spec.ts | `standings show the records the updater saved, best record first` |
+| Standings | The updater saves each team's record, win percentage and games behind, worked out from the played games. The load test before this one sets every saved record to 0-99 and runs the updater, so run the whole file. The page then lists the saved records, best first. | flows/engine-shadow-spawn-on-update.spec.ts | `standings show the records the updater saved, best record first` |
 | Voting | A GM sends a full All-Star ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid ASG votes` |
 | Voting | A GM sends a full end-of-year ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid EOY votes` |
 | Signing in, signing up and password reset | A GM signs in with the right password. | flows/auth.spec.ts | `successful login redirects away from login page` |

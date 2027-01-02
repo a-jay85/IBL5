@@ -1,6 +1,6 @@
 ---
 description: PHPStan rule guarding the HtmlSanitizer::trusted() XSS escape hatch; native @phpstan-ignore as the acknowledgment mechanism.
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 ---
 
 # ADR-0077: Guard `HtmlSanitizer::trusted()` with `RequireTrustedAnnotationRule` (PHPStan)

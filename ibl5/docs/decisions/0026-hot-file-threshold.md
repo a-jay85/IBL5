@@ -1,6 +1,6 @@
 ---
 description: ADR for advisory 500-LOC hot-file threshold rule and bin/check-hot-files script
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 ---
 
 # ADR-0026: Hot-File Threshold Rule
@@ -29,6 +29,10 @@ The 995-LOC `RecordHoldersRepository` figure in the Threshold Rationale is the b
 ## Addendum — hotspot sizes again (2026-11-01) <!-- slop-ok -->
 
 The earlier addendum names `BoxscoreRepository` at 678 LOC as the largest hotspot on 2026-09-02. As of 2026-11-01 that class lives at `ibl5/classes/Boxscore/BoxscoreRepository.php` and is 379 LOC. The largest file under `ibl5/classes/` is now `ibl5/classes/Database/BaseMysqliRepository.php` at 672 LOC, and 18 files exceed 500 LOC. The class was split and a different file now leads.
+
+## Addendum — hotspot sizes (2027-01-01) <!-- slop-ok -->
+
+The 2026-11-01 addendum records `ibl5/classes/Database/BaseMysqliRepository.php` as the largest file at 672 LOC, with 18 files over 500 LOC. As of 2027-01-01 the largest is `ibl5/classes/Rivalries/RivalriesRepository.php` at 745 LOC, and 25 files exceed 500 LOC. The codebase has grown; the threshold and growth trigger are unchanged.
 
 ## Alternatives Considered
 

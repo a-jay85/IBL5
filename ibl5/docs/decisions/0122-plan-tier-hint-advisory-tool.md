@@ -1,6 +1,6 @@
 ---
 description: bin/plan-tier-hint is an advisory architect-tier pre-check for /plan Step 3; bin/test-plan-tier-hint is its test harness plus static drift assertions across the five trigger copies.
-last_verified: 2026-11-01
+last_verified: 2027-01-01
 owner: ajaynicolas
 ---
 
@@ -48,3 +48,7 @@ Add `bin/test-plan-tier-hint` as the test harness, covering 15 fixture cases tha
 The regex word lists this ADR chose were replaced by one Opus 5.5 judge call
 that reads /plan Step 3's check list at run time and prints xhigh on any
 failure. The advisory framing and the CLI contract above still hold.
+
+## Addendum — later changes (2027-01-01) <!-- slop-ok -->
+
+ADR-0222, named above, is itself superseded by ADR-0226 (`0226-plan-tier-hint-open-judgment.md`), which drops the trigger check list. The Decision records 15 fixture cases and drift assertions over five trigger copies. Today the harness drives stub judges and checks shared prose phrases. The Consequences sizes of 131 and 161 lines are now 374 and 705.

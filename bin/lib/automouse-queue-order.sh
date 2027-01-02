@@ -275,13 +275,17 @@ queue_entries_ordered() {
 # next_prefix [dir] — the 3-digit prefix a newly appended entry gets: the highest
 # prefix outside the reserved 900-999 staging band, plus 10. Returns 1 with no
 # output past 890, so the caller compacts with renumber_queue and asks again.
+# A non-empty second argument leaves running plans out of the highest-number
+# search. Every entry counts toward the 89-plan cap either way.
 next_prefix() {
-    local dir="${1:-$QUEUE_DIR}" e p max=0
+    local dir="${1:-$QUEUE_DIR}" skip_running=${2:-} e p max=0 count=0
     while IFS= read -r e; do
+        count=$((count + 1))
+        if [ -n "$skip_running" ] && [ -e "$dir/$(entry_to_name "$e").lock" ]; then continue; fi
         p=$(_entry_prefix "$e")
         if [ "$p" -lt 900 ] && [ "$p" -gt "$max" ]; then max=$p; fi
     done < <(queue_entries "$dir")
-    if [ $((max + 10)) -gt 890 ]; then return 1; fi
+    if [ "$count" -ge 89 ] || [ $((max + 10)) -gt 890 ]; then return 1; fi
     printf '%03d\n' $((max + 10))
 }
 
@@ -356,7 +360,8 @@ renumber_queue() {
 # _renumber_queue_locked <dir> [entry…] — the renumber itself; the caller holds
 # the queue lock. Two phases through the reserved 900-999 band, so every
 # intermediate state is a complete queue of *.md entries and no rename ever
-# targets a name another entry holds.
+# targets a name another entry holds. Numbered entries whose plan holds a run
+# lock keep their names.
 _renumber_queue_locked() {
     local dir=$1 e slug i n
     shift
@@ -383,6 +388,15 @@ _renumber_queue_locked() {
     for e in "${order[@]}"; do
         if [ ! -L "$dir/$e" ] && [ ! -e "$dir/$e" ]; then continue; fi
         slug=$(entry_to_slug "$e")
+        # A running or paused plan (queue/<slug>.md.lock) keeps its numbered name,
+        # because its runner holds that path. It still uses up its slot, so the
+        # waiting plans around it get the numbers they would have had anyway. A bare
+        # entry has no number yet, so it is renamed even while it runs.
+        if [ "$e" != "$slug.md" ] && [ -e "$dir/$slug.md.lock" ]; then
+            staged+=("-")
+            i=$((i + 1))
+            continue
+        fi
         name="$(printf '%03d' $((900 + i)))-$slug.md"
         if [ "$e" != "$name" ]; then
             if ! mv "$dir/$e" "$dir/$name"; then
@@ -395,6 +409,7 @@ _renumber_queue_locked() {
     done
     i=0
     for e in ${staged[@]+"${staged[@]}"}; do
+        if [ "$e" = "-" ]; then i=$((i + 1)); continue; fi
         slug=$(entry_to_slug "$e")
         if ! mv "$dir/$e" "$dir/$(printf '%03d' $(((i + 1) * 10)))-$slug.md"; then
             if [ -L "$dir/$e" ] || [ -e "$dir/$e" ]; then return 1; fi

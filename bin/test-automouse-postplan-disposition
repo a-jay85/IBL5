@@ -22,6 +22,7 @@
 # harness-settable globals (NIGHTLY_DIR, QUEUE_DIR, HANDOFF_DIR, LOG).
 #
 # Run: bin/test-automouse-postplan-disposition (exit 0 = all pass, 1 = a case failed)
+#      bin/test-automouse-postplan-disposition judge-gate  (only the judge-gate group)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # jsb-native done check (backlog#2785): begin
@@ -613,6 +614,11 @@ _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNNER="${RUNNER:-$SCRIPT_DIR/automouse/run}"
 FAILED=0
+ONLY=${1:-}
+case "$ONLY" in
+    ""|judge-gate) ;;
+    *) echo "usage: bin/test-automouse-postplan-disposition [jsb-hold|judge-gate]" >&2; exit 2 ;;   # unknown group
+esac
 
 if [ ! -f "$RUNNER" ]; then
     echo "FAIL: cannot find $RUNNER"
@@ -640,7 +646,9 @@ for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_pla
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
           postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \
-          parse_judge_verdict plan_requires_judge _plan_lock_stale; do
+          parse_judge_verdict plan_requires_judge _plan_lock_stale \
+          queue_path_for plan_path_now run_manual_judge hold_plan_judge phase_env_error \
+          phase_stalled judge_problem_route classify_problem_report; do
     FN_SRC="$(extract_fn "$fn")"
     if [ -z "$FN_SRC" ]; then
         echo "FAIL: could not extract $fn from $RUNNER"
@@ -691,6 +699,169 @@ chmod +x "$STUB_DIR/gh"
 export PATH="$STUB_DIR:$PATH"
 export STUB_CALLS
 trap 'rm -rf "$STUB_DIR"' EXIT
+
+# ---------------------------------------------------------------------------
+# Group judge-gate — the Opus judge gate after the queue is renumbered mid-run.
+# Runs the gate code cut from the runner, with only the claude spawn stubbed.
+# (`bin/test-automouse-postplan-disposition judge-gate` runs just this group)
+# ---------------------------------------------------------------------------
+J_HDR='| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|'
+J_ROW_JUDGE='| 1 | does the gate read well | Truly-manual | post-impl | opus-judge: the gate 13 paragraph states the rule plainly |'
+J_ROW_HUMAN='| 1 | does the new page feel right | Truly-manual | post-impl | manual (reviewer walkthrough) |'
+J_ROW_AUTO='| 1 | thing works | PHPUnit | post-impl | `tests/X.php` |'
+
+JG_SRC=$(awk '
+    /^    rm -f "\$JUDGE_PROBLEM_FILE"   # consumed; any evidence copy/ { exit }
+    /^    # Opus judge gate \(ADR 0221\)/ { c = 1 }
+    c { print }' "$RUNNER")
+case "$JG_SRC" in
+    *'run_manual_judge "$NEXT_PLAN"'*) ;;
+    *) echo "FAIL: jg could not cut the judge gate out of $RUNNER"; FAILED=1; JG_SRC=":" ;;
+esac
+
+JG_BIN="$STUB_DIR/jg-bin"
+mkdir -p "$JG_BIN"
+cat > "$JG_BIN/timeout" <<'STUB'
+#!/usr/bin/env bash
+shift; exec "$@"
+STUB
+cat > "$JG_BIN/claude" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$JG_ARGV"
+printf '%s\n' '{"type":"result","result":"JUDGE_VERDICT: pass"}'
+STUB
+chmod +x "$JG_BIN/timeout" "$JG_BIN/claude"
+
+jg_check() { # <label> <got> <want>
+    if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1 (want '$3', got '$2')"; FAILED=1; fi
+}
+# jg_plan <file> <frontmatter lines> <matrix row>
+jg_plan() {
+    printf -- '---\n%b\n---\n# P\n\n%s\n%s\n' "$2" "$J_HDR" "$3" > "$1"
+}
+# jg_setup <case> <frontmatter> <row> — a claimed entry 500-jg.md plus a handoff file.
+jg_setup() {
+    JG_D="$STUB_DIR/$1"
+    mkdir -p "$JG_D/night/queue" "$JG_D/night/logs" "$JG_D/night/handoff" \
+             "$JG_D/night/reports" "$JG_D/night/skipped" "$JG_D/plans" "$JG_D/wt"
+    jg_plan "$JG_D/plans/jg.md" "$2" "$3"
+    ln -s "$JG_D/plans/jg.md" "$JG_D/night/queue/500-jg.md"
+    : > "$JG_D/night/handoff/jg.md.json"
+    : > "$JG_D/run.log"
+}
+# jg_run <case-dir> <base-model> — NEXT_PLAN is the claim-time path, as in the runner.
+jg_run() {
+    local d=$1 model=$2 rc=0 had_e=0
+    # Not `( ... ) || rc=$?`: bash ignores set -e inside the left side of `||`.
+    case $- in *e*) had_e=1 ;; esac
+    set +e
+    (
+        set -euo pipefail
+        cd "$SCRIPT_DIR/.."
+        NIGHTLY_DIR="$d/night"; QUEUE_DIR="$NIGHTLY_DIR/queue"; PLANS_DIR="$d/plans"
+        HANDOFF_DIR="$NIGHTLY_DIR/handoff"; HANDOFF_FILE="$HANDOFF_DIR/jg.md.json"; LOG="$d/run.log"
+        ATTEMPT_FILE="$QUEUE_DIR/jg.md.attempts"; FAILURE_FILE="$QUEUE_DIR/jg.md.failure"
+        CAP_REFUND_FILE="$QUEUE_DIR/jg.md.cap-refunds"; PREFIRE_REFUND_FILE="$QUEUE_DIR/jg.md.prefire-refunds"
+        PLAN_DEFECT_FILE="$QUEUE_DIR/jg.md.plan-defect"; ENV_REPORT_FILE="$QUEUE_DIR/jg.md.env-reports"
+        JUDGE_PROBLEM_FILE="$QUEUE_DIR/jg.md.judge-problem"
+        SELF_DIR="$SCRIPT_DIR/automouse"; PLAN_NAME=jg.md; PLAN_SLUG=jg; BASE_MODEL=$model
+        START=$(date +%s); MAX_ELAPSED=36000; JUDGE_CAP_SECS=60; JUDGE_MODEL=stub; ENV_REPORT_LIMIT=2
+        NEXT_PLAN="$QUEUE_DIR/500-jg.md"
+        export JG_ARGV="$d/argv"
+        login_preflight() { :; }; refund_attempt() { :; }; note_failure() { :; }; note_stop() { :; }
+        write_env_stop_report() { :; }; record_cap_refund() { :; }; note_skip() { :; }
+        save_problem_report() { :; }; problem_hold_marker() { :; }; dispose_refused_plan() { :; }
+        reap_empty_worktree() { :; }; append_cost_row() { :; }
+        model_refusal_present() { return 1; }
+        cap_refunds_granted() { echo 0; }
+        automouse_worktree_for_plan() { printf '%s\n' "$d/wt"; }
+        # shellcheck source=lib/usage-gate.sh
+        . "$SCRIPT_DIR/lib/usage-gate.sh"
+        PATH="$JG_BIN:$PATH"
+        # shellcheck disable=SC2043  # one pass, so the gate's `break` has a loop to leave
+        for _ in 1; do eval "$JG_SRC"; done
+    ) > "$d/out" 2>&1
+    rc=$?
+    if [ "$had_e" -eq 1 ]; then set -e; fi
+    jg_check "${d##*/}: gate block exits 0" "$rc" 0
+    if [ "$rc" -ne 0 ]; then cat "$d/out"; fi
+}
+
+JG_OPUS_JUDGE='impl_model: opus\nmanual_judge: opus'
+JG_ROW_TEXT='the gate 13 paragraph states the rule plainly'
+
+# A renumber after the claim: the judge still reads the plan's row.
+jg_setup jg-renamed-judge-row "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+mv "$JG_D/night/queue/500-jg.md" "$JG_D/night/queue/010-jg.md"
+jg_run "$JG_D" claude-opus-5-6
+jg_check "jg-renamed-judge-row: judge prompt holds the row" "$(jh_text "$JG_D/argv" "$JG_ROW_TEXT")" yes
+jg_check "jg-renamed-judge-row: judge prompt names the plan file" "$(jh_text "$JG_D/argv" "$JG_D/plans/jg.md")" yes
+jg_check "jg-renamed-judge-row: handoff kept" "$(jh_has "$JG_D/night/handoff/jg.md.json")" yes
+
+jg_setup jg-renamed-no-rows 'impl_model: opus' "$J_ROW_AUTO"
+mv "$JG_D/night/queue/500-jg.md" "$JG_D/night/queue/010-jg.md"
+jg_run "$JG_D" claude-opus-5-6
+jg_check "jg-renamed-no-rows: no judge" "$(jh_has "$JG_D/argv")" no
+jg_check "jg-renamed-no-rows: handoff kept" "$(jh_has "$JG_D/night/handoff/jg.md.json")" yes
+jg_check "jg-renamed-no-rows: nothing skipped" "$(ls -A "$JG_D/night/skipped")" ""
+
+jg_setup jg-renamed-manual-row 'impl_model: sonnet' "$J_ROW_HUMAN"
+mv "$JG_D/night/queue/500-jg.md" "$JG_D/night/queue/010-jg.md"
+jg_run "$JG_D" claude-sonnet-5-6
+jg_check "jg-renamed-manual-row: judged" "$(jh_has "$JG_D/argv")" yes
+
+jg_setup jg-removed-entry "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+rm "$JG_D/night/queue/500-jg.md"
+jg_run "$JG_D" claude-opus-5-6
+jg_check "jg-removed-entry: judged on its own rows" "$(jh_text "$JG_D/argv" "$JG_ROW_TEXT")" yes
+
+# The entry links outside $PLANS_DIR; the same-named plan inside it has no rows.
+jg_setup jg-linked-elsewhere 'impl_model: opus' "$J_ROW_AUTO"
+mkdir -p "$JG_D/outside"
+jg_plan "$JG_D/outside/jg.md" "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+rm "$JG_D/night/queue/500-jg.md"
+ln -s "$JG_D/outside/jg.md" "$JG_D/night/queue/500-jg.md"
+mv "$JG_D/night/queue/500-jg.md" "$JG_D/night/queue/010-jg.md"
+jg_run "$JG_D" claude-opus-5-6
+jg_check "jg-linked-elsewhere: judge reads the linked file" "$(jh_text "$JG_D/argv" "$JG_ROW_TEXT")" yes
+
+jg_setup jg-unreadable-held "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+rm "$JG_D/plans/jg.md"
+jg_run "$JG_D" claude-opus-5-6
+jg_check "jg-unreadable-held: no judge" "$(jh_has "$JG_D/argv")" no
+jg_check "jg-unreadable-held: handoff removed" "$(jh_has "$JG_D/night/handoff/jg.md.json")" no
+jg_check "jg-unreadable-held: entry is in skipped" \
+    "$([ -L "$JG_D/night/skipped/jg.md" ] && echo yes || echo no)" yes
+jg_check "jg-unreadable-held: log says why" \
+    "$(grep -cxF "JUDGE NOT RUN — jg.md: could not read its judge rows from $JG_D/plans/jg.md; the plan is held." "$JG_D/run.log" || true)" 1
+jg_check "jg-unreadable-held: report says why" \
+    "$(grep -lF 'The judge did not run' "$JG_D"/night/reports/*-skipped-jg.md 2>/dev/null | grep -c . || true)" 1
+jg_check "jg-unreadable-held: not an environment stop" \
+    "$(jh_text "$JG_D/run.log" 'Environmental failure during judge')" no
+
+# The plan exists but cannot be read. Root reads mode 000, so it cannot run this.
+jg_setup jg-mode000-held "$JG_OPUS_JUDGE" "$J_ROW_JUDGE"
+chmod 000 "$JG_D/plans/jg.md"
+if [ -r "$JG_D/plans/jg.md" ]; then
+    echo "SKIP: jg-mode000-held (this user reads mode-000 files)"
+else
+    jg_run "$JG_D" claude-opus-5-6
+    jg_check "jg-mode000-held: no judge" "$(jh_has "$JG_D/argv")" no
+    jg_check "jg-mode000-held: handoff removed" "$(jh_has "$JG_D/night/handoff/jg.md.json")" no
+    jg_check "jg-mode000-held: log says why" \
+        "$(grep -cxF "JUDGE NOT RUN — jg.md: could not read its judge rows from $JG_D/plans/jg.md; the plan is held." "$JG_D/run.log" || true)" 1
+fi
+chmod 644 "$JG_D/plans/jg.md"
+
+if [ "$ONLY" = judge-gate ]; then
+    if [ "$FAILED" -ne 0 ]; then
+        echo "RESULT: FAILED"
+        exit 1
+    fi
+    echo "RESULT: all passed"
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Group p — automouse_pr_state (Phase 1)
@@ -2266,11 +2437,6 @@ printf '%s\n' '{"type":"system","subtype":"init"}' 'not json at all' > "$J_DIR/n
 pv_case pv-no-result "$J_DIR/noresult.jsonl" missing 1
 pv_case pv-absent-file "$J_DIR/does-not-exist.jsonl" missing 1
 
-J_HDR='| # | What to verify | Test type | Timing | Test file / location |
-|---|---------------|-----------|--------|---------------------|'
-J_ROW_JUDGE='| 1 | does the gate read well | Truly-manual | post-impl | opus-judge: the gate 13 paragraph states the rule plainly |'
-J_ROW_HUMAN='| 1 | does the new page feel right | Truly-manual | post-impl | manual (reviewer walkthrough) |'
-J_ROW_AUTO='| 1 | thing works | PHPUnit | post-impl | `tests/X.php` |'
 printf -- '---\nimpl_model: opus\nmanual_judge: opus\n---\n# P\n\n%s\n%s\n' "$J_HDR" "$J_ROW_JUDGE" > "$J_DIR/prj-declared.md"
 printf -- '---\nimpl_model: sonnet\n---\n# P\n\n%s\n%s\n' "$J_HDR" "$J_ROW_HUMAN" > "$J_DIR/prj-force-sonnet.md"
 printf -- '---\nimpl_model: opus\n---\n# P\n\n%s\n%s\n' "$J_HDR" "$J_ROW_HUMAN" > "$J_DIR/prj-opus-manual.md"

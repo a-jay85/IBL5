@@ -13,14 +13,14 @@ use PHPUnit\Framework\TestCase;
  */
 class TradeEntryPointLeagueGuardTest extends TestCase
 {
-    private const WRITE_CALL_PATTERN = '/->(submit|accept|reject)TradeOffer\(/';
+    private const WRITE_CALL_PATTERN = '/->(?:(?:submit|accept|reject)TradeOffer|dismissTradeNote)\(/';
     private const GUARD_LINE = 'if ($iblOnlyGuard->isRefused()) {';
 
     public function testKnownTradeWriteScriptsAreFound(): void
     {
         $names = array_map(basename(...), array_keys($this->tradeWriteScripts()));
 
-        foreach (['maketradeoffer.php', 'accepttradeoffer.php', 'rejecttradeoffer.php'] as $expected) {
+        foreach (['maketradeoffer.php', 'accepttradeoffer.php', 'rejecttradeoffer.php', 'dismisstradenote.php'] as $expected) {
             $this->assertContains($expected, $names);
         }
     }

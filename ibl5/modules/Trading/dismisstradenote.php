@@ -22,6 +22,13 @@ try {
     die("Error: Database connection failed");
 }
 
+// Backlog #2713: trade notes are an IBL-only table, so refuse the dismiss in Olympics context.
+$iblOnlyGuard = $services->factory(\Module\Factories\TradingFactory::class)->iblOnlyGuard();
+if ($iblOnlyGuard->isRefused()) {
+    $iblOnlyGuard->renderNotice();
+    return;
+}
+
 $httpRequest = \Http\HttpRequest::fromGlobals();
 $controller = $services->factory(\Module\Factories\TradingFactory::class)->controller();
 

@@ -58,4 +58,4 @@ echo $nav->render();
 
 ## Test Coverage
 
-120 tests across 9 test files covering menu conditionals, view rendering, repository queries, and orchestration.
+The tests cover menu conditionals, view rendering, repository queries, and orchestration. Run `composer test` for the current count.

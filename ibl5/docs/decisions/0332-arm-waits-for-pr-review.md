@@ -116,7 +116,7 @@ Two older statements on this page no longer hold. "No review is skipped" has thi
 These parts of the gate stay the same:
 
 - The slim review seat, `REVIEW-HOLD:`, the master-red brake, `human-signoff`, the bun audit job and every other required check still apply.
-- A newest marker with a finding or a degraded review blocks the exemption, whichever tree it names. So does a held slim review. The PR then needs a clean /pr-review.
+- A newest marker with a finding or a degraded review blocks the exemption, whichever tree it names. So does a held slim review. So does a held marker that carries a PR diff fingerprint when the current fingerprint cannot be read, because that marker may cover this diff. The PR then needs a clean /pr-review.
 
 The script runs from `master` in the status job and from the main checkout in the harness and the starters. It reads the PR's files as data and never runs code from the PR. Every read error and every unknown shape means a review is required. An exempt PR shows a success status whose description opens with `REVIEW-EXEMPT:`. Nothing writes a marker for it.
 

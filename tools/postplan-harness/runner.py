@@ -3688,7 +3688,8 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
             log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
     rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
-    rd = review_done.live_exemption(rd, gh, pr, markers, inputs["comments"] or [], current_tree, log)
+    if not review_done.held_marker_unmatchable(markers, inputs.get("current_fp")):
+        rd = review_done.live_exemption(rd, gh, pr, markers, inputs["comments"] or [], current_tree, log)
     if no_sticky:
         if rd["state"] == "pass":
             return "SKIP no post-plan sticky; merge path unchanged"

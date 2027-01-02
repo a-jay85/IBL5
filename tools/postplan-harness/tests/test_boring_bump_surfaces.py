@@ -6,6 +6,7 @@ the status gate, arming and the review starters give one answer for one PR.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -29,8 +30,36 @@ from test_review_done import FakeGh
 
 BORING_PY = HARNESS_ROOT / "harness" / "boring_bump.py"
 OLD_TREE = "9" * 40
-# No real PR has this number, so the starter's /tmp files never meet a live review's.
-START_PR = 9905363
+
+
+@contextlib.contextmanager
+def claimed_pr():
+    """A PR number nobody else holds, with its bin/pr-review-now files removed at the end.
+
+    The starter names its /tmp files after the PR number. Two workers on one number delete
+    each other's runner, so each claim makes a directory, which only one process can do.
+    Real PR numbers are far below this range."""
+    for pr in range(9_900_000, 10_000_000):
+        claim = Path(f"/tmp/ibl5-test-claimed-pr-{pr}")
+        try:
+            claim.mkdir()
+            break
+        except FileExistsError:
+            continue
+    else:
+        pytest.fail("no free test PR number; remove old /tmp/ibl5-test-claimed-pr-* folders")
+    try:
+        yield pr
+    finally:
+        for path in Path("/tmp").glob(f"pr-review-now-*{pr}*"):
+            path.unlink()
+        claim.rmdir()
+
+
+@pytest.fixture
+def start_pr():
+    with claimed_pr() as pr:
+        yield pr
 
 
 def marker(tree, imp=0, unanch=0, deg=False) -> dict:
@@ -271,6 +300,21 @@ def test_settle_tail_degraded_old_review_blocks_exemption(tmp_path, held):
     assert "pr_disable_auto_merge" in acts(gh)
 
 
+def test_settle_tail_waits_when_a_held_marker_cannot_be_matched(tmp_path, held):
+    """The diff fingerprint is unreadable and an older held marker carries one, so that
+    hold may cover this diff. A newer clean marker does not clear it."""
+    held_marker = {"author_association": "OWNER", "body": review_done.marker_body(
+        "8" * 40, 0, 0, True, fp="a" * 40)}
+    routes = boring(comments=[held_marker, marker(OLD_TREE)])
+    unread = BoringGh(tmp_path / "unread", routes, armed=True, head_tree=OLD_TREE)
+    line, _ = settle_tail(unread)
+    assert line.startswith("WAIT "), line
+    assert "pr_disable_auto_merge" in acts(unread)
+    read = BoringGh(tmp_path / "read", routes, armed=True, head_tree=OLD_TREE,
+                    current_fp="c" * 40)
+    assert settle_tail(read)[0] == "ARMED"
+
+
 def test_review_owed_reports_exempt_and_fires_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.fidelity, "fire_review_owed",
                         lambda *a, **k: pytest.fail("fired a review"))
@@ -302,7 +346,7 @@ def test_live_adapter_reads_through_gh(monkeypatch):
 # -- all surfaces on one PR -------------------------------------------------------
 
 
-def start_review(tmp_path, routes, pr=START_PR) -> str:
+def start_review(tmp_path, routes, pr) -> str:
     """Run the real bin/pr-review-now over `routes` as a launch dry run; return its output.
     A launchctl stub that lists no job keeps the real job table out of it."""
     home = tmp_path / "home"
@@ -312,21 +356,31 @@ def start_review(tmp_path, routes, pr=START_PR) -> str:
         (stubs / name).write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         (stubs / name).chmod(0o755)
     shim = bf.write_shim(tmp_path, routes)
-    try:
-        p = subprocess.run(
-            ["bash", str(REPO_ROOT / "bin" / "pr-review-now"), str(pr)],
-            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-            env={**os.environ, "HOME": str(home), "PATH": f"{stubs}:{os.environ['PATH']}",
-                 "PR_REVIEW_NOW_CLAUDE": str(stubs / "claude-stub"),
-                 "PR_REVIEW_NOW_DRY_RUN": "1", "PR_REVIEW_NOW_GH": shim,
-                 "PR_REVIEW_NOW_EXEMPT": str(BORING_PY), "IBL5_GH_RETRY_DELAYS": "0"})
-        wrote_runner = Path(f"/tmp/pr-review-now-runner-{pr}.sh").exists()
-    finally:
-        for path in Path("/tmp").glob(f"pr-review-now-*{START_PR}*"):
-            path.unlink()
+    runner_file = Path(f"/tmp/pr-review-now-runner-{pr}.sh")
+    runner_file.unlink(missing_ok=True)
+    p = subprocess.run(
+        ["bash", str(REPO_ROOT / "bin" / "pr-review-now"), str(pr)],
+        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        env={**os.environ, "HOME": str(home), "PATH": f"{stubs}:{os.environ['PATH']}",
+             "PR_REVIEW_NOW_CLAUDE": str(stubs / "claude-stub"),
+             "PR_REVIEW_NOW_DRY_RUN": "1", "PR_REVIEW_NOW_GH": shim,
+             "PR_REVIEW_NOW_EXEMPT": str(BORING_PY), "IBL5_GH_RETRY_DELAYS": "0"})
+    wrote_runner = runner_file.exists()
     assert p.returncode == 0, p.stdout + p.stderr
     assert wrote_runner is ("DRY(submit)" in p.stdout), p.stdout + p.stderr
     return p.stdout
+
+
+def test_two_claimed_prs_never_share_starter_files(tmp_path):
+    """One test's cleanup must leave a parallel test's runner alone."""
+    with claimed_pr() as mine:
+        start_review(tmp_path, minor(pr=mine), mine)
+        runner_file = Path(f"/tmp/pr-review-now-runner-{mine}.sh")
+        with claimed_pr() as other:
+            assert other != mine
+            start_review(tmp_path, minor(pr=other), other)
+        assert runner_file.exists()
+    assert not runner_file.exists()
 
 
 COMPARE_ROUTE = bf.COMPARE
@@ -344,40 +398,40 @@ CASES = {
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_surfaces_agree(tmp_path, held, case):
+def test_surfaces_agree(tmp_path, held, start_pr, case):
     build, kw, state, prefix, arming, starter = CASES[case]
-    routes = build(pr=START_PR, **kw)
-    got_state, desc = settle(tmp_path, routes, pr=START_PR)
+    routes = build(pr=start_pr, **kw)
+    got_state, desc = settle(tmp_path, routes, pr=start_pr)
     assert (got_state, desc[:len(prefix)]) == (state, prefix)
 
-    gh = BoringGh(tmp_path / "gh", routes, pr=START_PR)
-    ok, logs = arm(gh, START_PR)
+    gh = BoringGh(tmp_path / "gh", routes, pr=start_pr)
+    ok, logs = arm(gh, start_pr)
     assert ok is (arming == "arms"), logs
     assert ("pr_merge_auto" in acts(gh)) is (arming == "arms")
     assert bool(held) is (arming == "holds"), held
 
-    out = start_review(tmp_path, routes)
+    out = start_review(tmp_path, routes, start_pr)
     assert ("is review-exempt" in out) is (starter == "exempt"), out
     assert ("DRY(submit)" in out) is (starter == "starts"), out
 
 
-def test_held_head_marker_is_not_exempt_under_a_newer_clean_marker(tmp_path):
+def test_held_head_marker_is_not_exempt_under_a_newer_clean_marker(tmp_path, start_pr):
     """The gate holds this tree on its degraded marker, so the starter must not call the
     PR exempt just because a later review of another tree came back clean."""
-    routes = boring(pr=START_PR, comments=[marker(bf.HEAD_ROOT, deg=True), marker(OLD_TREE)])
-    state, desc = settle(tmp_path, routes, pr=START_PR)
+    routes = boring(pr=start_pr, comments=[marker(bf.HEAD_ROOT, deg=True), marker(OLD_TREE)])
+    state, desc = settle(tmp_path, routes, pr=start_pr)
     assert state == "pending" and desc.startswith("REVIEW-HOLD: "), desc
-    out = start_review(tmp_path, routes)
+    out = start_review(tmp_path, routes, start_pr)
     assert "is review-exempt" not in out and "DRY(submit)" in out, out
 
 
-def test_resettle_after_read_error_posts_success(tmp_path):
-    broken = boring(pr=START_PR, drop=[COMPARE_ROUTE])
-    state, desc = settle(tmp_path, broken, pr=START_PR)
+def test_resettle_after_read_error_posts_success(tmp_path, start_pr):
+    broken = boring(pr=start_pr, drop=[COMPARE_ROUTE])
+    state, desc = settle(tmp_path, broken, pr=start_pr)
     assert state == "pending" and desc.startswith("REVIEW-WAIT: "), desc
-    whole = boring(pr=START_PR)
-    assert "is review-exempt" in start_review(tmp_path, whole)
-    state, desc = settle(tmp_path, whole, pr=START_PR)
+    whole = boring(pr=start_pr)
+    assert "is review-exempt" in start_review(tmp_path, whole, start_pr)
+    state, desc = settle(tmp_path, whole, pr=start_pr)
     assert state == "success" and desc.startswith("REVIEW-EXEMPT: "), desc
 
 

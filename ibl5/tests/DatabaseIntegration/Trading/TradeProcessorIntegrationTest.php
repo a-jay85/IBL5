@@ -622,6 +622,7 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
 
         $result = $this->processor->processTrade($offerId);
 
+        self::assertFalse($result['success']);
         self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
         self::assertSame(1, $this->getPlayerTeamId($pidX));
         self::assertSame(2, $this->getPlayerTeamId($pidY));

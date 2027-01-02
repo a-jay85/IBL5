@@ -154,7 +154,7 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
     {
         /** @var TradeValidationRow|null */
         return $this->fetchOne(
-            "SELECT ordinal, cy FROM `ibl_plr` WHERE pid = ?",
+            "SELECT ordinal, cy, retired FROM `ibl_plr` WHERE pid = ?",
             "i",
             $playerId
         );

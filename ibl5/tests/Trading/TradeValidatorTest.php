@@ -139,7 +139,7 @@ class TradeValidatorTest extends TestCase
         // Arrange - Valid tradeable player
         $playerId = 12345;
         $this->mockDb->setMockData([
-            ['ordinal' => 500, 'cy' => 5000] // ordinal <= 960, cy (salary) > 0
+            ['ordinal' => 500, 'cy' => 5000, 'retired' => 0] // ordinal <= 960, cy (salary) > 0
         ]);
 
         // Act
@@ -226,12 +226,12 @@ class TradeValidatorTest extends TestCase
     {
         return [
             'Waived player' => [
-                [['ordinal' => 1500, 'cy' => 5000]], // High ordinal > 960 (waived), has salary
+                [['ordinal' => 1500, 'cy' => 5000, 'retired' => 0]], // High ordinal > 960 (waived), has salary
                 false,
                 'Waived players should not be tradeable'
             ],
             'Player with no salary' => [
-                [['ordinal' => 500, 'cy' => 0]], // Low ordinal <= 960, no salary
+                [['ordinal' => 500, 'cy' => 0, 'retired' => 0]], // Low ordinal <= 960, no salary
                 false,
                 'Players with zero salary should not be tradeable'
             ],
@@ -627,7 +627,7 @@ class TradeValidatorTest extends TestCase
     public function testPlayerTradeableAtExactWaiverThreshold(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => \League\JsbConstants::WAIVERS_ORDINAL, 'cy' => 1000]
+            ['ordinal' => \League\JsbConstants::WAIVERS_ORDINAL, 'cy' => 1000, 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);
@@ -641,7 +641,7 @@ class TradeValidatorTest extends TestCase
     public function testPlayerNotTradeableOneAboveWaiverThreshold(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => \League\JsbConstants::WAIVERS_ORDINAL + 1, 'cy' => 1000]
+            ['ordinal' => \League\JsbConstants::WAIVERS_ORDINAL + 1, 'cy' => 1000, 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);
@@ -650,17 +650,26 @@ class TradeValidatorTest extends TestCase
     }
 
     /**
-     * Test player with NULL ordinal treated as non-tradeable
+     * Test player with NULL ordinal counts as active
      */
-    public function testPlayerWithNullOrdinalNotTradeable(): void
+    public function testPlayerWithNullOrdinalIsTradeable(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => null, 'cy' => 1000]
+            ['ordinal' => null, 'cy' => 1000, 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);
 
-        $this->assertFalse($result); // NULL ordinal becomes 99999
+        $this->assertTrue($result);
+    }
+
+    public function testRetiredPlayerNotTradeable(): void
+    {
+        $this->mockDb->setMockData([
+            ['ordinal' => 500, 'cy' => 1000, 'retired' => 1]
+        ]);
+
+        $this->assertFalse($this->validator->canPlayerBeTraded(123));
     }
 
     /**
@@ -669,7 +678,7 @@ class TradeValidatorTest extends TestCase
     public function testPlayerWithNullSalaryNotTradeable(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => 500, 'cy' => null]
+            ['ordinal' => 500, 'cy' => null, 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);
@@ -683,7 +692,7 @@ class TradeValidatorTest extends TestCase
     public function testPlayerWithStringValuesHandledCorrectly(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => '500', 'cy' => '1000']
+            ['ordinal' => '500', 'cy' => '1000', 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);
@@ -697,7 +706,7 @@ class TradeValidatorTest extends TestCase
     public function testPlayerWithMinimumSalaryTradeable(): void
     {
         $this->mockDb->setMockData([
-            ['ordinal' => 500, 'cy' => 1]
+            ['ordinal' => 500, 'cy' => 1, 'retired' => 0]
         ]);
 
         $result = $this->validator->canPlayerBeTraded(123);

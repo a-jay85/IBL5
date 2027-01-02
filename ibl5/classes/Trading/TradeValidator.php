@@ -232,11 +232,11 @@ class TradeValidator implements TradeValidatorInterface
         }
 
         // Extract ordinal and cy from the associative array
-        $ordinal = $player['ordinal'] ?? 99999;
+        $ordinal = $player['ordinal'] ?? 0; // NULL counts as active, as it does when a trade is accepted
         $cy = $player['cy'] ?? 0;
 
-        // Player cannot be traded if they are waived (ordinal > JsbConstants::WAIVERS_ORDINAL) or have 0 salary
-        return $cy !== 0 && $ordinal <= \League\JsbConstants::WAIVERS_ORDINAL;
+        // Player cannot be traded if they are retired, waived (ordinal > JsbConstants::WAIVERS_ORDINAL) or have 0 salary
+        return $player['retired'] === 0 && $cy !== 0 && $ordinal <= \League\JsbConstants::WAIVERS_ORDINAL;
     }
 
     /**

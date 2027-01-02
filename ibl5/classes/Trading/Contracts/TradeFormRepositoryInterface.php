@@ -49,6 +49,7 @@ interface TradeFormRepositoryInterface
     /**
      * Count active roster players for a team
      *
+     * Counts a player with a NULL ordinal as active, as the accept step does.
      * Excludes retired players, cash placeholders (ordinal >= 100000),
      * and buyout/cash records whose names start with '|'.
      *

@@ -35,7 +35,7 @@ interface TradeProcessorInterface
      * unknown. Nothing in the trade moves and the offer rows stay, so the GM can
      * reject the offer.
      */
-    public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
+    public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers or has retired, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
 
     /**
      * Process a complete trade acceptance

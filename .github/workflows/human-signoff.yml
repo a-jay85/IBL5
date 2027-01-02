@@ -666,6 +666,7 @@ jobs:
           APPROVED_AT: ${{ needs.human-signoff.outputs.approved_at }}
           REASON: ${{ needs.human-signoff.outputs.reason }}
           FP: ${{ needs.human-signoff.outputs.fingerprint }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
         run: |
           set -euo pipefail
           if [ -z "$BODY" ]; then
@@ -700,6 +701,15 @@ jobs:
             HS_DROP_HOLD=""
             # shellcheck source=bin/lib/human-signoff-classifier.sh
             if source bin/lib/human-signoff-classifier.sh 2>/dev/null && declare -F hs_drop_hold >/dev/null; then
+              # Live-head point (backlog#3039): a run of an older head never revokes.
+              # The newer head's own run judges the label. A failed or malformed read
+              # goes on to the drop-hold check below, which revokes as before.
+              LIVE_HEAD=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha') || LIVE_HEAD=""
+              if hs_moved_head "${HEAD_SHA:-}" "$LIVE_HEAD" > /dev/null; then
+                echo "held=moved" >> "$GITHUB_OUTPUT"
+                echo "Revoke held (moved): this run judged $HEAD_SHA and the PR head is now $LIVE_HEAD"
+                exit 0
+              fi
               SELF_TITLE=""
               if [ "${GITHUB_EVENT_NAME:-}" = workflow_run ]; then
                 SELF_TITLE=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq '.display_title // ""') || SELF_TITLE=""
@@ -722,6 +732,7 @@ jobs:
                 echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and the status"
                 exit 0
               fi
+              if [ "${HS_DROP_NOW:-}" = mismatch ] && NEW_BODY=$(hs_drop_comment_body mismatch "$HEAD_SHA"); then BODY="$NEW_BODY"; fi
             else
               echo "::warning::base lib has no hs_drop_hold; revoking without the write-time re-check"
             fi

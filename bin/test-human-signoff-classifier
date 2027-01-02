@@ -2618,7 +2618,7 @@ run_step() {
     # shellcheck disable=SC2016  # expands in the child bash
     STEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
         GH_REPO=a-jay85/IBL5 PR=7 VERDICT="${DS_VERDICT:-drop}" BODY="${DS_BODY_TEXT:-$DS_BODY_TXT}" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
-        GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
+        HEAD_SHA="$MH_H1" GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
         GITHUB_OUTPUT="$d/out" "${renv[@]}" \
         bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || STEP_RC=$?
     STEP_LOG=$(cat "$d/gh.log")

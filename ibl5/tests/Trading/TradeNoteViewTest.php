@@ -11,6 +11,7 @@ use Trading\Contracts\TradeCashRepositoryInterface;
 use Trading\Contracts\TradeOfferGrouperInterface;
 use Trading\DeadTradeOfferFinder;
 use Trading\TradeNoteView;
+use Trading\TradeOfferCardView;
 
 /**
  * @covers \Trading\TradeNoteView
@@ -122,6 +123,19 @@ class TradeNoteViewTest extends TestCase
     }
 
     /** The note comes from the real finder, so a sentence the finder adds shows up here. */
+    public function testOfferBlockWrapsTheItemLinesAndCloses(): void
+    {
+        $items = [self::item('Al Ash moves.'), self::item('Bo Birch moves.', 'Top 3 protected')];
+        $html = (new TradeNoteView())->render([7 => self::note('Why it ended.', $items)]);
+
+        self::assertStringContainsString(
+            "    <div class=\"trade-offer-card__offer\">\n        <p>The offer was:</p>\n"
+            . (new TradeOfferCardView())->renderItems($items)
+            . "    </div>\n",
+            $html,
+        );
+    }
+
     public function testCardFromTheFindersNoteReadsTopToBottom(): void
     {
         $html = (new TradeNoteView())->render([7 => self::finderNote()]);

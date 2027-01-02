@@ -719,6 +719,8 @@ else
   # `deploy` (pages-deploy.yml, dispatched with --ref master by e2e-tests.yml and vr-refresh.yml, tests no code) too.
   # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml, cron and dispatch on master, test no code) too.
   # The five human-signoff.yml job names (workflow_run, lands on master HEAD, tests no code) too.
+  # Three are live jobs. `needs-a-human label` and `human-approved fingerprint` are retired:
+  # their steps moved into `human-signoff status`, and older master commits still carry them.
   # The names after them are helper jobs that test no code. Part V of
   # bin/test-promote-master-to-production names each one's workflow file.
   p10_val="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,Keep the merge-line head current,Re-dispatch stale pending settles,Sweep open PRs for collisions,Rerun or alert on a red master gating run,report,backstop,notify-refreshed,Dispatch weekly mutation run,Alert on a cancelled weekly run,Flake Ledger Report,Fetch & Notify,Rebase open PRs onto master"
@@ -1613,14 +1615,15 @@ else
 
   # A4b: human-signoff's post-status job runs the same settle script, so it needs the
   # same grant. The top-level permissions block does not reach a job with its own block.
+  # A write grant includes the read.
   _a4b_file="$WORKFLOWS/human-signoff.yml"
   _a4b_job=""
   [ -f "$_a4b_file" ] && _a4b_job="$(awk '/^  post-status:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' "$_a4b_file")"
-  if ! grep -qE '^      issues:[[:space:]]*read[[:space:]]*$' <<< "$_a4b_job"; then
-    echo "composite-contracts: all-checks-settled (A4b) — A4b: human-signoff.yml post-status must grant issues: read" >&2
+  if ! grep -qE '^      issues:[[:space:]]*(read|write)[[:space:]]*$' <<< "$_a4b_job"; then
+    echo "composite-contracts: all-checks-settled (A4b) — A4b: human-signoff.yml post-status must grant issues: read or write" >&2
     fail=1
   else
-    echo "composite-contracts: human-signoff.yml post-status grants issues: read (A4b)"
+    echo "composite-contracts: human-signoff.yml post-status grants issues: read or write (A4b)"
   fi
 
   # A4c: every workflow step that runs the settle script passes it the brake switch from

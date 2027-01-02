@@ -1008,11 +1008,9 @@ ignore|docfix-health.yml|backstop
 ignore|docfix-health.yml|report
 ignore|docs-refreshed-notify.yml|notify-refreshed
 ignore|flake-report.yml|Flake Ledger Report
-ignore|human-signoff.yml|human-approved fingerprint
 ignore|human-signoff.yml|human-signoff evaluate
 ignore|human-signoff.yml|human-signoff pending
 ignore|human-signoff.yml|human-signoff status
-ignore|human-signoff.yml|needs-a-human label
 ignore|log-review.yml|Fetch & Notify
 ignore|mutation-weekly-dispatch.yml|Alert on a cancelled weekly run
 ignore|mutation-weekly-dispatch.yml|Dispatch weekly mutation run
@@ -1024,6 +1022,8 @@ ignore|rebase-prs.yml|Rebase open PRs onto master
 ignore|reviewer-eval-grow.yml|reviewer-eval-grow
 ignore|sim-recap.yml|recap
 ignore|update-behind-prs.yml|Keep the merge-line head current
+retired|human-signoff.yml|human-approved fingerprint
+retired|human-signoff.yml|needs-a-human label
 skip|promote-to-production.yml|Auto-promotion paused
 skip|promote-to-production.yml|Promote master to production
 block|bun-audit-issue.yml|audit-issue
@@ -1113,8 +1113,12 @@ EOF_V
 v_names() { # <class>; prints the sorted job names of that class
   awk -F'|' -v c="$1" '$1 == c { sub(/^[^|]*\|[^|]*\|/, ""); print }' <<< "$V_TABLE" | LC_ALL=C sort -u
 }
-v_diff() { # <workflow dir>; prints each job that is missing from the table (>) or stale in it (<)
-  diff <(sed 's/^[^|]*|//' <<< "$V_TABLE" | LC_ALL=C sort -u) <(v_jobs "$1") | grep '^[<>]' || true
+v_ignored() { # the names the promoter ignores: live helpers plus retired jobs that older master commits still carry
+  { v_names ignore; v_names retired; } | LC_ALL=C sort -u
+}
+v_diff() { # <workflow dir>; prints each job that is missing from the table (>) or stale in it (<). A retired
+           # row names no live job, so a retired name that comes back is reported as new.
+  diff <(sed -e '/^retired|/d' -e 's/^[^|]*|//' <<< "$V_TABLE" | LC_ALL=C sort -u) <(v_jobs "$1") | grep '^[<>]' || true
 }
 v_got="$(v_diff "$V_WF_DIR")"
 if [ -z "$v_got" ]; then h_pass "V1-every-master-job-classified"
@@ -1127,8 +1131,10 @@ printf 'on:\n  schedule:\n    - cron: "1 1 * * *"\njobs:\n  a:\n    name: "Brand
 printf 'on: [push, pull_request]\njobs:\n  a:\n    name: Inline push job\n' > "$TMP/V-wf/v-inline.yml"
 printf 'on:\n  workflow_dispatch:\njobs:\n  a:\n    name: report\n' > "$TMP/V-wf/v-reused-name.yml"
 printf 'on:\n  pull_request:\njobs:\n  a:\n    name: PR only job\n' > "$TMP/V-wf/v-pr.yml"
+printf '  back:\n    name: needs-a-human label\n' >> "$TMP/V-wf/human-signoff.yml"
 v_got="$(v_diff "$TMP/V-wf")"
-v_want='> v-cron.yml|Brand new helper
+v_want='> human-signoff.yml|needs-a-human label
+> v-cron.yml|Brand new helper
 > v-cron.yml|keyed-only
 > v-inline.yml|Inline push job
 > v-reused-name.yml|report'
@@ -1136,21 +1142,22 @@ if [ "$v_got" = "$v_want" ]; then h_pass "V2-new-job-is-reported"; else h_fail "
 
 # V3. the table and the promoter's lists name the same jobs, and no ignored name also blocks
 V_SKIP="$(sed -n 's/^SKIP_CHECKS="\${SKIP_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
-v_same() { # <label> <class> <comma list>
-  local v_list
+v_same() { # <label> <class, or ignored for ignore plus retired> <comma list>
+  local v_list v_wanted
+  if [ "$2" = ignored ]; then v_wanted="$(v_ignored)"; else v_wanted="$(v_names "$2")"; fi
   v_list="$(tr ',' '\n' <<< "$3" | LC_ALL=C sort)"
-  if [ "$v_list" = "$(v_names "$2")" ]; then h_pass "$1"
-  else h_fail "$1" "$(diff <(v_names "$2") <(printf '%s\n' "$v_list") | grep '^[<>]')"; fi
+  if [ "$v_list" = "$v_wanted" ]; then h_pass "$1"
+  else h_fail "$1" "$(diff <(printf '%s\n' "$v_wanted") <(printf '%s\n' "$v_list") | grep '^[<>]')"; fi
 }
-v_same "V3-pending-list-matches-table" ignore "$R_PENDING"
-v_same "V3-failed-list-matches-table" ignore "$R_FAILED"
+v_same "V3-pending-list-matches-table" ignored "$R_PENDING"
+v_same "V3-failed-list-matches-table" ignored "$R_FAILED"
 v_same "V3-skip-list-matches-table" skip "$V_SKIP"
-v_both="$(comm -12 <({ v_names ignore; v_names skip; } | LC_ALL=C sort) <(v_names block))"
+v_both="$(comm -12 <({ v_ignored; v_names skip; } | LC_ALL=C sort) <(v_names block))"
 if [ -z "$v_both" ]; then h_pass "V3-no-ignored-name-also-blocks"; else h_fail "V3-no-ignored-name-also-blocks" "$v_both"; fi
 
 # V4. green tests plus one cancelled, failed or running helper still promote
 v_red=()
-mapfile -t V_IGNORED < <(v_names ignore)
+mapfile -t V_IGNORED < <(v_ignored)
 for v_name in "${V_IGNORED[@]}"; do
   v_red+=("$v_name:completed:failure")
   for v_end in completed:cancelled completed:failure in_progress:null; do

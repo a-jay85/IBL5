@@ -1349,10 +1349,14 @@ run_agg_mut "A4 rejects dropping the issues read grant" "(A4)" "$d_wf"
 
 # The top-level issues: read stays, so this also proves A4b reads only the job block.
 d_wf="$(agg_copy)"
-agg_edit "$d_wf/human-signoff.yml" 's/(\n  post-status:.*?)\n      issues: read\n/$1\n/s'
+agg_edit "$d_wf/human-signoff.yml" 's/(\n  post-status:.*?)\n      issues: write\n/$1\n/s'
 grep -qE '^  issues: read' "$d_wf/human-signoff.yml" \
   || h_fail "A4b fixture keeps the top-level grant" "no top-level issues: read left"
 run_agg_mut "A4b rejects a post-status job without issues read" "(A4b)" "$d_wf"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/human-signoff.yml" 's/(\n  post-status:.*?\n      issues: )write\n/$1none\n/s'
+run_agg_mut "A4b rejects a post-status job with issues: none" "(A4b)" "$d_wf"
 
 # a4c_real_tree_passes: every real settle caller has the brake switch and an actions grant.
 out="$("$CHECK" "$REAL_ACT" "$REAL_WF" "$REAL_MERGE" "$REAL_PROMOTE" "$REAL_DEC" 2>&1)"; rc=$?

@@ -19,7 +19,7 @@ paths:
   - "ibl5/tests/e2e/vr-manual-rows.ts"
   - "ibl5/tests/e2e/manual-rows.spec.ts"
   - "ibl5/playwright.manual-rows.config.ts"
-last_verified: 2026-12-26
+last_verified: 2027-01-01
 ---
 
 # Visual-review PRs
@@ -34,9 +34,9 @@ render differs from master's committed baseline. ADR-0076 also publishes brand-n
 On a PR run of the visual-regression (VR) step in `.github/workflows/e2e-tests.yml` (the `e2e`
 "Visual Regression" job), five steps fire in order, AFTER the VR run, whenever the
 `update-baselines` label is **absent**. They fire on **pass OR fail** (ADR-0074), so the gallery publishes
-even when VR is green. The `update-baselines` label run skips them (see § Approving).
+even when VR is green. An `update-baselines` run skips coverage and the two comment steps (see § Approving).
 
-Under that label the publish steps still run (ADR-0181): gallery build, crop, deploy and retries, assert, re-serve and splice. Each has label-true `continue-on-error`, so regen always runs. Guard: `ibl5/tests/ts-unit/vr-workflow-guard.test.ts`.
+Under that label the publish steps still run (ADR-0181): gallery build, crop, stage, deploy and retries, assert, re-serve and splice. Each has label-true `continue-on-error`, so regen always runs. Guard: `ibl5/tests/ts-unit/vr-workflow-guard.test.ts`. Comments and body splices are skipped when all three deploy attempts fail.
 
 1. **Compute coverage.** `git diff --name-only <base>...HEAD | bin/vr-changed-coverage`
    maps the changed files onto `vr-manifest.ts` rows (uncovered website paths and a global-change

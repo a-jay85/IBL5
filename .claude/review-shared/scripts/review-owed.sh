@@ -37,6 +37,7 @@
 #   CURRENT-TREE: <40-hex | unavailable>
 #   COVERAGE: NONE|STALE|CURRENT|UNKNOWN
 #   FIRED: <bin> <PR> | DRY-RUN: <bin> <PR> | FIRE-FAILED: <reason>   (owed path only)
+#   REVIEW-EXEMPT: patch-level dependency bump   (pr-review-now declined; ends REVIEW-CURRENT)
 #   REVIEW-OWED <reason> | REVIEW-CURRENT <40-hex>
 # Exit: 0 always, except 2 on a usage error (nothing is fired on exit 2).
 # Never set -e or set -u: either can abort before a verdict is printed.
@@ -70,7 +71,7 @@ emit_facts() {
 # owed <reason>: print facts, fire (or dry-run), print the verdict, exit 0.
 owed() {
   emit_facts
-  local bin="${REVIEW_OWED_PR_REVIEW_NOW:-}" root rc
+  local bin="${REVIEW_OWED_PR_REVIEW_NOW:-}" root rc out
   if [ -z "$bin" ]; then
     root="$(git rev-parse --show-toplevel 2>/dev/null)"
     bin="${root:-.}/bin/pr-review-now"
@@ -81,7 +82,13 @@ owed() {
     printf 'FIRE-FAILED: missing-pr-review-now %s\n' "$bin"
   else
     # The fired binary's own stdout goes to stderr so this script's stdout stays parseable.
-    "$bin" "$PR" 1>&2; rc=$?
+    out="$("$bin" "$PR" 2>&1)"; rc=$?
+    printf '%s\n' "$out" >&2
+    if [ "$rc" -eq 0 ] && [ "$CUR" != unavailable ] && [[ "$out" == *"is review-exempt"* ]]; then
+      printf 'REVIEW-EXEMPT: patch-level dependency bump\n'
+      printf 'REVIEW-CURRENT %s\n' "$CUR"
+      exit 0
+    fi
     if [ "$rc" -eq 0 ]; then
       printf 'FIRED: %s %s\n' "$bin" "$PR"
     else

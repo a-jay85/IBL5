@@ -14,10 +14,14 @@
 # Every merged PR lands in exactly one bucket, checked in this order:
 #   human-signoff  title matches feat(...): (the feat floor guarantees a human released it),
 #                  or the PR carries the human-approved label (the owner cleared the human-signoff check)
+#   stacked        merged into another PR's branch (base is not master); the PR that carries
+#                  that branch into master has the gate and the full file list
 #   auto-armed     autoMergeRequest is set (Phase 6.5 armed it unattended)
+#   owner-pick     the owner's newest /pr-burndown pick on the merged head, made before the merge,
+#                  was a merging option (read from the PR comments, bin/lib/burndown-memory.sh)
 #   direct-merge   everything else (unattributed, counted as unseen)
-# A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
-# ibl5/docs/, ibl5/bin/ and *.md. Those PRs go first in the model data (feat PRs too),
+# A PR is GM-visible when it is not stacked and touches product code: any ibl5/ path outside
+# ibl5/tests/, ibl5/docs/, ibl5/bin/ and *.md. Those PRs go first in the model data (feat PRs too),
 # so the 100000-byte cap trims the tooling PRs first. Over the cap, the tooling PRs' bodies
 # shrink, then their path lists, before any PR is dropped. If the data is still cut, the script puts a WARNING in
 # the saved report and the posted brief, with the count of cut-off PRs when there are any.
@@ -151,19 +155,23 @@ LIMIT=1000
 # One classifier shared by --classify-only and the facts block, so the corpus diff
 # pins the code the brief uses. The order is the Phase 1 discriminator, exactly.
 JQ_DEFS='
+def is_stacked: (.baseRefName // "master") != "master";
 def cdd_bucket:
   if (.title | test("^feat(\\([^)]*\\))?!?:")) or any(.labels[]?; .name == "human-approved") then "human-signoff"
+  elif is_stacked then "stacked"
   elif .autoMergeRequest != null then "auto-armed"
+  elif .ownerPick == true then "owner-pick"
   else "direct-merge" end;
+def ungated: cdd_bucket == "auto-armed" or cdd_bucket == "direct-merge";
 def gm_visible:
-  any(.files[]?.path;
+  (is_stacked | not) and any(.files[]?.path;
       startswith("ibl5/") and (test("^ibl5/(tests|docs|bin)/|\\.md$") | not));
 '
 
 RC=0
 RAW="$("$GH" pr list -R a-jay85/IBL5 --state merged --limit "$LIMIT" \
   --search "merged:${START}..${LAST}" \
-  --json number,title,body,files,changedFiles,labels,autoMergeRequest,mergedAt,url)" || RC=$?
+  --json number,title,body,files,changedFiles,labels,autoMergeRequest,mergedAt,url,baseRefName,headRefOid)" || RC=$?
 [ "$RC" -eq 0 ] || fail_loud "gh pr list failed (rc=${RC})"
 
 # The jq bound is authoritative; the gh search only narrows the fetch.
@@ -171,10 +179,44 @@ WINDOWED="$(jq -c --arg s "${START}T00:00:00Z" --arg e "${END}T00:00:00Z" \
   '[.[] | select(.mergedAt >= $s and .mergedAt < $e)]' <<<"$RAW")" \
   || fail_loud "gh output was not valid JSON"
 RAW_COUNT="$(jq 'length' <<<"$RAW")"
+TRUNCATED=0
+[ "$RAW_COUNT" -lt "$LIMIT" ] || TRUNCATED=1
 N="$(jq 'length' <<<"$WINDOWED")"
+
+# An owner pick on a burndown card is a recorded human gate. Only a PR that would count as
+# direct-merge gets the extra comment fetch. A fetch that fails leaves the PR in direct-merge.
+# shellcheck source=/dev/null
+. "$REPO_ROOT/bin/lib/burndown-memory.sh"
+
+# pick_verdict <pr> <head sha> <mergedAt>: prints true or false. Non-zero when the comments cannot be read.
+pick_verdict() {
+  local out
+  out="$("$GH" pr view "$1" -R a-jay85/IBL5 --json comments </dev/null)" || return 1
+  jq -e '.comments | type == "array"' >/dev/null 2>&1 <<<"$out" || return 1
+  jq -c '.comments' <<<"$out" | bm_merge_pick "$2" "$3"
+}
+
+CANDIDATES="$(jq -r "$JQ_DEFS"'.[] | select(cdd_bucket == "direct-merge")
+  | select((.headRefOid // "") | test("^[0-9a-f]{40}$")) | [.number, .headRefOid, .mergedAt] | @tsv' <<<"$WINDOWED")"
+PICKED=""
+PICK_FAILED=""
+while IFS=$'\t' read -r num sha merged_at; do
+  [ -n "$num" ] || continue
+  if verdict="$(pick_verdict "$num" "$sha" "$merged_at")"; then
+    [ "$verdict" != "true" ] || PICKED+="${num} "
+  else
+    PICK_FAILED+=" #${num}"
+  fi
+done <<<"$CANDIDATES"
+WINDOWED="$(jq -c --arg picked "$PICKED" \
+  '($picked | split(" ") | map(select(. != "") | tonumber)) as $p
+   | map(.number as $n | .ownerPick = any($p[]; . == $n))' <<<"$WINDOWED")"
+PICK_WARN=""
+[ -z "$PICK_FAILED" ] || PICK_WARN="WARNING: could not read the comments of${PICK_FAILED}; counted as direct-merge."
 
 if [ "$CLASSIFY_ONLY" -eq 1 ]; then
   jq -r "$JQ_DEFS"'.[] | [.number, cdd_bucket] | @tsv' <<<"$WINDOWED" | sort -n
+  [ -z "$PICK_WARN" ] || printf '%s\n' "$PICK_WARN" >&2
   exit 0
 fi
 
@@ -190,9 +232,10 @@ human_date() {
 # FACTS is what the reader sees. FACTS_DETAIL (PR lists) feeds the model and --dry-run only.
 FACTS="Comprehension digest: week ending $(human_date "$D") (merged $(human_date "$START") to $(human_date "$LAST"), UTC)"
 FACTS_DETAIL=""
-if [ "$RAW_COUNT" -ge "$LIMIT" ]; then
+if [ "$TRUNCATED" -eq 1 ]; then
   FACTS+=$'\n'"WARNING: fetch hit the ${LIMIT}-PR limit; counts below are truncated."
 fi
+[ -z "$PICK_WARN" ] || FACTS+=$'\n'"$PICK_WARN"
 if [ "$N" -eq 0 ]; then
   FACTS+=$'\n'"Merged: 0. No PRs merged this week."
 else
@@ -200,7 +243,9 @@ else
     (map(select(cdd_bucket == "auto-armed")) | length) as $a
     | (map(select(cdd_bucket == "direct-merge")) | length) as $r
     | (map(select(cdd_bucket == "human-signoff")) | length) as $h
-    | "Merged: \(length). Without a recorded human gate: \($a + $r) (auto-armed \($a), direct-merge \($r)). Human signoff (feat or human-approved): \($h)."
+    | (map(select(cdd_bucket == "stacked")) | length) as $s
+    | (map(select(cdd_bucket == "owner-pick")) | length) as $o
+    | "Merged: \(length). Without a recorded human gate: \($a + $r) (auto-armed \($a), direct-merge \($r)). Human signoff (feat or human-approved): \($h). Owner pick on a burndown card: \($o). Stacked into another PR branch: \($s)."
   ' <<<"$WINDOWED")"
   FACTS_DETAIL="$(jq -r "$JQ_DEFS"'
     def entry: "#\(.number) \(.title | gsub("[\\r\\n]+"; " "))";
@@ -210,7 +255,7 @@ else
       else $a | join("; ") end;
     def gov($prefixes):
       [ sort_by(.number)[]
-        | select(cdd_bucket != "human-signoff")
+        | select(ungated)
         | select(any(.files[]?; .path as $p | any($prefixes[]; . as $x | $p | startswith($x))))
         | entry ];
     def ptype:
@@ -307,7 +352,7 @@ render_data() {
     | "== GM-visible candidates ==",
       ($all[] | select(gm_visible) | pr(600; 10)),
       "== Other PRs ==",
-      ($all[] | select((gm_visible | not) and cdd_bucket != "human-signoff") | pr($other; $other_paths))
+      ($all[] | select((gm_visible | not) and ungated) | pr($other; $other_paths))
   ' <<<"$WINDOWED" \
     | sed -e 's/BEGIN_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \
           -e 's/END_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \

@@ -20,6 +20,8 @@ const UNGATED = [
   'Copy new-screen renders into gallery deploy tree',
   'Crop changed-screen pairs into gallery deploy tree',
   'Stamp VR gallery publish time',
+  'Checkout VR gallery scripts from the workflow ref',
+  'Stage VR gallery in blob-store form',
   'Deploy VR gallery to per-SHA GitHub Pages',
   'Deploy VR gallery to per-SHA GitHub Pages (retry 1)',
   'Deploy VR gallery to per-SHA GitHub Pages (retry 2)',
@@ -38,6 +40,7 @@ const GATED = [
 const CROP = 'Crop changed-screen pairs into gallery deploy tree';
 const SPLICE = 'Splice new-screen images into PR body';
 const STAMP = 'Stamp VR gallery publish time';
+const STAGING = ['Checkout VR gallery scripts from the workflow ref', 'Stage VR gallery in blob-store form'];
 const DEPLOY = 'Deploy VR gallery to per-SHA GitHub Pages';
 const REGEN = 'Regenerate visual regression baselines';
 const MANUAL_COPY = 'Copy manual-row screenshots into gallery deploy tree';
@@ -268,6 +271,13 @@ describe('publishStepViolations', () => {
     const [without] = cutStep(REAL, STAMP);
     expect(publishStepViolations(without)).toEqual([`missing: ${STAMP}`]);
   });
+
+  // The deploy steps publish the tree the stage step writes. With either step
+  // gated off, a label run deploys a missing directory and all attempts fail.
+  it.each(STAGING)('12m: re-adding the label guard to "%s" is reported', (name) => {
+    const mutant = mutateStep(REAL, name, (b) => b.replace(/( {8}if: [^\n]*)/, `$1 && ${LABEL_GUARD}`));
+    expect(publishStepViolations(mutant)).toEqual([`label-gated: ${name}`]);
+  });
 });
 
 // Regen wiring (backlog#1707): the update-baselines label starts update-baselines.yml,
@@ -420,5 +430,42 @@ describe('vr-refresh.yml write guard', () => {
       expect(body).not.toContain('${{ inputs.');
       expect(body).not.toContain('${{ github.event.');
     }
+  });
+});
+
+// A sticky comment or PR-body splice that runs after all three deploy attempts
+// failed links to pages that were never published (backlog#2858). The clause
+// keys on `failure`, so a fork PR's `skipped` deploys still pass.
+const DEPLOY_FAILED_GUARD =
+  "!(steps.vr-pages.outcome == 'failure' && steps.vr-pages-retry-1.outcome == 'failure' && steps.vr-pages-retry-2.outcome == 'failure')";
+
+const LINKING_STEPS = [
+  'Build visual-review comment',
+  'Build manual-row screenshot comment',
+  'Post sticky visual-review comment',
+  'Post sticky manual-row screenshot comment',
+  SPLICE,
+  'Splice manual-row screenshots into PR body',
+];
+
+function deadLinkViolations(yaml: string): string[] {
+  const byName = new Map(e2eSteps(yaml).map((s) => [s.name, s]));
+  const out: string[] = [];
+  for (const name of LINKING_STEPS) {
+    const s = byName.get(name);
+    if (!s) out.push(`missing: ${name}`);
+    else if (!s.ifLine.includes(`&& ${DEPLOY_FAILED_GUARD}`)) out.push(`links-undeployed: ${name}`);
+  }
+  return out;
+}
+
+describe('deadLinkViolations (backlog#2858)', () => {
+  it('15a: the real workflow has no violations', () => {
+    expect(deadLinkViolations(REAL)).toEqual([]);
+  });
+
+  it.each(LINKING_STEPS)('15b: removing the deploy-failed clause from "%s" is reported', (name) => {
+    const mutant = mutateStep(REAL, name, (b) => b.replace(` && ${DEPLOY_FAILED_GUARD}`, ''));
+    expect(deadLinkViolations(mutant)).toEqual([`links-undeployed: ${name}`]);
   });
 });

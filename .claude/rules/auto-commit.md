@@ -1,6 +1,6 @@
 ---
 description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only when the slim review seat is clean, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-28
+last_verified: 2027-01-01
 ---
 
 # Auto-Commit
@@ -27,6 +27,6 @@ Docs and PR bodies pass `bin/check-prose` (`.claude/rules/prose-style.md`). Chat
 
 ## Merging
 
-Post-plan arms auto-merge once the slim review seat and the /pr-review done marker are both clean. Until then the required `All checks settled` status stays pending, with a `REVIEW-WAIT:` or `REVIEW-HOLD:` description. Arming by hand does not merge such a PR. Only `gh pr merge --admin` overrules it, and `--admin` skips every other required check too. An important finding or a degraded seat holds the PR for the owner, and so does a plan-guard hold; most other hold conditions on the sticky are advisory. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. Mechanics: `workflow-continuity-detail.md`. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
+Post-plan arms auto-merge once the slim review seat and the /pr-review done marker are both clean (a proven patch-level bump of ibl5 JS packages needs no marker). Until then the required `All checks settled` status stays pending, with a `REVIEW-WAIT:` or `REVIEW-HOLD:` description. Arming by hand does not merge such a PR. Only `gh pr merge --admin` overrules it, and `--admin` skips every other required check too. An important finding, a degraded seat or a plan-guard hold keeps the PR for the owner; most other hold conditions on the sticky are advisory. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. Mechanics: `workflow-continuity-detail.md`. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
 When the owner approves a non-UI PR, run `gh pr merge <N> --squash --auto`. For a UI PR, add the `human-approved` label as well.

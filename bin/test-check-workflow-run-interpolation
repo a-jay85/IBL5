@@ -562,6 +562,8 @@ deny_forms=(
   github.event.commit.commit.author.email
   github.event.commit.commit.committer.name github.event.commit.commit.committer.email
   "github.event.branches[0].name" github.event.forkee.description
+  github.event.commit.commit.verification.payload github.event.comment.diff_hunk
+  github.event.comment.path "github.event.pages[0].title"
 )
 for x in "${deny_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
 

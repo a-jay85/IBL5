@@ -544,7 +544,7 @@ Run the script again when the job lands. It prints `tell`. Tell the owner the PR
 review, and link the PR of each fired part that the `pr-burndown split:` comment lists. For a part that waits,
 name the part it waits for and say the comment holds the commands to run after that one merges. Pass on any
 `Closes` line that comment says is missing, and say the original can be closed
-when they merge. A result that starts with `blocked:` goes in that message too. Never launch a
+when every part has merged, and not while a part still has no PR. A result that starts with `blocked:` goes in that message too. Never launch a
 second split for the same PR.
 When the owner decides the merge, the script prints `tell` first. Ask whether to split. On a yes,
 launch the split job by hand with `[for: size:over]` in `--covers`.

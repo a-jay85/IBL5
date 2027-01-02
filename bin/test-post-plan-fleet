@@ -3625,6 +3625,31 @@ _cf_log_head0="$(grep -m1 '^postplan-fix: headless head0=' "$_DM_LOG.conflict-fi
 end_case conflict-fix-refires
 fi
 
+# --- case: conflict-fix-refire-state-changed ----------------------------------------------
+# The re-fire after a conflict fix keeps --state-changed for a PR listed in both flags.
+if should_run "conflict-fix-refire-state-changed"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 _cf_run --conflict-fix-prs="${_DM_PR}" --state-changed-prs="${_DM_PR}"
+[[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+    || fail "conflict-fix-refire-state-changed: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+[[ "$(sed -n 2p "$_CF_PPREC" 2>/dev/null) " == *" --state-changed "* ]] \
+    || fail "conflict-fix-refire-state-changed: re-fire lost --state-changed ($(cat "$_CF_PPREC" 2>/dev/null))"
+end_case conflict-fix-refire-state-changed
+fi
+
+# --- case: conflict-fix-bin-empty-env -----------------------------------------------------
+if should_run "conflict-fix-bin-empty-env"; then
+begin_case
+clean_slots; rm -f "$_DM_RUNNER"
+POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_POSTPLAN_FIX='' \
+    run_dm_driver --dry-run --conflict-fix-prs="${_DM_PR}" >/dev/null 2>&1
+grep -qE '^POSTPLAN_FIX_BIN=.*/bin/postplan-fix$' "$_DM_RUNNER" 2>/dev/null \
+    || fail "conflict-fix-bin-empty-env: runner header lacks the default POSTPLAN_FIX_BIN"
+clean_slots; rm -f "$_DM_RUNNER"
+end_case conflict-fix-bin-empty-env
+fi
+
 # --- case: conflict-head0-only-on-refire ------------------------------------------------
 # Static pin: no first pass or export may hand head0 on.
 if should_run "conflict-head0-only-on-refire"; then

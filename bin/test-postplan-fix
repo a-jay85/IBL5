@@ -85,7 +85,6 @@ check_only_cases() {  # fail every --case name that matched no case
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/test-postplan-fix.XXXXXX")
 B_BLOCK="pfx$$-block"; B_JSON="pfx$$-json"; B_NORUN="pfx$$-norun"; B_BIG="pfx$$-big"
 B_PREFIX="pfx$$-bloc"
-B_HR="pfx$$-hr"
 RUNLOG="$TMP/runlog"; mkdir -p "$RUNLOG"
 export POSTPLAN_LOG_DIR="$RUNLOG"   # read by bin/postplan-fix; keeps /tmp clean
 PNLOG="$RUNLOG/post-plan-now-$B_BLOCK-20261008-120001-9.log"

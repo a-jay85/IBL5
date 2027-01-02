@@ -26,11 +26,11 @@ Do not guess the mode from context.
 | | `Mode: standalone` | `Mode: in-PR` |
 |---|---|---|
 | Worktree | `bin/wt-new <slug>` per SKILL.md Step 0 | the PR's existing worktree; never `bin/wt-new` |
-| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden**: every Phase 6 finding, notes and blockers alike, across all six 6d classes |
+| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden**: every review finding, notes and blockers alike |
 | Fix edits + backlog edits | yours | yours |
 | Nothing left to do (every row `fixed this pass`, ladder at rung 0 or no gate) | file the entry anyway (step 5) | record the entry in the verdict, file **no** issue (step 5) |
 | Review layer + corpus case (step 2a) | yours | skipped: the PR is still in flight, so no layer has missed a shipped bug |
-| Commit / push | `bin/post-plan-now --auto` at SKILL.md Step 3 | the caller's Phase 6.5 commit + push steps |
+| Commit / push | `bin/post-plan-now --auto` at SKILL.md Step 3 | the caller's commit + push steps |
 | Ends with | a PR opened by `/post-plan` | control returned to the caller |
 | Finding tagged `[unplanned-scope]` | Not applicable. | No longer raised. ADR-0328 deleted the unplanned-scope list. |
 
@@ -239,7 +239,7 @@ deliverable.
 `Mode: in-PR` files an issue only when work outlives the PR. That means a
 `not fixed — filed` row in the step 2 table, or a ladder landing on rungs 1-5.
 When every row is `fixed this pass` and the ladder lands on rung 0 or
-`no gate warranted`, write the five fields into the Phase 7 verdict comment and
+`no gate warranted`, write the five fields into the verdict comment and
 run no `bin/backlog new`. The entry still exists on the PR, so this is not a
 silent skip. A backlog issue for work already done gets closed unread at the
 next triage. The 2026-09-24 triage closed dozens of them, with titles ending

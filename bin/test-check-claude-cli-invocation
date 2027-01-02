@@ -108,7 +108,7 @@ subst() {
 
 # ---------------------------------------------------------------- good forms
 
-# Real shapes copied from bin/postplan-fix: the timeout-argv function, both array
+# Shapes taken from bin/postplan-fix, past and present: the timeout-argv function, both array
 # literals, and the statements that execute them.
 cat > "$T/good_pf_hr_argv.sh" <<'FIX'
 #!/bin/bash
@@ -319,7 +319,7 @@ mutant() {
 
 mutant "[pf_m1]" pf_m1 '--disallowedTools "$DENIED")' '--disallowedTools "$DENIED" "$PROMPT")' prompt-after-variadic
 mutant "[pf_m2]" pf_m2 '--max-budget-usd 5' '--max-budget-usd 5 --no-such-flag-zz' unknown-flag
-mutant "[pf_m3]" pf_m3 '2>"$HR_TMP/stderr"' '2>&1' stderr-merged-capture
+mutant "[pf_m3]" pf_m3 '2>"$ERRLOG"' '2>&1' stderr-merged-capture
 mutant "[pf_m4]" pf_m4 '${TMO[@]+"${TMO[@]}"} ' '' no-timeout
 
 # ------------------------------------------------------- default discovery

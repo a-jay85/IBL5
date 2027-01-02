@@ -108,6 +108,10 @@ claim() {
     git config "branch.$slug.automousePlan" "$plan" || return 1
     # Same owner under a key `git branch -d` does not delete. The runner's
     # plan_pr_state reads it after the merged branch is gone (backlog#2528).
+    # Drop the old record first: git rewrites an existing key in place, and
+    # bin/lib/plan-depends-on reads the last record listed as the newest claim.
+    git config --unset-all "automouseclaim.$slug.plan"; rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || return 1    # 5: there was no record
     git config "automouseclaim.$slug.plan" "$plan" || return 1
 }
 

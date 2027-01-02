@@ -1,6 +1,6 @@
 ---
 description: daisyUI d- parts are the one design kit for new markup. bin/check-design-kit fails a PR whose added PHP view lines use an old ibl- twin, a new ibl- part, or a new class family without a design-ok reason.
-last_verified: 2026-12-09
+last_verified: 2027-01-01
 ---
 
 # ADR-0335: daisyUI is the one kit for new markup
@@ -29,7 +29,7 @@ daisyUI `d-` parts are the one kit for new markup. `bin/check-design-kit` is a h
 - Negative: an invented family whose root matches a `TAILWIND_ROOTS` word passes.
 - Negative: a made-up `d-` name passes here. `bin/check-missing-style` (ADR-0334) fails it under `ibl5/classes/`, and nothing checks it under `ibl5/modules/`, `ibl5/blocks/` or `ibl5/themes/`.
 - Negative: a `class=` attribute split over two lines is not read.
-- Negative: `ibl5/jslib/trading-roster-tabs.js`, `ibl5/jslib/trade-review-preview.js` and `ibl5/jslib/trade-roster-preview.js` select `.ibl-tab` and toggle `ibl-tab--active`. A PR that rewrites a trade tab line must change those scripts too, or keep the class and add `design-ok: <reason>`.
+- Negative: `ibl5/jslib/trading-roster-tabs.js` selects `.ibl-tab` and toggles `ibl-tab--active`. A PR that rewrites a trade tab line must change that script too, or keep the class and add `design-ok: <reason>`.
 
 ## References
 

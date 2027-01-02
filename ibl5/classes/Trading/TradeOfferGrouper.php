@@ -139,16 +139,17 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
      *
      * @param array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>}}> $tradeOffers
      * @param list<TeamWithCityRow> $allTeams
-     * @return array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>
+     * @return array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, fromColor2: string, toColor1: string, toColor2: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>
      */
     public function enrichWithPreviewData(array $tradeOffers, array $allTeams, Season $season): array
     {
-        // Build team lookup map: team_name => {teamid, color1}
+        // Build team lookup map: team_name => {teamid, color1, color2}
         $teamLookup = [];
         foreach ($allTeams as $row) {
             $teamLookup[$row['team_name']] = [
                 'teamid' => $row['teamid'],
                 'color1' => $row['color1'],
+                'color2' => $row['color2'],
             ];
         }
 
@@ -164,15 +165,15 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
         )));
         $cashMap = $this->cashRepository->getCashTransactionsByOfferIds($offerIds);
 
-        /** @var array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}> $enriched */
+        /** @var array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, fromColor2: string, toColor1: string, toColor2: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}> $enriched */
         $enriched = [];
 
         foreach ($tradeOffers as $offerId => $offer) {
             $fromTeam = $offer['from'];
             $toTeam = $offer['to'];
 
-            $fromTeamData = $teamLookup[$fromTeam] ?? ['teamid' => 0, 'color1' => '000000'];
-            $toTeamData = $teamLookup[$toTeam] ?? ['teamid' => 0, 'color1' => '000000'];
+            $fromTeamData = $teamLookup[$fromTeam] ?? ['teamid' => 0, 'color1' => '000000', 'color2' => 'ffffff'];
+            $toTeamData = $teamLookup[$toTeam] ?? ['teamid' => 0, 'color1' => '000000', 'color2' => 'ffffff'];
 
             // Look up cash from pre-loaded batch map
             $fromCashRow = $cashMap[$offerId . ':' . $fromTeam] ?? null;
@@ -191,7 +192,9 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
                 'fromTeamId' => $fromTeamData['teamid'],
                 'toTeamId' => $toTeamData['teamid'],
                 'fromColor1' => $fromTeamData['color1'],
+                'fromColor2' => $fromTeamData['color2'],
                 'toColor1' => $toTeamData['color1'],
+                'toColor2' => $toTeamData['color2'],
                 'fromCash' => $fromCash,
                 'toCash' => $toCash,
                 'cashStartYear' => $cashStartYear,

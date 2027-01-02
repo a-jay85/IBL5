@@ -162,14 +162,15 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
      * @param array<string, string|list<string>> $get
      * @return array<string, mixed>
      */
-    private function invoke(array $get): array
+    private function invoke(array $get, ?\Season\Season $season = null): array
     {
         $_GET = $get;
         ob_start();
         $handler = new \Trading\TradeRosterPreviewApiHandler(
             $this->db,
             new \Trading\TradeAssetRepository($this->db),
-            self::TEAM_ID
+            self::TEAM_ID,
+            $season
         );
         $handler->handle();
         $json = (string) ob_get_clean();
@@ -509,5 +510,221 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
 
         self::assertCount(1, $before);
         self::assertSame($before, $after);
+    }
+
+    // ── Caption view dropdown (moved into the preview panel by the client) ──
+
+    /**
+     * Render one preview request and return its single view dropdown.
+     *
+     * @param array<string, string> $view
+     */
+    private function captionSelectFor(array $view, ?\Season\Season $season = null): \DOMElement
+    {
+        $html = (string) ($this->invoke(['teamid' => (string) self::TEAM_ID] + $view, $season)['html'] ?? '');
+        self::assertNotSame('', $html);
+
+        $document = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML('<?xml encoding="UTF-8">' . $html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $xpath = new \DOMXPath($document);
+
+        $dropdowns = $xpath->query(
+            "//caption[contains(concat(' ', @class, ' '), ' team-table-caption ')]"
+            . "//div[contains(concat(' ', @class, ' '), ' ibl-view-dropdown ')]"
+        );
+        self::assertInstanceOf(\DOMNodeList::class, $dropdowns);
+        self::assertSame(1, $dropdowns->length);
+
+        $selects = $xpath->query(
+            ".//select[contains(concat(' ', @class, ' '), ' ibl-view-select ')]",
+            $dropdowns->item(0)
+        );
+        self::assertInstanceOf(\DOMNodeList::class, $selects);
+        self::assertSame(1, $selects->length);
+        $select = $selects->item(0);
+        self::assertInstanceOf(\DOMElement::class, $select);
+
+        return $select;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function optionValues(\DOMElement $select): array
+    {
+        $values = [];
+        foreach ($select->getElementsByTagName('option') as $option) {
+            $values[] = $option->getAttribute('value');
+        }
+
+        return $values;
+    }
+
+    private function selectedValue(\DOMElement $select): string
+    {
+        $selected = [];
+        foreach ($select->getElementsByTagName('option') as $option) {
+            if ($option->hasAttribute('selected')) {
+                $selected[] = $option->getAttribute('value');
+            }
+        }
+        self::assertCount(1, $selected);
+
+        return $selected[0];
+    }
+
+    public function testCaptionCarriesExactlyOneViewDropdown(): void
+    {
+        $values = $this->optionValues($this->captionSelectFor(['display' => 'ratings']));
+
+        foreach (['ratings', 'total_s', 'avg_s', 'per36mins', 'chunk', 'contracts'] as $expected) {
+            self::assertContains($expected, $values);
+        }
+        self::assertNotSame([], array_filter(
+            $values,
+            static fn (string $value): bool => str_starts_with($value, 'split:')
+        ));
+    }
+
+    /**
+     * The preview panel has no other way to reach these five views. The page's
+     * own dropdown offers them too, before the first answer and after a failed one.
+     */
+    #[DataProvider('everyPhaseProvider')]
+    public function testEveryPhaseOffersTheFiveMainViews(string $phase): void
+    {
+        $season = new \Season\Season($this->db);
+        $season->phase = $phase;
+
+        $served = $this->optionValues($this->captionSelectFor(['display' => 'ratings'], $season));
+        $page = \Trading\TradePreviewViewDropdownView::render('view', '102030', 'A0B0C0');
+
+        foreach (['ratings', 'total_s', 'avg_s', 'per36mins', 'contracts'] as $view) {
+            self::assertContains($view, $served);
+            self::assertStringContainsString('<option value="' . $view . '">', $page);
+
+            $select = $this->captionSelectFor(['display' => $view], $season);
+            self::assertSame($view, $this->selectedValue($select));
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function everyPhaseProvider(): array
+    {
+        return [
+            'Preseason' => ['Preseason'],
+            'HEAT' => ['HEAT'],
+            'Regular Season' => ['Regular Season'],
+            'Playoffs' => ['Playoffs'],
+            'Draft' => ['Draft'],
+            'Free Agency' => ['Free Agency'],
+        ];
+    }
+
+    /** Every team's dropdown text has to be readable on that team's color. */
+    public function testDropdownTextIsReadableOnEveryTeamColor(): void
+    {
+        $result = $this->db->query('SELECT team_name, color1, color2 FROM ibl_team_info');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $teams = $result->fetch_all(MYSQLI_ASSOC);
+        self::assertGreaterThan(28, count($teams));
+
+        foreach ($teams as $team) {
+            $color = \UI\TableStyles::sanitizeColor((string) $team['color1']);
+            $text = \Trading\TradePreviewViewDropdownView::textColor((string) $team['color1'], (string) $team['color2']);
+
+            self::assertGreaterThanOrEqual(
+                4.5,
+                self::contrastRatio($color, $text),
+                $team['team_name'] . ": #{$text} on #{$color}"
+            );
+        }
+    }
+
+    /** WCAG 2 contrast, worked out here so the test does not trust the helper. */
+    private static function contrastRatio(string $hexA, string $hexB): float
+    {
+        $luminance = static function (string $hex): float {
+            $channels = array_map(
+                static function (string $pair): float {
+                    $value = hexdec($pair) / 255;
+
+                    return $value <= 0.04045 ? $value / 12.92 : (($value + 0.055) / 1.055) ** 2.4;
+                },
+                str_split($hex, 2)
+            );
+
+            return 0.2126 * $channels[0] + 0.7152 * $channels[1] + 0.0722 * $channels[2];
+        };
+        $a = $luminance($hexA);
+        $b = $luminance($hexB);
+
+        return (max($a, $b) + 0.05) / (min($a, $b) + 0.05);
+    }
+
+    public function testSplitRequestSelectsItsOwnOption(): void
+    {
+        $splits = array_values(array_filter(
+            $this->optionValues($this->captionSelectFor(['display' => 'ratings'])),
+            static fn (string $value): bool => str_starts_with($value, 'split:')
+        ));
+        self::assertNotSame([], $splits);
+        $key = substr($splits[0], strlen('split:'));
+
+        $select = $this->captionSelectFor(['display' => 'split', 'split' => $key]);
+
+        self::assertSame('split:' . $key, $this->selectedValue($select));
+    }
+
+    public function testInvalidSplitSelectsRatings(): void
+    {
+        $select = $this->captionSelectFor(['display' => 'split', 'split' => 'not-a-split']);
+
+        self::assertSame('ratings', $this->selectedValue($select));
+    }
+
+    // ── Cash lands under the season it was offered for ─────────────
+
+    #[DataProvider('cashYearPhaseProvider')]
+    public function testCashShowsUnderItsOwnSeasonInEveryPhase(string $phase, string $startYear, string $expected): void
+    {
+        $season = new \Season\Season($this->db);
+        $season->phase = $phase;
+
+        $decoded = $this->invoke([
+            'teamid' => '99',
+            'display' => 'contracts',
+            'userTeam' => 'CharTest',
+            'partnerTeam' => 'CharPartner',
+            'userTeamId' => '99',
+            'cashStartYear' => $startYear,
+            'cashEndYear' => '6',
+            'userCash2' => '100',
+            'userCash3' => '33',
+        ], $season);
+
+        self::assertSame(1, preg_match('~<tr[^>]*data-cash-row.*?</tr>~s', (string) ($decoded['html'] ?? ''), $row));
+        preg_match_all('~<td class="[^"]*col-salary[^"]*">([^<]*)~', $row[0], $cells);
+        self::assertSame($expected, implode(',', $cells[1]));
+    }
+
+    /**
+     * The Draft and Free Agency table starts at next season, so year 2 is its first column.
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function cashYearPhaseProvider(): array
+    {
+        return [
+            'Regular Season' => ['Regular Season', '1', '0,100,33,0,0,0'],
+            'Playoffs' => ['Playoffs', '2', '0,100,33,0,0,0'],
+            'Draft' => ['Draft', '2', '100,33,0,0,0,0'],
+            'Free Agency' => ['Free Agency', '2', '100,33,0,0,0,0'],
+        ];
     }
 }

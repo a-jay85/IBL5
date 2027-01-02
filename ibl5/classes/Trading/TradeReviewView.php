@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Trading;
 
-use UI\TableStyles;
 use Security\HtmlSanitizer;
 use Security\CsrfGuard;
 use UI\TeamCellHelper;
@@ -18,7 +17,7 @@ class TradeReviewView
      */
     public function renderTradeReview(array $pageData): string
     {
-        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string, tradeNotes?: array<int, array{note: string, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>|null}>} $pageData */
+        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, fromColor2: string, toColor1: string, toColor2: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string, tradeNotes?: array<int, array{note: string, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>|null}>} $pageData */
 
         $userTeamId = $pageData['userTeamId'];
         $tradeOffers = $pageData['tradeOffers'];
@@ -65,6 +64,8 @@ class TradeReviewView
             'seasonEndingYear' => $preview['seasonEndingYear'],
             'fromColor1' => $preview['fromColor1'],
             'toColor1' => $preview['toColor1'],
+            'fromTextColor' => TradePreviewViewDropdownView::textColor($preview['fromColor1'], $preview['fromColor2']),
+            'toTextColor' => TradePreviewViewDropdownView::textColor($preview['toColor1'], $preview['toColor2']),
             'userTeamId' => $userTeamId,
         ];
     ?>
@@ -76,6 +77,7 @@ class TradeReviewView
 </div>
 <?php if ($reviewConfigs !== []): ?>
 <script>window.IBL_TRADE_REVIEW_CONFIGS = <?= json_encode($reviewConfigs, JSON_HEX_TAG | JSON_THROW_ON_ERROR) ?>;</script>
+<script src="jslib/trade-preview-view.js" defer></script>
 <script src="jslib/trade-review-preview.js" defer></script>
 <?php endif; ?>
         <?php
@@ -136,7 +138,7 @@ class TradeReviewView
     /**
      * Render a single trade offer card with items, action buttons, and preview panel
      *
-     * @param array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}} $offer
+     * @param array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, fromColor2: string, toColor1: string, toColor2: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}} $offer
      * @param string $acceptToken Shared per-render CSRF token for the accept form (see renderReview)
      * @param string $rejectToken Shared per-render CSRF token for the reject form (see renderReview)
      */
@@ -177,7 +179,7 @@ class TradeReviewView
     /**
      * Render a roster preview panel for a trade review offer card
      *
-     * @param array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int} $previewData
+     * @param array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, fromColor2: string, toColor1: string, toColor2: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int} $previewData
      */
     private function renderReviewRosterPreview(int $offerId, array $previewData, int $userTeamId): string
     {
@@ -186,9 +188,9 @@ class TradeReviewView
 
         // Determine initial team: show the user's team first
         $initialTeamId = ($userTeamId === $fromTeamId) ? $fromTeamId : $toTeamId;
-        $initialColor = ($initialTeamId === $fromTeamId)
-            ? \UI\TableStyles::sanitizeColor($previewData['fromColor1'])
-            : \UI\TableStyles::sanitizeColor($previewData['toColor1']);
+        $initialIsFrom = $initialTeamId === $fromTeamId;
+        $initialColor1 = $initialIsFrom ? $previewData['fromColor1'] : $previewData['toColor1'];
+        $initialColor2 = $initialIsFrom ? $previewData['fromColor2'] : $previewData['toColor2'];
         $safeFromColor = \UI\TableStyles::sanitizeColor($previewData['fromColor1']);
         $safeToColor = \UI\TableStyles::sanitizeColor($previewData['toColor1']);
 
@@ -200,13 +202,7 @@ class TradeReviewView
         <div class="trade-roster-preview__title">Roster Preview</div>
         <img src="images/logo/new<?= HtmlSanitizer::e($toTeamId) ?>.png" alt="To Team" class="trade-roster-preview__logo<?= $initialTeamId === $toTeamId ? ' trade-roster-preview__logo--active' : '' ?>" data-team-id="<?= HtmlSanitizer::e($toTeamId) ?>">
     </div>
-    <div class="trade-roster-preview__tabs ibl-tabs" role="tablist" style="<?= TableStyles::inlineTeamVars($initialColor, $initialColor) ?>">
-        <button type="button" class="ibl-tab ibl-tab--active" data-display="ratings" role="tab">Ratings</button>
-        <button type="button" class="ibl-tab" data-display="total_s" role="tab">Totals</button>
-        <button type="button" class="ibl-tab" data-display="avg_s" role="tab">Averages</button>
-        <button type="button" class="ibl-tab" data-display="per36mins" role="tab">Per 36</button>
-        <button type="button" class="ibl-tab" data-display="contracts" role="tab">Contracts</button>
-    </div>
+<?= HtmlSanitizer::trusted($this->renderPreviewViewDropdown($offerId, $initialColor1, $initialColor2)) ?>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade review roster preview">
             <div class="trade-roster-preview__loading">Loading</div>
@@ -215,5 +211,10 @@ class TradeReviewView
 </div>
         <?php
         return (string) ob_get_clean();
+    }
+
+    private function renderPreviewViewDropdown(int $offerId, string $color1, string $color2): string
+    {
+        return TradePreviewViewDropdownView::render('trade-review-preview-view-' . $offerId, $color1, $color2);
     }
 }

@@ -196,9 +196,8 @@
    Team-Color CSS Custom Property Aliases
    Canonical pair: --team-color-primary / --team-color-secondary
    Emitted by TableStyles::inlineTeamVars() which sanitizes via hex allow-list.
-   The --team-tab-* pair below stays: jslib/trade-roster-preview.js and
-   jslib/trade-review-preview.js set it inline, and navigation.css keys
-   [style*="--team-tab-bg-color"] on that write (see plan Follow-up).
+   The --team-tab-* pair below is the older name. navigation.css and
+   team-splits.css still read it, and RivalriesView sets it inline.
    ======================================================================== */
 [style*="--team-color-primary"] {
     --team-tab-bg-color: var(--team-color-primary);

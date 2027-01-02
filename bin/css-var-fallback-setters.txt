@@ -8,6 +8,7 @@
 # var() calls carry a fallback instead (backlog#1617).
 --team-color-primary ibl5/classes/UI/TableStyles.php
 --team-color-secondary ibl5/classes/UI/TableStyles.php
+--team-color-on-primary ibl5/classes/UI/TableStyles.php
 --card-border ibl5/classes/Player/Views/CardBaseStyles.php
 --card-accent ibl5/classes/Player/Views/CardBaseStyles.php
 --card-grad-start ibl5/classes/Player/Views/CardBaseStyles.php

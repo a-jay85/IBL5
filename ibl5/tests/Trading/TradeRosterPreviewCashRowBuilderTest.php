@@ -85,6 +85,26 @@ class TradeRosterPreviewCashRowBuilderTest extends TestCase
         $this->assertSame(6, $actual['cyt']);
     }
 
+    public function testMakeCashRowKeepsAmountsInTheirOwnYearWhenRangeStartsLater(): void
+    {
+        $row = $this->sut->makeCashRow('| Cash to Boston', 1, [2 => 100, 3 => 33, 4 => 0], 2, 4, false);
+
+        $this->assertSame(
+            [0, 100, 33, 0, 0, 0],
+            [$row['salary_yr1'], $row['salary_yr2'], $row['salary_yr3'], $row['salary_yr4'], $row['salary_yr5'], $row['salary_yr6']]
+        );
+        // A trailing year with no cash does not extend the contract
+        $this->assertSame(3, $row['cyt']);
+    }
+
+    public function testMakeCashRowDropsYearZeroAmount(): void
+    {
+        $row = $this->sut->makeCashRow('| Cash to Boston', 1, [0 => 500, 1 => 7], 0, 1, false);
+
+        $this->assertSame(7, $row['salary_yr1']);
+        $this->assertSame(1, $row['cyt']);
+    }
+
     public function testMakeCashRowSilentlyDropsYearSevenAmount(): void
     {
         // cyIndex 7 falls outside [1..6]; year-7 amount is silently discarded (Preserve-don't-fix)
@@ -395,12 +415,12 @@ class TradeRosterPreviewCashRowBuilderTest extends TestCase
 
         $this->assertCount(1, $rows);
         $this->assertSame('| Cash to Boston', $rows[0]['name']);
-        // Start year 2 maps year 4 to cyIndex 3 (salary_yr3), so yr1/yr2 stay 0
+        // Year 4 stays in salary_yr4 whatever the start year, as an accepted trade stores it
         $this->assertSame(0, $rows[0]['salary_yr1']);
         $this->assertSame(0, $rows[0]['salary_yr2']);
-        $this->assertSame(1, $rows[0]['salary_yr3']);
-        $this->assertSame(0, $rows[0]['salary_yr4']);
-        $this->assertSame(3, $rows[0]['cyt']);
+        $this->assertSame(0, $rows[0]['salary_yr3']);
+        $this->assertSame(1, $rows[0]['salary_yr4']);
+        $this->assertSame(4, $rows[0]['cyt']);
     }
 
     // -------------------------------------------------------------------------

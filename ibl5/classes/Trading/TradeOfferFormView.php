@@ -76,7 +76,7 @@ class TradeOfferFormView
                 </details>
             </div>
         </div>
-<?= HtmlSanitizer::trusted($this->renderRosterPreview($userTeamId, $partnerTeamId, $userTeam, $partnerTeam, $userColor1, $partnerColor1)) ?>
+<?= HtmlSanitizer::trusted($this->renderRosterPreview($userTeamId, $partnerTeamId, $userTeam, $partnerTeam, $userColor1, $userColor2, $partnerColor1)) ?>
         <div class="trading-layout__submit">
 <?php $k--; ?>
             <input type="hidden" name="fieldsCounter" value="<?= HtmlSanitizer::e($k) ?>">
@@ -100,10 +100,13 @@ $tradeConfig = [
     'cashEndYear' => $cashEndYear,
     'userTeamColor1' => $userColor1,
     'partnerTeamColor1' => $partnerColor1,
+    'userTeamTextColor' => TradePreviewViewDropdownView::textColor($userColor1, $userColor2),
+    'partnerTeamTextColor' => TradePreviewViewDropdownView::textColor($partnerColor1, $partnerColor2),
 ];
 ?>
 <script>window.IBL_TRADE_CONFIG = <?= json_encode($tradeConfig, JSON_HEX_TAG | JSON_THROW_ON_ERROR) ?>;</script>
 <script src="jslib/trading-roster-tabs.js"></script>
+<script src="jslib/trade-preview-view.js"></script>
 <script src="jslib/trade-roster-preview.js"></script>
 <script src="jslib/trade-submit-guard.js"></script>
 <script src="jslib/contract-hint.js"></script>
@@ -314,7 +317,7 @@ $tradeConfig = [
     /**
      * Render the roster preview panel (hidden initially, shown via JS)
      */
-    private function renderRosterPreview(int $userTeamId, int $partnerTeamId, string $userTeam, string $partnerTeam, string $userColor1, string $partnerColor1): string
+    private function renderRosterPreview(int $userTeamId, int $partnerTeamId, string $userTeam, string $partnerTeam, string $userColor1, string $userColor2, string $partnerColor1): string
     {
         $safeUserColor = \UI\TableStyles::sanitizeColor($userColor1);
         $safePartnerColor = \UI\TableStyles::sanitizeColor($partnerColor1);
@@ -326,13 +329,7 @@ $tradeConfig = [
         <div class="trade-roster-preview__title">Roster Preview</div>
         <img src="images/logo/new<?= HtmlSanitizer::e($partnerTeamId) ?>.png" alt="<?= HtmlSanitizer::safeHtmlOutput($partnerTeam) ?>" class="trade-roster-preview__logo" data-team-id="<?= HtmlSanitizer::e($partnerTeamId) ?>">
     </div>
-    <div class="trade-roster-preview__tabs ibl-tabs" role="tablist" style="<?= TableStyles::inlineTeamVars($safeUserColor, $safeUserColor) ?>">
-        <button type="button" class="ibl-tab ibl-tab--active" data-display="ratings" role="tab">Ratings</button>
-        <button type="button" class="ibl-tab" data-display="total_s" role="tab">Totals</button>
-        <button type="button" class="ibl-tab" data-display="avg_s" role="tab">Averages</button>
-        <button type="button" class="ibl-tab" data-display="per36mins" role="tab">Per 36</button>
-        <button type="button" class="ibl-tab" data-display="contracts" role="tab">Contracts</button>
-    </div>
+<?= HtmlSanitizer::trusted($this->renderPreviewViewDropdown($userColor1, $userColor2)) ?>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade roster preview">
             <div class="trade-roster-preview__empty">Select players to preview roster changes</div>
@@ -341,6 +338,11 @@ $tradeConfig = [
 </div>
         <?php
         return (string) ob_get_clean();
+    }
+
+    private function renderPreviewViewDropdown(string $color1, string $color2): string
+    {
+        return TradePreviewViewDropdownView::render('trade-roster-preview-view', $color1, $color2);
     }
 
     /**

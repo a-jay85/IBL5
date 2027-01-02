@@ -3,7 +3,7 @@ description: CSS architecture: all styles live in ibl5/design/components/; inlin
 paths:
   - "**/design/**/*.css"
   - "**/*View.php"
-last_verified: 2026-12-09
+last_verified: 2027-01-01
 ---
 
 # CSS Architecture Reference
@@ -50,7 +50,7 @@ daisyUI is the one design kit for new markup. A PHP view line that a PR adds or 
 
 When no row fits, reuse an existing page class family. A new family needs a same-line comment with a reason: `<?php /* design-ok: <reason> */ ?>` in template HTML, or `/* design-ok: <reason> */` inside PHP code. A marker with no reason does not count. Class names built from a PHP variable are skipped. A fixed name with a dynamic suffix, such as `ibl-tab' . $active`, is still checked. So is a quoted name that PHP picks inside the attribute, such as `$on ? 'ibl-btn' : 'd-btn'`.
 
-The trade page scripts in `ibl5/jslib` select `.ibl-tab` and toggle `ibl-tab--active`. When you rewrite one of those tab lines, change the scripts in the same PR, or keep the class and mark the line `design-ok: trade tab script selects .ibl-tab`.
+`ibl5/jslib/trading-roster-tabs.js` selects `.ibl-tab` and toggles `ibl-tab--active`. When you rewrite one of those tab lines, change the script in the same PR, or keep the class and mark the line `design-ok: trade tab script selects .ibl-tab`.
 
 The twin list and the convert-on-touch numbers live in `.claude/rules/css-architecture-detail.md` § daisyUI Components.
 

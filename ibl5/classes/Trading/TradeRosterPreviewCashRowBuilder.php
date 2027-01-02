@@ -24,7 +24,7 @@ class TradeRosterPreviewCashRowBuilder implements TradeRosterPreviewCashRowBuild
      *
      * cashStartYear/cashEndYear are contract-year indices (1–6), matching the
      * six salary columns (salary_yr1…salary_yr6) and makeCashRow()'s own
-     * cyIndex guard. Anything above 6 would be silently dropped by makeCashRow()
+     * year guard. Anything above 6 would be silently dropped by makeCashRow()
      * anyway; reject it here so a crafted cashEndYear cannot drive the loop past
      * the useful range.
      */
@@ -156,9 +156,10 @@ class TradeRosterPreviewCashRowBuilder implements TradeRosterPreviewCashRowBuild
             if ($negate) {
                 $amount = -$amount;
             }
-            $cyIndex = $yr - $startYear + 1;
-            if ($cyIndex >= 1 && $cyIndex <= 6) {
-                match ($cyIndex) {
+            // Keep each amount in its own contract year, as CashTransactionHandler
+            // stores it. The offseason contracts table already skips year 1.
+            if ($yr >= 1 && $yr <= 6) {
+                match ($yr) {
                     1 => $salaryYr1 = $amount,
                     2 => $salaryYr2 = $amount,
                     3 => $salaryYr3 = $amount,
@@ -166,8 +167,8 @@ class TradeRosterPreviewCashRowBuilder implements TradeRosterPreviewCashRowBuild
                     5 => $salaryYr5 = $amount,
                     6 => $salaryYr6 = $amount,
                 };
-                if ($amount !== 0 && $cyIndex > $totalYears) {
-                    $totalYears = $cyIndex;
+                if ($amount !== 0) {
+                    $totalYears = $yr;
                 }
             }
         }

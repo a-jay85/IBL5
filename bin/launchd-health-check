@@ -101,25 +101,49 @@ write_stamp() {
     return 0
 }
 
-# send_dm — build and send a DM for problems in NEW_KEYS/NEW_MSGS.
-# Sets DM_STATUS=sent and writes stamps on success, DM_STATUS=failed otherwise.
-send_dm() {
-    local hostname body i
+# send_group <suppressed> <flag>... — send one DM for GROUP_KEYS/GROUP_MSGS and stamp
+# those keys. Returns 1 when the send failed, so the next run tries them again.
+send_group() {
+    local suppressed="$1" hostname body i
+    shift
     hostname="$(hostname -s 2>/dev/null || hostname)"
-    body="launchd health check: ${#NEW_KEYS[@]} new problem(s) on $hostname, $TODAY"
-    for ((i=0; i<${#NEW_MSGS[@]}; i++)); do
+    body="launchd health check: ${#GROUP_KEYS[@]} new problem(s) on $hostname, $TODAY"
+    for ((i=0; i<${#GROUP_MSGS[@]}; i++)); do
         body="$body
-- ${NEW_MSGS[$i]}"
+- ${GROUP_MSGS[$i]}"
     done
-    [ "$SUPPRESSED" -gt 0 ] && body="$body
-($SUPPRESSED more already reported today)"
-    DM_STATUS=failed
-    if printf '%s\n' "$body" | "$DISCORD_DM" --error --chunk -; then
-        DM_STATUS=sent
+    [ "$suppressed" -gt 0 ] && body="$body
+($suppressed more already reported today)"
+    printf '%s\n' "$body" | "$DISCORD_DM" "$@" --chunk - || return 1
+    for ((i=0; i<${#GROUP_KEYS[@]}; i++)); do
+        write_stamp "${GROUP_KEYS[$i]}"
+    done
+}
+
+# send_dm — send the problems in NEW_KEYS/NEW_MSGS.
+# bin/errors-watch is what reads #errors, so a problem with that job goes to #dev.
+# In #errors nothing would act on it. Every other problem goes to #errors.
+# Sets DM_STATUS=sent when every send worked, DM_STATUS=failed otherwise.
+send_dm() {
+    local i watcher suppressed="$SUPPRESSED" GROUP_KEYS GROUP_MSGS
+    DM_STATUS=sent
+    for watcher in 0 1; do
+        GROUP_KEYS=(); GROUP_MSGS=()
         for ((i=0; i<${#NEW_KEYS[@]}; i++)); do
-            write_stamp "${NEW_KEYS[$i]}"
+            case "${NEW_KEYS[$i]}" in
+                *":$(bpc_label errors-watch)") [ "$watcher" = 1 ] || continue ;;
+                *) [ "$watcher" = 0 ] || continue ;;
+            esac
+            GROUP_KEYS+=("${NEW_KEYS[$i]}"); GROUP_MSGS+=("${NEW_MSGS[$i]}")
         done
-    fi
+        [ "${#GROUP_KEYS[@]}" -gt 0 ] || continue
+        if [ "$watcher" = 1 ]; then
+            send_group "$suppressed" || DM_STATUS=failed
+        else
+            send_group "$suppressed" --error || DM_STATUS=failed
+        fi
+        suppressed=0
+    done
 }
 
 parse_args() {
@@ -356,7 +380,7 @@ check_bug_pipeline() {
         kill -KILL -- "-$pid" 2>/dev/null
     fi
     out="$(<"$tmp")"
-    if [ -e "$tmp.timeout" ]; then rc=timeout; fi
+    if [ -e "$tmp.timeout" ]; then rc="timeout"; fi
     rm -f "$tmp" "$tmp.timeout"
     case "$rc" in
         0) return ;;

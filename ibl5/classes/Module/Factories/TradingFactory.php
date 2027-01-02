@@ -11,6 +11,7 @@ use Module\ModuleServices;
  * Composition root for modules/Trading/index.php.
  *
  * maketradeoffer.php, accepttradeoffer.php and rejecttradeoffer.php call iblOnlyGuard() and controller().
+ * dismisstradenote.php calls controller().
  */
 final class TradingFactory implements ModuleFactoryInterface
 {
@@ -49,7 +50,8 @@ final class TradingFactory implements ModuleFactoryInterface
             $salaryCapRepo,
             $teamIdentityRepo,
             $cashRepo,
-            $season
+            $season,
+            \Trading\TradeAutoRejectService::fromDb($db, $teamIdentityRepo)
         );
 
         return new \Trading\TradingController(

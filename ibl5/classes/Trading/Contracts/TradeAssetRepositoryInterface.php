@@ -12,7 +12,7 @@ namespace Trading\Contracts;
  *
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  *
- * @phpstan-type TradeValidationRow array{ordinal: ?int, cy: ?int}
+ * @phpstan-type TradeValidationRow array{ordinal: ?int, cy: ?int, retired: int}
  * @phpstan-type DraftPickRow array{pickid: int, ownerofpick: string, owner_teamid: int, teampick: string, year: string, round: string, notes: ?string, created_at: string, updated_at: string}
  */
 interface TradeAssetRepositoryInterface
@@ -52,14 +52,15 @@ interface TradeAssetRepositoryInterface
     /**
      * Update player's team after trade
      *
-     * Moves the player only while the sending team owns him and he is not on waivers
-     * (ordinal at or below JsbConstants::WAIVERS_ORDINAL). A waiver drop keeps teamid,
-     * so the team check alone still matches a waived player.
+     * Moves the player only while the sending team owns him, he is not on waivers
+     * (ordinal NULL, or at or below JsbConstants::WAIVERS_ORDINAL) and he is not
+     * retired. A waiver drop or a retirement keeps teamid, so the team check alone
+     * still matches those players.
      *
      * @param int $playerId Player ID
      * @param int $newTeamId New team ID
      * @param int $fromTeamId Team that must own the asset now; no row changes when it does not
-     * @return int Number of rows affected (0 when the sender no longer owns the player or he is on waivers)
+     * @return int Number of rows affected (0 when the sender can no longer send the player)
      */
     public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int;
 
@@ -86,7 +87,7 @@ interface TradeAssetRepositoryInterface
      * Get player data for trade validation
      *
      * @param int $playerId Player ID
-     * @return TradeValidationRow|null Player data with 'ordinal' and 'cy' fields, or null if not found
+     * @return TradeValidationRow|null Player data with 'ordinal', 'cy' and 'retired' fields, or null if not found
      */
     public function getPlayerForTradeValidation(int $playerId): ?array;
 }

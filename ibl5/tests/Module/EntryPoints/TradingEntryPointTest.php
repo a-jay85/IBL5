@@ -212,6 +212,26 @@ class TradingEntryPointTest extends ModuleEntryPointTestCase
         $this->assertNoWriteQueryReachedMock();
     }
 
+    public function testDismissTradeNoteScriptReachesControllerAuth(): void
+    {
+        $this->skipWebBoot();
+        $this->authenticateWithSentinel('testgm', true, 'isAuthenticated');
+        $this->mockDb->setMockData([]);
+
+        $this->assertSentinelThrown('isAuthenticated', function (): void {
+            $this->runModule(
+                'Trading',
+                [],
+                [],
+                array_merge($this->dbGlobals(), ['user' => $GLOBALS['user']]),
+                'dismisstradenote.php',
+            );
+        });
+
+        $this->assertSame($GLOBALS['authService'], \Module\ModuleServices::current()->auth());
+        $this->assertNoWriteQueryReachedMock();
+    }
+
     private function assertNoWriteQueryReachedMock(): void
     {
         foreach ($this->mockDb->getExecutedQueries() as $query) {

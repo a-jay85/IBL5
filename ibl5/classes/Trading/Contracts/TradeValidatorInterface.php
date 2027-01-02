@@ -67,8 +67,9 @@ interface TradeValidatorInterface
      * IMPORTANT BEHAVIORS:
      *  - Returns false if player not found in database
      *  - Returns false if player has 0 salary (cy = 0)
+     *  - Returns false if player is retired
      *  - Returns false if player is waived (ordinal > JsbConstants::WAIVERS_ORDINAL)
-     *  - Returns true only if player has contract AND is not waived
+     *  - Returns true only if player has contract AND is not waived or retired (a NULL ordinal counts as active)
      */
     public function canPlayerBeTraded(int $playerId): bool;
 

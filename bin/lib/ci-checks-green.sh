@@ -3,7 +3,7 @@
 #
 # bin/lib/ci-checks-green.sh — pure jq/bash verdict logic for "is this set of
 # GitHub check-runs green?". Sourced by bin/check-master-ci-green,
-# bin/check-pr-checks-green, and bin/test-ci-checks-green. Never executed.
+# bin/check-pr-checks-green, bin/post-plan-fleet, and bin/test-ci-checks-green. Never executed.
 #
 # Each function takes JSON on stdin (or a CSV/array argument) and prints to
 # stdout. No I/O, no `set -e` at file scope. Test seams (GH_API_CMD) belong to
@@ -14,7 +14,7 @@
 # string with null as the empty string); it is still a failure, and is now
 # reported as "<name> (unknown)".
 #
-# ccg_settle_stuck (2026-11-02) is applied only by bin/check-pr-checks-green;
+# ccg_settle_stuck (2026-11-02) is applied by bin/check-pr-checks-green and bin/post-plan-fleet;
 # bin/check-master-ci-green deliberately keeps the strict ccg_pending reading.
 
 # ccg_dedupe <skip-json-array> — drop exact-name matches in $1, keep the latest
@@ -38,6 +38,59 @@ ccg_failed() { jq -r '[.check_runs[] | select(.status == "completed" and ((.conc
 # ccg_skip_json <csv> — CSV of exact names -> JSON array, trimming spaces,
 #   dropping empties ("" -> []). Former SKIP_JSON derivation.
 ccg_skip_json() { printf '%s\n' "$1" | jq -R 'split(",") | map(sub("^ +";"") | sub(" +$";"")) | map(select(length > 0))'; }
+
+# ccg_gate_skip_json <workflow-file>: the check names the merge gate skips, as a JSON array.
+#   They are the --self= and --ignore= lists of .github/workflows/all-checks-settled.yml, the
+#   same two bin/check-pr-checks-green joins. Fail-closed: a missing file, or anything but one
+#   quoted value per flag, prints [] and returns 1, so no red check is skipped.
+ccg_gate_skip_json() {
+    local flag value csv=""
+    for flag in self ignore; do
+        value="$(_ccg_gate_flag "$1" "$flag")" || { echo '[]'; return 1; }
+        csv="$csv,$value"
+    done
+    ccg_skip_json "$csv"
+}
+
+# _ccg_gate_flag <workflow-file> <flag>: the one quoted --<flag>='...' value, or return 1.
+_ccg_gate_flag() {
+    local value
+    value="$(sed -nE "s/^[[:space:]]*--$2='([^']+)'[[:space:]]*\\\\?\$/\\1/p" "$1" 2>/dev/null)"
+    case "$value" in ''|*$'\n'*) return 1 ;; esac
+    [ "$(grep -cE -- "^[^#]*--$2=" "$1")" = 1 ] || return 1
+    printf '%s\n' "$value"
+}
+
+# ccg_gate_anchors_json <workflow-file>: the checks the merge gate waits for by name, as
+#   [{"name": <check>, "file": <workflow file that makes it>}]. The names are the gate's own
+#   --anchor= list. The file is the one workflow next to the gate with a job of exactly that
+#   name. Fail-closed: an unreadable list, or a name that no workflow or several workflows
+#   make, prints nothing and returns 1.
+ccg_gate_anchors_json() {
+    local value name files out='[]'
+    value="$(_ccg_gate_flag "$1" anchor)" || return 1
+    value="$(ccg_skip_json "$value" | jq -r '.[]')" && [ -n "$value" ] || return 1
+    while IFS= read -r name; do
+        files="$(grep -lxF -- "    name: $name" "$(dirname "$1")"/*.yml 2>/dev/null)" || return 1
+        case "$files" in ''|*$'\n'*) return 1 ;; esac
+        out="$(jq -c --arg n "$name" --arg f "${files##*/}" '. + [{name: $n, file: $f}]' <<< "$out")" || return 1
+    done <<< "$value"
+    printf '%s\n' "$out"
+}
+
+# ccg_unstarted_anchors <anchors-json> <workflow-runs-json>: the anchors that waiting cannot
+#   bring, "; " joined, each with how to start it. Input: {check_runs:[...]}. An anchor is
+#   fine when it has a check-run, or when its workflow has a run that has not ended. A run that
+#   waits for a person ("waiting", "action_required") or has a status not listed here does not
+#   count. <workflow-runs-json> is {workflow_runs:[...]}.
+ccg_unstarted_anchors() { jq -r --argjson anchors "$1" --argjson runs "$2" '
+  [.check_runs[].name] as $have
+  | [ $anchors[] | . as $a | select(IN($a.name; $have[]) | not)
+      | [ $runs.workflow_runs[] | select((.path // "" | split("@")[0]) == ".github/workflows/" + $a.file) ] as $mine
+      | select(any($mine[]; .status | IN("queued","in_progress","pending","requested")) | not)
+      | "\($a.name) (\($a.file)). " + (if ($mine | length) == 0 then "It has no run on this head. Push a new commit to start one"
+          else "Re-run it: `gh run rerun \($mine | max_by(.id) | .id)`" end) ]
+  | join("; ")'; }
 
 # ccg_drop_pending <ignore-json-array> — drop every run whose name is an EXACT
 #   match in $1 AND whose .status != "completed". A completed run of a listed
@@ -108,8 +161,8 @@ ccg_ghost_reason() { jq -r --argjson now "$1" --argjson grace "$2" '
 #   completed_at, or an age of grace seconds or less leaves the run as it was.
 #   Input/output: {check_runs:[...]} (total_count recomputed). Callers apply it
 #   right after ccg_dedupe, before ccg_failed and any anchor check, so a stuck
-#   anchor counts as reported and a stuck red conclusion fails. Only
-#   bin/check-pr-checks-green calls it today; bin/check-master-ci-green keeps the
+#   anchor counts as reported and a stuck red conclusion fails. Called by
+#   bin/check-pr-checks-green and bin/post-plan-fleet; bin/check-master-ci-green keeps the
 #   strict reading on purpose (master has no sweep to re-settle it).
 ccg_settle_stuck() { jq --argjson now "$1" --argjson grace "$2" '
   .check_runs |= map(

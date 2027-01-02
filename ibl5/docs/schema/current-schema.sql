@@ -4360,6 +4360,20 @@ CREATE TABLE `ibl_trade_info` (
   CONSTRAINT `fk_trade_info_offer` FOREIGN KEY (`tradeofferid`) REFERENCES `ibl_trade_offers` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_trade_notes`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_trade_notes` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `tradeofferid` int(11) NOT NULL COMMENT 'Offer that was auto-rejected; its own rows are gone',
+  `teamid` int(11) NOT NULL COMMENT 'Team that reads and dismisses this note',
+  `note` text NOT NULL COMMENT 'Plain text, one sentence per line; escaped on output',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_trade_notes_offer_team` (`tradeofferid`,`teamid`),
+  KEY `idx_trade_notes_teamid` (`teamid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_trade_offers`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;

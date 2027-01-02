@@ -32,6 +32,10 @@ interface TradeDecisionServiceInterface
     /**
      * Reject (decline) a trade offer on behalf of the acting GM's team.
      *
+     * A dead offer is auto-rejected instead: every team gets a note, no decline
+     * message is sent and the verdict is `result=auto_rejected`. The same result
+     * reports an offer already removed that way.
+     *
      * @param int    $offerId       Trade offer ID (already parsed by the caller)
      * @param string $actingTeam    Session-derived team name; '' when unresolved
      * @return array{success: bool, redirect: string}

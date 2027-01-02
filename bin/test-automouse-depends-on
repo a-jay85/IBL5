@@ -598,10 +598,9 @@ assert_eq "claim case 42: unknown PR state on a claimed branch → gh-error" \
 
 reset_claims
 
-if [ "$CONTRACT_ONLY" = 1 ]; then
-    h_done
-    exit $?
-fi
+# --contract-only skips everything from here to the summary. The body is not
+# indented, so its heredocs stay as they are.
+if [ "$CONTRACT_ONLY" = 0 ]; then
 
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 
@@ -1349,6 +1348,8 @@ if grep -qF 'every queued plan is waiting' <<< "$OUT_FZ6$LOGTXT_FZ6"; then
 else
     ok "FZ6: no whole-queue dependency claim"
 fi
+
+fi # end of the sections --contract-only skips
 
 # ── Final summary ─────────────────────────────────────────────────────────────
 

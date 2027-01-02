@@ -444,7 +444,7 @@ class TradingController implements TradingControllerInterface
             }
         } catch (\Exception $e) {
             $this->tradeLogger->error('Failed to process trade', ['error' => $e->getMessage()]);
-            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&result=accept_error&error=' . rawurlencode($e->getMessage()));
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&result=accept_error&error=' . rawurlencode(TradeExecutionServiceInterface::TRY_AGAIN_ERROR));
         }
     }
 

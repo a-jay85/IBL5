@@ -11,6 +11,8 @@ use Season\Season;
  *
  * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
  * @phpstan-import-type TeamWithCityRow from \Trading\Contracts\TradeFormRepositoryInterface
+ *
+ * @phpstan-type TradeItemLine array{type: string, description: string, notes: string|null, from: string, to: string}
  */
 interface TradeOfferGrouperInterface
 {
@@ -23,6 +25,15 @@ interface TradeOfferGrouperInterface
      * @return array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>}}> Grouped trade offers with resolved item descriptions
      */
     public function groupOffers(array $allTradeRows, string $userTeam, int $seasonEndingYear): array;
+
+    /**
+     * Every item of each offer, for both sides. Unlike groupOffers(), an item whose record is
+     * gone still gets a line, so a saved offer never loses one.
+     *
+     * @param list<TradeInfoRow> $rows
+     * @return array<int, list<TradeItemLine>> Keyed by offer ID
+     */
+    public function describeItems(array $rows, int $seasonEndingYear): array;
 
     /**
      * Enrich trade offers with preview data (team IDs, colors, cash amounts)

@@ -27,6 +27,7 @@ use Trading\TradeDecisionService;
 use Trading\TradeExecutionService;
 use Trading\TradeItemType;
 use Trading\TradeNoteRepository;
+use Trading\TradeOfferGrouper;
 use Trading\TradeOfferRepository;
 use Trading\TradeProcessor;
 use Trading\TradeValidator;
@@ -227,13 +228,13 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         $notes = new class ($this->db) extends TradeNoteRepository {
             private int $inserts = 0;
 
-            public function insertNote(int $offerId, int $teamId, string $note): int
+            public function insertNote(int $offerId, int $teamId, string $note, array $items): int
             {
                 if (++$this->inserts === 2) {
                     throw new \RuntimeException('note insert failed');
                 }
 
-                return parent::insertNote($offerId, $teamId, $note);
+                return parent::insertNote($offerId, $teamId, $note, $items);
             }
         };
 
@@ -283,6 +284,11 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
                 }
 
                 return $this->real->findDead($rows);
+            }
+
+            public function findUnprocessable(array $rows): array
+            {
+                return $this->real->findUnprocessable($rows);
             }
         };
 
@@ -430,9 +436,15 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
 
     private function finder(\mysqli $db): DeadTradeOfferFinder
     {
+        $assets = new TradeAssetRepository($db);
+        $cash = new TradeCashRepository($db);
+
         return new DeadTradeOfferFinder(
-            new TradeAssetRepository($db),
+            $assets,
             new TeamIdentityRepository($db),
+            $cash,
+            new TradeOfferGrouper($assets, $cash),
+            static fn (): int => 2026,
         );
     }
 

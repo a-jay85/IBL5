@@ -501,7 +501,7 @@ test.describe('Trade review page: offer cards and preview', () => {
 
   // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('offer cards have Preview buttons', async ({ page }) => {
-    const cards = page.locator('.trade-offer-card');
+    const cards = page.locator('.trade-offer-card:not([data-trade-note])');
     await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
     const cardCount = await cards.count();
 
@@ -517,7 +517,7 @@ test.describe('Trade review page: offer cards and preview', () => {
   }) => {
     await mockRosterPreviewApi(page);
 
-    const cards = page.locator('.trade-offer-card');
+    const cards = page.locator('.trade-offer-card:not([data-trade-note])');
     await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     const previewBtn = page.locator('[data-preview-offer]').first();
@@ -538,7 +538,7 @@ test.describe('Trade review page: offer cards and preview', () => {
   test('preview panel loads roster data on first toggle', async ({ page }) => {
     await mockRosterPreviewApi(page);
 
-    const cards = page.locator('.trade-offer-card');
+    const cards = page.locator('.trade-offer-card:not([data-trade-note])');
     await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     let apiRequestCount = 0;
@@ -602,7 +602,7 @@ test.describe('Trade review page: offer cards and preview', () => {
   test('trade offer card has fit-content width constraint', async ({
     page,
   }) => {
-    const cards = page.locator('.trade-offer-card');
+    const cards = page.locator('.trade-offer-card:not([data-trade-note])');
     await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     // The CSS fix sets width: fit-content so the card constrains its

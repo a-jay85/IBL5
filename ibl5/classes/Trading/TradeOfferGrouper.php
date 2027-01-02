@@ -18,6 +18,7 @@ use Trading\Contracts\TradeOfferGrouperInterface;
  * @phpstan-import-type TeamWithCityRow from \Trading\Contracts\TradeFormRepositoryInterface
  * @phpstan-import-type TradeCashRow from \Trading\Contracts\TradeCashRepositoryInterface
  * @phpstan-import-type DraftPickRow from \Trading\Contracts\TradeAssetRepositoryInterface
+ * @phpstan-import-type TradeItemLine from TradeOfferGrouperInterface
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  */
 final class TradeOfferGrouper implements TradeOfferGrouperInterface
@@ -91,6 +92,46 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
         }
 
         return $tradeOffers;
+    }
+
+    /**
+     * @see TradeOfferGrouperInterface::describeItems()
+     *
+     * @param list<TradeInfoRow> $rows
+     * @return array<int, list<TradeItemLine>>
+     */
+    public function describeItems(array $rows, int $seasonEndingYear): array
+    {
+        $batchIds = $this->collectBatchIds($rows, null);
+        $playersMap = $this->assetRepository->getPlayersByIds($batchIds['players']);
+        $picksMap = $this->assetRepository->getDraftPicksByIds($batchIds['picks']);
+        $cashMap = $this->cashRepository->getCashTransactionsByOfferIds($batchIds['offers']);
+
+        $offers = [];
+        foreach ($rows as $row) {
+            $from = $row['trade_from'];
+            $to = $row['trade_to'];
+            $type = TradeItemType::tryFrom($row['itemtype']);
+
+            $items = $type === TradeItemType::Cash
+                ? $this->resolveCashItemsFromMap($from, $to, $row['tradeofferid'], $seasonEndingYear, $cashMap)
+                : [$this->resolveTradeItemFromMaps($row['itemid'], $row['itemtype'], $from, $to, $playersMap, $picksMap)];
+
+            $missing = match (true) {
+                $type === null => ['unknown', "The {$from} send an item the site does not recognize to the {$to}."],
+                $type === TradeItemType::Player && !isset($playersMap[$row['itemid']]) => ['player', "The {$from} send a player who has left the league to the {$to}."],
+                $type === TradeItemType::DraftPick && !isset($picksMap[$row['itemid']]) => ['pick', "The {$from} send a draft pick that was used or replaced to the {$to}."],
+                $items === [] => ['cash', "The {$from} send cash to the {$to}, but the site has no record of the amount."],
+                default => null,
+            };
+            if ($missing !== null) {
+                $items = [['type' => $missing[0], 'description' => $missing[1], 'notes' => null, 'from' => $from, 'to' => $to]];
+            }
+
+            $offers[$row['tradeofferid']] = [...($offers[$row['tradeofferid']] ?? []), ...$items];
+        }
+
+        return $offers;
     }
 
     /**
@@ -181,15 +222,16 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
      * Collect de-duplicated batch-preload ids from rows that involve the user team
      *
      * @param list<TradeInfoRow> $rows
+     * @param string|null $userTeam Null takes every row
      * @return array{players: list<int>, picks: list<int>, offers: list<int>}
      */
-    private function collectBatchIds(array $rows, string $userTeam): array
+    private function collectBatchIds(array $rows, ?string $userTeam): array
     {
         $playerIds = [];
         $pickIds = [];
         $offerIds = [];
         foreach ($rows as $row) {
-            if (!$this->isInvolved($row, $userTeam)) {
+            if ($userTeam !== null && !$this->isInvolved($row, $userTeam)) {
                 continue;
             }
             if ($row['itemtype'] === TradeItemType::Player->value) {

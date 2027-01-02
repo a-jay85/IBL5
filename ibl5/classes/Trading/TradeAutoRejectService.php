@@ -21,6 +21,8 @@ use Trading\Contracts\TradeOfferRepositoryInterface;
  * @see TradeAutoRejectServiceInterface For method contracts
  *
  * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
+ * @phpstan-import-type TradeItemLine from \Trading\Contracts\TradeOfferGrouperInterface
+ * @phpstan-import-type DeadOffer from DeadTradeOfferFinderInterface
  * @phpstan-import-type TradeCashRow from \Trading\Contracts\TradeCashRepositoryInterface
  */
 class TradeAutoRejectService implements TradeAutoRejectServiceInterface
@@ -52,11 +54,17 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
             \Discord\Discord::sendDM($discordId, $message);
         };
 
+        $assetRepository = new TradeAssetRepository($db);
+        $cashRepository = new TradeCashRepository($db);
+
         return new self(
             new TradeOfferRepository($db),
             new DeadTradeOfferFinder(
-                new TradeAssetRepository($db),
+                $assetRepository,
                 $teamIdentityRepository,
+                $cashRepository,
+                new TradeOfferGrouper($assetRepository, $cashRepository),
+                static fn (): int => \Season\SharedSeason::get($db)->endingYear,
             ),
             new TradeNoteRepository($db),
             $teamIdentityRepository,
@@ -71,40 +79,51 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
      */
     public function rejectIfDead(int $offerId): ?array
     {
+        return $this->reject($offerId, $this->finder->findDead(...));
+    }
+
+    /**
+     * @see TradeAutoRejectServiceInterface::rejectAfterFailedAccept()
+     */
+    public function rejectAfterFailedAccept(int $offerId): ?array
+    {
+        return $this->reject($offerId, $this->finder->findUnprocessable(...));
+    }
+
+    /**
+     * @param \Closure(list<TradeInfoRow>): array<int, DeadOffer> $find
+     * @return list<string>|null
+     */
+    private function reject(int $offerId, \Closure $find): ?array
+    {
         $rows = [];
         $cash = [];
-        $reasons = [];
-        $notes = [];
+        $dead = null;
         $removed = $this->offerRepository->autoRejectOffer(
             $offerId,
-            function (array $lockedRows, array $lockedCash) use ($offerId, &$rows, &$cash, &$reasons, &$notes): ?array {
-                $dead = $this->finder->findDead($lockedRows)[$offerId] ?? null;
-                if ($dead === null) {
-                    return null;
-                }
+            function (array $lockedRows, array $lockedCash) use ($offerId, $find, &$rows, &$cash, &$dead): ?array {
                 $rows = $lockedRows;
                 $cash = $lockedCash;
-                $reasons = $dead['reasons'];
-                $notes = $dead['notes'];
+                $dead = $find($lockedRows)[$offerId] ?? null;
 
-                return $notes;
+                return $dead;
             }
         );
 
-        if (!$removed) {
+        if (!$removed || $dead === null) {
             return null;
         }
 
         // The full rows and cash amounts let an admin re-enter the offer by hand.
         $this->auditLogger->info('trade_offer_auto_rejected', [
             'offer_id' => $offerId,
-            'reasons' => $reasons,
+            'reasons' => $dead['reasons'],
             'rows' => $rows,
             'cash' => $cash,
         ]);
-        $this->sendMessages($notes);
+        $this->sendMessages($offerId, $dead['notes'], $dead['items']);
 
-        return $reasons;
+        return $dead['reasons'];
     }
 
     /**
@@ -147,7 +166,7 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
         $notes = $this->noteRepository->getNotesForTeam($teamId);
         foreach ($dead as $offerId => $offer) {
             if (isset($offer['notes'][$teamId])) {
-                $notes[$offerId] ??= $offer['notes'][$teamId];
+                $notes[$offerId] ??= ['note' => $offer['notes'][$teamId], 'items' => $offer['items']];
             }
         }
         krsort($notes);
@@ -195,14 +214,19 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
 
     /**
      * @param array<int, string> $notes Note text keyed by team id
+     * @param list<TradeItemLine> $items
      */
-    private function sendMessages(array $notes): void
+    private function sendMessages(int $offerId, array $notes, array $items): void
     {
+        // A message has no card heading, so it names the offer here. The saved note leaves
+        // the line out, because the card would show it twice.
+        $heading = "Trade Offer #{$offerId}";
+        $offerLines = ['The offer was:', ...array_column($items, 'description')];
         foreach ($notes as $teamId => $note) {
             $teamName = '';
             try {
                 $teamName = $this->teamIdentityRepository->getTeamnameFromTeamID($teamId) ?? '';
-                ($this->notify)($teamName, TradeDiscordText::fit(explode("\n", $note), "\n"));
+                ($this->notify)($teamName, TradeDiscordText::fit([$heading, ...explode("\n", $note), ...$offerLines], "\n"));
             } catch (\Throwable $e) {
                 $this->tradeLogger->error('Auto-reject message failed', ['team' => $teamName, 'exception' => $e]);
             }

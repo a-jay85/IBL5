@@ -111,7 +111,7 @@ class TradeDeclineController implements ControllerInterface
         // No GM may decline a dead offer. The note replaces the decline message.
         $reasons = $this->autoReject->rejectIfDead($offerId);
         if ($reasons !== null) {
-            $responder->error(409, 'trade_auto_rejected', 'This trade offer was called off. ' . \Trading\TradeDiscordText::fit($reasons, ' '));
+            $responder->error(409, 'trade_auto_rejected', \Trading\TradeDiscordText::calledOff($reasons));
             return;
         }
 

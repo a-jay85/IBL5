@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Trading;
 
 use League\League;
+use Monolog\Handler\TestHandler;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Repositories\Contracts\SalaryCapRepositoryInterface;
@@ -43,6 +44,7 @@ class TradeExecutionServiceTest extends TestCase
         } else {
             putenv('E2E_TESTING=' . $this->savedE2eTesting);
         }
+        \Logging\LoggerFactory::reset();
         parent::tearDown();
     }
 
@@ -58,9 +60,12 @@ class TradeExecutionServiceTest extends TestCase
         ?Season $season = null,
         ?TeamIdentityRepositoryInterface $teamIdentity = null,
         ?\Trading\Contracts\TradeAutoRejectServiceInterface $autoReject = null,
+        ?TradeOfferRepositoryInterface $offerRepo = null,
     ): TradeExecutionService {
-        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
-        $offerRepo->method('getTradesByOfferId')->willReturn($tradeRows);
+        if ($offerRepo === null) {
+            $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+            $offerRepo->method('getTradesByOfferId')->willReturn($tradeRows);
+        }
 
         if ($teamIdentity === null) {
             $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
@@ -572,7 +577,7 @@ class TradeExecutionServiceTest extends TestCase
         self::assertSame(
             [
                 'success' => false,
-                'errors' => ['This trade names a team that does not exist: "Old Stars". The team may have been renamed after the offer was made. On the website, Reject this offer to clear it. In Discord, press Decline.'],
+                'errors' => ['This trade names a team that does not exist: "Old Stars". The team may have been renamed after the offer was made.'],
             ],
             $service->validateAndExecute(1, 'Metros')
         );
@@ -1191,7 +1196,7 @@ class TradeExecutionServiceTest extends TestCase
         )->validateAndExecute(1, 'Metros');
 
         $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
-        $this->assertSame('The Stars put Al Ash on waivers.', $result['notice'] ?? null);
+        $this->assertSame(\Trading\TradeDiscordText::calledOff(['The Stars put Al Ash on waivers.']), $result['notice'] ?? null);
         $this->assertFalse($result['success']);
     }
 
@@ -1201,6 +1206,8 @@ class TradeExecutionServiceTest extends TestCase
         return [
             'asset not owned' => [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR],
             'draft pick unavailable' => [TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR],
+            'cash not recorded' => [TradeProcessorInterface::CASH_NOT_RECORDED_ERROR],
+            'item not processed' => [TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR],
         ];
     }
 
@@ -1213,7 +1220,8 @@ class TradeExecutionServiceTest extends TestCase
         $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
         $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
         $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->method('rejectIfDead')->willReturnOnConsecutiveCalls(null, ['gone']);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->method('rejectAfterFailedAccept')->willReturn(['gone']);
 
         $result = $this->buildService(
             [$this->playerRow(101, 'Stars', 'Metros')],
@@ -1223,7 +1231,7 @@ class TradeExecutionServiceTest extends TestCase
         )->validateAndExecute(1, 'Metros');
 
         $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
-        $this->assertSame('gone', $result['notice'] ?? null);
+        $this->assertSame(\Trading\TradeDiscordText::calledOff(['gone']), $result['notice'] ?? null);
     }
 
     /** The dead-offer check finds nothing wrong, so the offer stays and the GM sees the error. */
@@ -1236,7 +1244,8 @@ class TradeExecutionServiceTest extends TestCase
         $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
         $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
         $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->expects($this->exactly(2))->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->once())->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->once())->method('rejectAfterFailedAccept')->willReturn(null);
         $autoReject->expects($this->never())->method('sweep');
 
         $result = $this->buildService(
@@ -1247,6 +1256,179 @@ class TradeExecutionServiceTest extends TestCase
         )->validateAndExecute(1, 'Metros');
 
         $this->assertSame(['success' => false, 'error' => $error], $result);
+    }
+
+    /** A lost connection or a deadlock says nothing about the offer, so the offer must stay. */
+    #[DataProvider('acceptEntryPoints')]
+    public function testAThrownFaultKeepsTheOfferAndAsksTheGmToTryAgain(bool $web): void
+    {
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->never())->method('rejectAfterFailedAccept');
+        $autoReject->expects($this->never())->method('sweep');
+        $service = $this->buildServiceWithProcessor(new \RuntimeException('Deadlock found'), $autoReject);
+
+        $result = $web ? $service->validateAndExecute(1, 'Metros') : $service->executeAuthorizedOffer(1);
+
+        $this->assertSame(['success' => false, 'error' => TradeExecutionService::TRY_AGAIN_ERROR], $result);
+    }
+
+    public function testAFaultInsideTheCallOffKeepsTheOfferToo(): void
+    {
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->method('rejectAfterFailedAccept')->willThrowException(new \RuntimeException('Lock wait timeout'));
+        $service = $this->buildServiceWithProcessor(
+            ['success' => false, 'error' => TradeProcessorInterface::CASH_NOT_RECORDED_ERROR],
+            $autoReject
+        );
+
+        $this->assertSame(
+            ['success' => false, 'error' => TradeExecutionService::TRY_AGAIN_ERROR],
+            $service->validateAndExecute(1, 'Metros')
+        );
+    }
+
+    public function testAssetErrorOnAnOfferThatEndedReportsTheOfferGone(): void
+    {
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->method('rejectAfterFailedAccept')->willReturn(null);
+
+        $result = $this->buildServiceWhoseOfferEndsDuringTheAccept(
+            ['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR],
+            $autoReject
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR], $result);
+    }
+
+    public function testAThrownFaultIsLoggedWithItsOffer(): void
+    {
+        $handler = new TestHandler();
+        \Logging\LoggerFactory::forTesting($handler);
+        $fault = new \RuntimeException('Deadlock found');
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+
+        $this->buildServiceWithProcessor($fault, $autoReject)->validateAndExecute(1, 'Metros');
+
+        $records = $handler->getRecords();
+        $this->assertCount(1, $records);
+        $this->assertSame('trade', $records[0]->channel);
+        $this->assertSame('Trade accept failed on a fault', $records[0]->message);
+        $this->assertSame(['offer_id' => 1, 'exception' => $fault], $records[0]->context);
+    }
+
+    public function testAFaultAfterTheOfferEndedReportsTheOfferGone(): void
+    {
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+
+        $result = $this->buildServiceWhoseOfferEndsDuringTheAccept(new \RuntimeException('Deadlock found'), $autoReject)
+            ->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR], $result);
+    }
+
+    /**
+     * The offer has its rows until processTrade() runs, and none afterwards.
+     *
+     * @param \Throwable|array{success: bool, error?: string} $outcome What processTrade() throws or returns
+     */
+    private function buildServiceWhoseOfferEndsDuringTheAccept(
+        \Throwable|array $outcome,
+        \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject,
+    ): TradeExecutionService {
+        $rows = [$this->playerRow(101, 'Stars', 'Metros')];
+        $currentRows = $rows;
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturnCallback(
+            static function () use (&$currentRows): array {
+                return $currentRows;
+            }
+        );
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturnCallback(
+            static function () use (&$currentRows, $outcome): array {
+                $currentRows = [];
+                if ($outcome instanceof \Throwable) {
+                    throw $outcome;
+                }
+
+                return $outcome;
+            }
+        );
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        return $this->buildService(
+            $rows,
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+            offerRepo: $offerRepo,
+        );
+    }
+
+    /** A second accept waits on the lock and then finds the offer gone. */
+    #[DataProvider('goneOfferProvider')]
+    public function testOfferThatEndedDuringTheAcceptReportsHowItEnded(bool $web, bool $hasNote, string $expected): void
+    {
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->method('hasNote')->willReturn($hasNote);
+        $service = $this->buildServiceWithProcessor(
+            ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            $autoReject
+        );
+
+        $result = $web ? $service->validateAndExecute(1, 'Metros') : $service->executeAuthorizedOffer(1);
+
+        $this->assertSame(['success' => false, 'error' => $expected], $result);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function acceptEntryPoints(): array
+    {
+        return ['web' => [true], 'api and discord' => [false]];
+    }
+
+    /** @return array<string, array{bool, bool, string}> */
+    public static function goneOfferProvider(): array
+    {
+        return [
+            'web, called off' => [true, true, TradeExecutionService::OFFER_AUTO_REJECTED_ERROR],
+            'web, accepted or declined' => [true, false, TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            'api, called off' => [false, true, TradeExecutionService::OFFER_AUTO_REJECTED_ERROR],
+            'api, accepted or declined' => [false, false, TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+        ];
+    }
+
+    /**
+     * @param \Throwable|array{success: bool, error?: string} $outcome What processTrade() throws or returns
+     */
+    private function buildServiceWithProcessor(
+        \Throwable|array $outcome,
+        \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject,
+    ): TradeExecutionService {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        if ($outcome instanceof \Throwable) {
+            $processor->method('processTrade')->willThrowException($outcome);
+        } else {
+            $processor->method('processTrade')->willReturn($outcome);
+        }
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        return $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        );
     }
 
     public function testStaleAcceptOnAnAlreadyRejectedOfferReportsTheNote(): void

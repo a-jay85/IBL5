@@ -735,4 +735,79 @@ class TradeOfferGrouperTest extends TestCase
         $this->assertSame('BA9653', $preview['toColor2']);
         $this->assertSame(2025, $preview['seasonEndingYear']);
     }
+
+    /** The card of a called-off offer must show every row, even one the site can no longer look up. */
+    public function testDescribeItemsGivesEveryRowALine(): void
+    {
+        $assets = self::createStub(TradeAssetRepositoryInterface::class);
+        $assets->method('getPlayersByIds')->willReturn([]);
+        $assets->method('getDraftPicksByIds')->willReturn([]);
+        $cash = self::createStub(TradeCashRepositoryInterface::class);
+        $cash->method('getCashTransactionsByOfferIds')->willReturn([
+            '7:Celtics' => ['salary_yr1' => 150, 'salary_yr2' => 0, 'salary_yr3' => 75, 'salary_yr4' => null, 'salary_yr5' => null, 'salary_yr6' => null],
+        ]);
+
+        $items = (new TradeOfferGrouper($assets, $cash))->describeItems([
+            $this->makeRow(7, 10, '1', 'Lakers', 'Celtics'),
+            $this->makeRow(7, 11, '0', 'Lakers', 'Celtics'),
+            $this->makeRow(7, 1, 'cash', 'Lakers', 'Celtics'),
+            $this->makeRow(7, 2, 'cash', 'Celtics', 'Lakers'),
+            $this->makeRow(8, 12, '9', 'Celtics', 'Lakers'),
+        ], 2026);
+
+        $this->assertSame([
+            'The Lakers send a player who has left the league to the Celtics.',
+            'The Lakers send a draft pick that was used or replaced to the Celtics.',
+            'The Lakers send cash to the Celtics, but the site has no record of the amount.',
+            'The Celtics send 150 in cash to the Lakers for 2025-2026.',
+            'The Celtics send 75 in cash to the Lakers for 2027-2028.',
+        ], array_column($items[7], 'description'));
+        $this->assertSame(['The Celtics send an item the site does not recognize to the Lakers.'], array_column($items[8], 'description'));
+    }
+
+    public function testDescribeItemsDescribesAnItemItCanStillLookUp(): void
+    {
+        $assets = self::createStub(TradeAssetRepositoryInterface::class);
+        $assets->method('getPlayersByIds')->willReturn([]);
+        $assets->method('getDraftPicksByIds')->willReturn([
+            11 => ['teampick' => 'Heat', 'year' => 2027, 'round' => 1, 'notes' => 'Top 3'],
+        ]);
+        $cash = self::createStub(TradeCashRepositoryInterface::class);
+        $cash->method('getCashTransactionsByOfferIds')->willReturn([]);
+
+        $items = (new TradeOfferGrouper($assets, $cash))->describeItems([$this->makeRow(7, 11, '0', 'Lakers', 'Celtics')], 2026);
+
+        $this->assertSame(
+            'The Lakers send the Heat 2027 Round 1 draft pick to the Celtics.',
+            $items[7][0]['description']
+        );
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('missingItems')]
+    public function testDescribeItemsLineForAMissingItem(string $itemType, string $type, string $description): void
+    {
+        $assets = self::createStub(TradeAssetRepositoryInterface::class);
+        $assets->method('getPlayersByIds')->willReturn([]);
+        $assets->method('getDraftPicksByIds')->willReturn([]);
+        $cash = self::createStub(TradeCashRepositoryInterface::class);
+        $cash->method('getCashTransactionsByOfferIds')->willReturn([]);
+
+        $items = (new TradeOfferGrouper($assets, $cash))->describeItems([$this->makeRow(7, 10, $itemType, 'Lakers', 'Celtics')], 2026);
+
+        $this->assertSame(
+            [7 => [['type' => $type, 'description' => $description, 'notes' => null, 'from' => 'Lakers', 'to' => 'Celtics']]],
+            $items
+        );
+    }
+
+    /** @return array<string, array{string, string, string}> */
+    public static function missingItems(): array
+    {
+        return [
+            'unknown type' => ['9', 'unknown', 'The Lakers send an item the site does not recognize to the Celtics.'],
+            'player' => ['1', 'player', 'The Lakers send a player who has left the league to the Celtics.'],
+            'pick' => ['0', 'pick', 'The Lakers send a draft pick that was used or replaced to the Celtics.'],
+            'cash' => ['cash', 'cash', 'The Lakers send cash to the Celtics, but the site has no record of the amount.'],
+        ];
+    }
 }

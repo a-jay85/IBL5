@@ -141,6 +141,11 @@ def pushes(text):
     return GIT_PUSH.findall(GLOBAL_OPTS.sub("git push", text))
 
 
+# A git command that moves the branch, makes a commit or drops one.
+MOVES_BRANCH = re.compile(r"\bgit(?:\s+-[Cc]\s+\S+|\s+--?[a-z][\w-]*(?:=\S+)?)*\s+"
+                          r"(?:rebase|reset|merge|pull|checkout|switch|commit|cherry-pick)(?![\w-])")
+
+
 class Frame:
     def __init__(self, kind, state):
         self.kind = kind
@@ -177,6 +182,7 @@ class Cmd:
         self.groups = groups
         self.stale = False      # says nothing about master: a local diff while a commit waits for
                                 # its push, or a push that leaves master alone
+        self.specs = []         # the refspecs of a push, with the known values of a variable in place of its name
         self.lost = False       # a nonzero exit whose status cannot fail the step
         self.beside = []        # what `words` leaves out: redirect targets and leading `NAME=value`
         self.after = []         # (names, stand-in command) for each assignment before the next command
@@ -612,7 +618,7 @@ class Reader:
     def assignment(self, node):
         """(the text before the value, the value)"""
         if node.get("Array") or node.get("Index"):
-            return self.source(node), None
+            return self.followed(node), None
         if node.get("Naked"):
             return ("", node["Value"]) if node.get("Value") else (node["Name"]["Value"], None)
         return node["Name"]["Value"] + ("+=" if node.get("Append") else "="), node.get("Value")
@@ -642,7 +648,9 @@ class Reader:
             for part in top.get("Parts") or [] if quoted else [top]:
                 if part["Type"] == "CmdSubst":
                     subs.append(part)
-                    if pushes(self.inner(part)) or (head.endswith("=") and len(out) == 1 and not quoted):
+                    inner = self.inner(part)
+                    if pushes(inner) or MOVES_BRANCH.search(inner) \
+                            or (head.endswith("=") and len(out) == 1 and not quoted):
                         out.append(part)
                         continue
                 out.append(self.text_in(part, quoted))
@@ -666,6 +674,14 @@ class Reader:
     def source(self, node):
         return self.script.plain(node["Pos"]["Offset"], node["End"]["Offset"])
 
+    def followed(self, node):
+        """The source of a part whose commands the gate does not read, so it may not change the branch."""
+        text = self.source(node)
+        inner = re.search(r"\$\(|`", text)
+        if inner and MOVES_BRANCH.search(text, inner.end()):
+            raise Unreadable("a git command that changes the branch runs inside a word the gate cannot read")
+        return text
+
     def text_of(self, word):
         """The value of a word, with each expansion as it is written."""
         return self.script.restore("".join(
@@ -679,7 +695,8 @@ class Reader:
         if kind == "SglQuoted":
             value = part.get("Value", "")
             return shell_words.ansi_decode(value) if part.get("Dollar") else value
-        return "$(%s)" % self.inner(part) if kind == "CmdSubst" else self.source(part)
+        text = self.followed(part)
+        return "$(%s)" % self.inner(part) if kind == "CmdSubst" else text
 
 
 def git_args(words):
@@ -966,6 +983,20 @@ def branch_name(ref):
     return re.sub(r"^(?:refs/)?heads/", "", ref)
 
 
+def expand_spec(spec, values):
+    """The refspecs that `spec` can stand for, when it is one variable with known values."""
+    var = re.fullmatch(r"(\+?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?[-=](.*))?\})", spec)
+    name = var and (var[2] or var[3])
+    held = [part for value in values.get(name) or [] for part in value.split()] if var else []
+    if var and var[4]:
+        held.append(var[4])
+    if not held:
+        return [spec]
+    rest = {key: v for key, v in values.items() if key != name}
+    # The name stays too: what it holds may come from a place the gate does not see.
+    return [spec] + [var[1] + one for part in held for one in expand_spec(part, rest)]
+
+
 def may_be_master(dst, values):
     dst = branch_name(dst)
     if dst.startswith("refs/"):
@@ -1204,8 +1235,8 @@ def ref_may_be_master(job, step, moved, ref):
     return not (ref and "$" not in ref)
 
 
-def reaches_master(job, step, args, values, moved):
-    opts, specs = split_push(args)
+def reaches_master(job, step, args, specs, values, moved):
+    opts = split_push(args)[0]
     dry = [o for o in opts if o == "--no-dry-run" or DRY_RUN.fullmatch(o)]
     if dry and dry[-1] != "--no-dry-run":
         return False                           # it sends nothing
@@ -2013,6 +2044,14 @@ def names_files(args):
     return "--" in args[:-1] or (len(named) > 1 and not any(a in NEW_BRANCH for a in args))
 
 
+def from_variable(sub, args):
+    """True for a checkout of a commit that a variable names, which may be the tip."""
+    named = [a for a in args if not a.startswith("-")]
+    if any(a in NEW_BRANCH for a in args):
+        named = named[1:]                      # the first word names the branch
+    return sub in ("checkout", "switch") and len(named) == 1 and "$" in named[0]
+
+
 def starts_at_tip(job, cmds, i, step):
     """True when the commit is built on the branch tip, not on the run's own commit.
 
@@ -2029,7 +2068,7 @@ def starts_at_tip(job, cmds, i, step):
             return False
         # With a path, `checkout` and `reset` take files from the tip and leave HEAD where it is.
         files = sub in ("checkout", "reset") and names_files(args)
-        if sub == "pull" or (fetched and sub in ("reset", "checkout", "switch", "merge", "rebase") and not files):
+        if sub == "pull" or (fetched and not files and (onto_remote(sub, args) or from_variable(sub, args))):
             return any(git_args(x.words)[0] == "commit" for x in cmds[:i])
         fetched = fetched or sub == "fetch"
     return False
@@ -2358,7 +2397,7 @@ def judge_push(job, step, cmds, i, owned):
     tested = cmds[last].next == "&&" or bool(push.frames and push.frames[-1][1] == "cond") \
         or (bool(loop) and cmds[last].next == "||" and fails_after(cmds, last, next_attempt))
     # A push of the branch by name is still rejected in the middle of a rebase; `HEAD` has nothing left to send.
-    from_head = any(re.match(r"\+?(?:HEAD|@):", spec) for spec in split_push(args)[1])
+    from_head = any(re.match(r"\+?(?:HEAD|@):", spec) for spec in push.specs)
     stuck = stuck_rebase(cmds, i, scope, step) if from_head else None
     unhandled = ignores_conflict(cmds, i, scope, bool(loop), step) or stuck
     # A fetch alone leaves the branch where it was, so every attempt is rejected again.
@@ -2458,7 +2497,7 @@ def judge_push(job, step, cmds, i, owned):
                       "let a failed push fail the step: drop the pipe, `|| ...`, `set +e` or `continue-on-error`"))
 
     forced = any(a.startswith("--force") or a == "--mirror" or re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", a) for a in args) \
-        or any(spec.startswith("+") for spec in split_push(args)[1])
+        or any(spec.startswith("+") for spec in push.specs)
     if forced:
         found.append(("force", "force push to master", "drop the force option and the `+` refspec"))
 
@@ -2560,7 +2599,8 @@ def judge_step(job, step, text, values):
         if sub == "push":
             tree = tree_of(c.words)
             moved = branch_at(in_tree(cmds, tree)[:i], c.frames, step.moved_there if tree else step.moved, values)
-            lands_on_master[i] = reaches_master(job, step, args, values, moved)
+            c.specs = [one for spec in split_push(args)[1] for one in expand_spec(spec, values)]
+            lands_on_master[i] = reaches_master(job, step, args, c.specs, values, moved)
             c.stale = not lands_on_master[i]
     mark_stale(cmds, step.committed)
     mark_lost(cmds, step)

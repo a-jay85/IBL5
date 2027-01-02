@@ -678,6 +678,27 @@ printf '[broken\n' >> "$AUTOMOUSE_CLAIMS_REPO/.git/config"
 assert_eq "claim case 52: slug PR MERGED, unreadable git config → no-pr" \
     "$(evaluate_claim p52)" "unresolvable:alpha:no-pr"
 
+# Claim case 54 — a claim left by an abandoned attempt does not hide a merged PR on
+# the slug branch, when no claim names that branch and the PR is newer than the plan.
+setup_claims p54; claim_branch alpha-work alpha; make_gh_heads alpha=MERGED
+assert_eq "claim case 54: slug PR MERGED, abandoned claim without a PR → met" \
+    "$(evaluate_claim p54)" "met"
+make_gh_heads alpha=MERGED alpha-work=CLOSED
+assert_eq "claim case 54: slug PR MERGED, abandoned claim's PR CLOSED → met" \
+    "$(evaluate_claim p54)" "met"
+make_gh_heads alpha=MERGED alpha-work=OPEN
+assert_eq "claim case 54: slug PR MERGED, claimed PR OPEN → unmet" \
+    "$(evaluate_claim p54)" "unmet:alpha"
+rm "$TMP/stub/heads/alpha-work"; make_gh_heads "alpha=MERGED 1000"
+assert_eq "claim case 54: slug PR merged before the plan was written → no-pr" \
+    "$(evaluate_claim p54)" "unresolvable:alpha:no-pr"
+make_gh_heads alpha=CLOSED
+assert_eq "claim case 54: slug PR CLOSED, abandoned claim without a PR → no-pr" \
+    "$(evaluate_claim p54)" "unresolvable:alpha:no-pr"
+claim_branch alpha alpha; claim_branch alpha-2 alpha; make_gh_heads alpha=MERGED
+assert_eq "claim case 54: slug branch claimed, newest claim has no PR → no-pr" \
+    "$(evaluate_claim p54)" "unresolvable:alpha:no-pr"
+
 # Claim case 53 — BSD stat -L dates a broken symlink by the link itself. This stub
 # answers as BSD stat does: no -c option, and a time even for a broken link.
 setup_claims p53; claim_branch alpha-work alpha; make_gh_heads alpha-work=MERGED

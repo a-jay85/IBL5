@@ -164,7 +164,7 @@ branch_claimed_by_other() {
     [ "$owner" != "$3" ]
 }
 
-# claimed_plan_pr_state <gh> <repo root> <slug> <plan file>: print the PR state that decides
+# claimed_plan_pr_state <gh> <repo root> <slug> <plan file> <slug PR>: print the PR state that decides
 # for the branches claimed for this plan, or nothing when there is no PR or git
 # cannot read the claims. One plan can hold several claims, because a rebuild
 # claims a new branch and the old one keeps its record. An open PR on any of them
@@ -173,12 +173,16 @@ branch_claimed_by_other() {
 # branch-slug removes a branch's old record before it writes the new one. A PR that
 # ended before the plan file was written belongs to an older plan of the same name
 # and counts as no PR, and so does every ended PR when the file cannot be dated.
+# <slug PR> is what branch_pr_state printed for the slug's own branch. When no claim
+# names that branch, its merged PR still counts under the same date rule, because a
+# claim left by an abandoned attempt does not undo it. Only an open PR outranks it.
 # Returns 1 when gh fails, or answers an unknown state, for any claimed branch.
 claimed_plan_pr_state() {
-    local listed branches=() branch state="" open="" ended written=""
+    local listed branches=() branch state="" open="" ended written="" slug_pr=$5
     listed=$(claimed_plan_branches "${AUTOMOUSE_CLAIMS_REPO:-$2}" "$3.md") || return 0
     while IFS= read -r branch; do
         [ -z "$branch" ] || branches+=("$branch")
+        [ "$branch" != "$3" ] || slug_pr=""
     done <<< "$listed"
     [ "${#branches[@]}" -gt 0 ] || return 0
     # BSD stat -L dates a broken symlink by the link itself, so check the target.
@@ -198,6 +202,9 @@ claimed_plan_pr_state() {
             [ "$ended" -gt "$written" ] 2>/dev/null || state=""
         fi
     done
+    if [ "${slug_pr%% *}" = MERGED ] && [ "${slug_pr#* }" -gt "$written" ] 2>/dev/null; then
+        state=MERGED
+    fi
     [ -z "$open" ] || state=OPEN
     printf '%s\n' "$state"
 }
@@ -334,7 +341,7 @@ plan_depends_on_status() {
         # that name is gone once the plan is in done/. The automouseclaim record
         # in git config outlives both, so the branches it names are asked too. When
         # another plan claimed the slug's own branch, a PR there is not this plan's.
-        local slug_state="" claims=""
+        local slug_state="" slug_pr="" claims=""
         if ! branch_claimed_by_other "${AUTOMOUSE_CLAIMS_REPO:-$repo_root}" "$dep" "$dep" \
            && ! slug_state=$(branch_pr_state "$GH" "$repo_root" "$dep"); then
             printf 'unresolvable:%s:gh-error\n' "$dep"
@@ -342,14 +349,14 @@ plan_depends_on_status() {
         fi
         # An open PR on the slug's own branch decides alone. An ended one may belong
         # to an older plan of the same name, or to an earlier build of this one. It
-        # decides only when this plan is known to have claimed no branch.
+        # decides alone only when this plan is known to have claimed no branch.
         if [ "${slug_state%% *}" != OPEN ]; then
             claims=$(claimed_plan_branches "${AUTOMOUSE_CLAIMS_REPO:-$repo_root}" "$dep.md") \
                 || claims=unreadable
-            [ -z "$claims" ] || slug_state=""
+            [ -z "$claims" ] || { slug_pr=$slug_state; slug_state=""; }
         fi
         if [ -z "$slug_state" ] \
-           && ! slug_state=$(claimed_plan_pr_state "$GH" "$repo_root" "$dep" "$done_dir/$dep.md"); then
+           && ! slug_state=$(claimed_plan_pr_state "$GH" "$repo_root" "$dep" "$done_dir/$dep.md" "$slug_pr"); then
             printf 'unresolvable:%s:gh-error\n' "$dep"
             return 0
         fi

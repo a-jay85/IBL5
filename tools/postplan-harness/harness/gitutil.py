@@ -591,7 +591,7 @@ class PriorHeads:
     open: bool = True    # False: a sync finished on a checked head; HEAD can be trusted
 
 
-_prior_heads: dict[str, PriorHeads] = {}   # by real worktree path; the SIGTERM cleanup reads it
+_prior_heads: dict[str, PriorHeads] = {}   # by real worktree path
 
 
 def _prior_key(worktree) -> str:

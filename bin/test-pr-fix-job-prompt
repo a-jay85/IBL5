@@ -415,6 +415,44 @@ gen 101 --end split; followup_repo; echo 0 > "$FX/merged-count"; followup
 check "the block stops" test "$RC" -ne 0
 check "part 2 is untouched" test "$(git -C "$P2" rev-parse HEAD)" = "$OLD"
 check "nothing is fired" test ! -e "$FX/fired.log"
+
+# A second clone pushes a commit onto part 2 that this machine has never had.
+push_from_elsewhere() {
+  git clone -q -b plain-branch-part-2 "$FX/origin.git" "$FX/other" 2>/dev/null
+  echo theirs > "$FX/other/theirs"; git -C "$FX/other" add . && git -C "$FX/other" commit -qm theirs
+  git -C "$FX/other" push -q origin plain-branch-part-2
+  THEIRS=$(git -C "$FX/other" rev-parse HEAD)
+}
+remote_part_2() { git -C "$FX/origin.git" rev-parse plain-branch-part-2; }
+
+setup_case split_followup_keeps_a_commit_pushed_elsewhere
+gen 101 --end split; followup_repo; merge_part_1; echo 1 > "$FX/merged-count"; push_from_elsewhere; followup
+check "the block stops" test "$RC" -ne 0
+check "the pushed commit is still there" test "$(remote_part_2)" = "$THEIRS"
+check "part 2 is untouched" test "$(git -C "$P2" rev-parse HEAD)" = "$OLD"
+check "nothing is fired" test ! -e "$FX/fired.log"
+git -C "$P2" merge -q --ff-only origin/plain-branch-part-2; followup
+check "it works after a pull" is_rc 0
+check "the replayed branch carries the commit" test "$(git -C "$FX/origin.git" show plain-branch-part-2:theirs)" = theirs
+
+setup_case split_followup_runs_again_after_a_failed_push
+gen 101 --end split; followup_repo; merge_part_1; echo 1 > "$FX/merged-count"
+printf '#!/bin/sh\nexit 1\n' > "$FX/origin.git/hooks/pre-receive"; chmod +x "$FX/origin.git/hooks/pre-receive"; followup
+check "the refused push stops the block" test "$RC" -ne 0
+check "part 2 is already replayed" test "$(git -C "$P2" rev-parse HEAD)" != "$OLD"
+check "nothing is fired" test ! -e "$FX/fired.log"
+mv "$FX/origin.git/hooks/pre-receive" "$FX/origin.git/hooks/pre-receive.off"; followup
+check "the second run exits 0" is_rc 0
+check "the replayed branch is pushed" test "$(remote_part_2)" = "$(git -C "$P2" rev-parse HEAD)"
+
+setup_case split_followup_second_run_keeps_a_commit_pushed_elsewhere
+gen 101 --end split; followup_repo; merge_part_1; echo 1 > "$FX/merged-count"
+printf '#!/bin/sh\nexit 1\n' > "$FX/origin.git/hooks/pre-receive"; chmod +x "$FX/origin.git/hooks/pre-receive"; followup
+check "part 2 is already replayed" test "$(git -C "$P2" rev-parse HEAD)" != "$OLD"
+mv "$FX/origin.git/hooks/pre-receive" "$FX/origin.git/hooks/pre-receive.off"; push_from_elsewhere; followup
+check "the block stops" test "$RC" -ne 0
+check "the pushed commit is still there" test "$(remote_part_2)" = "$THEIRS"
+check "nothing is fired" test ! -e "$FX/fired.log"
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
 setup_case split_without_chores

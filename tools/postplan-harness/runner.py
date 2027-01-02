@@ -1374,7 +1374,7 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
             disarm=False, deleted_lease=lease)
     errors: list[str] = []
     # The ownership helpers fetch the live tip into the tracking ref before it is checked.
-    # A SIGTERM in that window must not list the tip's commits as this run's.
+    # Until then, keep the heads this run can vouch for.
     held = gitutil.hold_prior_heads(git.worktree, pre_head, lease, run_git=run_git)
     why = gitutil.owned_remote_tip(lease, pre_head, tip, git.worktree, run_git=run_git, errors=errors)
     if not why:
@@ -5410,7 +5410,7 @@ def _pushed_head(git, worktree, local_head) -> str:
 
 
 def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log) -> dict:
-    """Review the files the pushed CI-fix commits changed. Never raises.
+    """Review the files the pushed thread-rescue commits changed. Never raises.
 
     `commits` holds `_first_parent_commits` lines (`<short sha> <subject>`). No pushed
     commit means the PR's tree carries no unreviewed change. The unknown-list placeholder
@@ -5419,10 +5419,10 @@ def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log) -> 
     """
     if not commits:
         return {"files": [], "important": 0, "degraded": False,
-                "skipped": "no pushed ci-fix commits"}
+                "skipped": "no pushed thread-rescue commits"}
     try:
         if RED_CI_COMMITS_UNKNOWN in commits:
-            raise HarnessError("rescue-interdiff", "ci-fix commit list unavailable")
+            raise HarnessError("rescue-interdiff", "thread-rescue commit list unavailable")
         files: set[str] = set()
         for line in commits:
             sha = line.split()[0]

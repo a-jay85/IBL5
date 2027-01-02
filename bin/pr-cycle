@@ -889,7 +889,7 @@ _stage1_list() {
             fi
         fi
 
-        # A DIRTY or BLOCKED-CHECK bucket goes through _stage1_state_change, which picks the rescue.
+        # _stage1_state_change queues a DIRTY or BLOCKED-CHECK PR and records a DIRTY head. The rescue is picked later.
         _sl_bk="$(_precheck_bucket "$_sl_n")"
         case "$_sl_bk" in
             DIRTY|BLOCKED-CHECK)

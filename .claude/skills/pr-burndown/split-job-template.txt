@@ -15,16 +15,17 @@ Rules for PR #@@N@@ itself: never commit to, push, rebase or retarget its branch
 5. Prove nothing was lost before you push anything. The parts' file lists together must equal git diff --name-only --no-renames MB <headRefOid>, with no file twice. For each file, the added and removed lines in its part must equal those in the original. List each line that differs and why in the result. A difference you cannot explain means write "fail: <file> differs" and stop.
 6. Push every part branch with git push -u origin <branch>. Then fire only the parts based on <baseRefName>: in each of those worktrees, in order, run env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only. That opens the part's PR and gives it the normal review and merge checks. Never fire a part that is stacked on another part. Its PR would open against the parent part's branch and could merge into it, and the parent would be over the size cap again. A stacked part stays pushed with no PR until its parent has merged. If a run refuses, follow what it prints once. If it still refuses, leave that part pushed and name it in the result. Do not wait for the runs and never arm a part yourself.
 7. Comment on PR #@@N@@. The first line is "pr-burndown split: <M> parts (head <headRefOid>)". Then list each part branch, its size and what it holds, and say that the owner can close #@@N@@ once every part has merged, and not while any part still has no PR. If the body of #@@N@@ has "Closes" lines, name each issue and say that the last part's PR body still needs its line. A line in a commit body closes nothing.
-   For each part K stacked on another part J, add a paragraph that says part K has no PR yet and waits for part J. Put the block below under it, with J, K and every <...> filled in. <tip> is what git config --get branch.@@SLUG@@-part-K.iblBaseTip prints. Say that the block is for after part J's PR has merged into <baseRefName>, that it stops at once when that has not happened, and that a conflict means git rebase --abort and a fix by hand. Never run the block yourself.
+   For each part K stacked on another part J, add a paragraph that says part K has no PR yet and waits for part J. Put the block below under it, with J, K and every <...> filled in. <tip> is what git config --get branch.@@SLUG@@-part-K.iblBaseTip prints. Say that the block is for after part J's PR has merged into <baseRefName>, that it stops at once when that has not happened, that it also stops when the pushed part K has a commit this machine never had, which means git pull in that worktree and a second run, and that a conflict means git rebase --abort and a fix by hand. Never run the block yourself.
 ```bash
 cd /Users/ajaynicolas/GitHub/IBL5 \
   && [ "$(gh pr list -R a-jay85/IBL5 --head @@SLUG@@-part-J --base <baseRefName> --state merged --json number --jq length)" -ge 1 ] \
   && { [ -d ../IBL5-worktrees/@@SLUG@@-part-K ] || bin/wt-new --existing @@SLUG@@-part-K; } \
   && cd ../IBL5-worktrees/@@SLUG@@-part-K && git fetch origin <baseRefName> @@SLUG@@-part-K \
+  && { git merge-base --is-ancestor origin/@@SLUG@@-part-K @@SLUG@@-part-K || git merge-base --is-ancestor origin/<baseRefName> @@SLUG@@-part-K; } \
   && git rebase --onto origin/<baseRefName> "$(git config --get branch.@@SLUG@@-part-K.iblBaseTip || echo <tip>)" @@SLUG@@-part-K \
   && git config branch.@@SLUG@@-part-K.iblBase <baseRefName> \
   && git config branch.@@SLUG@@-part-K.iblBaseTip "$(git rev-parse origin/<baseRefName>)" \
-  && git push --force-with-lease="refs/heads/@@SLUG@@-part-K:$(git rev-parse origin/@@SLUG@@-part-K)" origin HEAD:refs/heads/@@SLUG@@-part-K \
+  && git push --force-with-lease=refs/heads/@@SLUG@@-part-K --force-if-includes origin HEAD:refs/heads/@@SLUG@@-part-K \
   && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only
 ```
 Notes from the session that launched this job:

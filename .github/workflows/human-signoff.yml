@@ -50,7 +50,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # applies after merge. The verdict is a commit status named `human-signoff` on
 # the PR head, because a run started this way belongs to master's tip. The
 # evaluate job posts it when the verdict needs no write (pass, hold, keep). The
-# post-status job posts it after the write job for record and drop, or when
+# post-status job posts it after its write step for record and drop, or when
 # evaluate's runner died (backlog#2990). The stub's run title carries the event action and
 # label. The gate trusts it only when the run came from the stub's path and the
 # head's stub blob equals master's. A PR that edits the stub holds for a human
@@ -64,7 +64,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # The hand re-run is `gh workflow run human-signoff.yml -f pr_number=N` from master.
 # A PR workflow that posts its own `human-signoff` context is tracked in backlog#1958.
 #
-# The `needs-a-human-label` job mirrors the gate's verdict onto the PR as the
+# The post-status job mirrors the gate's verdict onto the PR as the
 # `needs-a-human` label: added while the gate is red, removed once it passes.
 # It is a separate job so the gate job gets no issue or pull request write. The
 # gate job writes only commit statuses. Labels applied with GITHUB_TOKEN do not start new workflow runs,
@@ -74,11 +74,11 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # job fetches the PR head as git objects into the master checkout and computes
 # the patch-id of origin/<base>...<head> there. No job has a PR-head working tree.
 # When the event is the label being applied, the gate passes and the
-# human-approved-fingerprint job records that id in a github-actions[bot]
+# write step of the post-status job records that id in a github-actions[bot]
 # comment. On every other event for a UI PR holding the label, the gate
 # compares the current id with the newest bot record. A mismatch, a missing
 # record, or any error reds the gate in the same run (so auto-merge cannot
-# complete first), and the write job removes the label and comments why.
+# complete first), and the write step removes the label and comments why.
 #
 # The only skip is for a label event other than human-approved. mark-pending
 # decides it before pending is posted, and then no later job runs, so the verdict
@@ -105,13 +105,14 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # stale older record (ADR-0062 Update 2026-11-08), while that label event is at
 # or after the newest bot marker re-reads comments for up to
 # HS_AWAIT_ATTEMPTS x HS_AWAIT_SLEEP seconds, and only a matching bot record
-# keeps the label. The write job skips a record that a newer approval or a
+# keeps the label. The write step skips a record that a newer approval or a
 # newer revoke supersedes.
-# A drop re-reads the PR in the write job before it revokes. It holds the
-# revoke when a matching record now exists, or, for drop missing, while
-# another run for this PR title that started after the label is unfinished.
-# A held drop posts no status: post-status waits for the write job and posts
-# nothing, so the approving run's status stands (backlog#2157).
+# A drop re-reads the PR in the write step before it revokes. It holds the
+# revoke when the live head is no longer the head it judged (backlog#3039),
+# when a matching record now exists, or, for drop missing, while another run
+# for this PR title that started after the label is unfinished. A held drop
+# posts no status and leaves the needs-a-human label alone. The approving run
+# or the newer head's own run posts the status (backlog#2157).
 # The approving run posts only on its own head. When its record lands after
 # the head moved, post-status re-reads the live head and dispatches this gate
 # for the newer head, which then reads the record and gets a status (backlog#2250).
@@ -608,218 +609,54 @@ jobs:
             echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
           fi
 
-  # Posts record and drop verdicts after the write job, and posts for an evaluate job
-  # whose runner died. Every other verdict is already on the head by now.
+  # The one job that writes after the verdict (backlog#3039). It records or revokes the
+  # approval, posts the record and drop verdicts and the one for an evaluate job whose
+  # runner died, syncs the needs-a-human label and re-settles the head. Every other
+  # verdict is already on the head by now. It has no PR-head tree and no PR-head objects.
+  # Evaluate fetches those, so it stays a separate job with no issue or PR write.
   post-status:
     name: human-signoff status
-    needs: [mark-pending, human-signoff, human-approved-fingerprint]
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}
+    needs: [mark-pending, human-signoff]
+    # The union of the conditions of the three jobs this one replaced. Each step below
+    # keeps its old job's condition.
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && ((needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged') || (needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '') || ((needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')))) }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    # A job-level block zeroes every scope it omits. The settle steps below read
-    # checks, runs, the PR and its issue comments (the review gate), and
-    # --line-dispatch needs actions: write, the same grants all-checks-settled.yml
-    # holds.
+    timeout-minutes: 10
+    # A job-level block zeroes every scope it omits. The write step posts a comment and
+    # removes a label, and the label step adds or removes one. The settle step reads
+    # checks, runs, the PR and its issue comments (the review gate). --line-dispatch
+    # and the newer-head dispatch start workflows, and the drop-hold check lists runs.
     permissions:
       contents: read
       statuses: write
-      pull-requests: read
-      issues: read
+      pull-requests: write
+      issues: write
       actions: write
       checks: read
     steps:
-      - name: Post the verdict on the PR head
-        if: ${{ needs.human-signoff.outputs.poster != 'evaluate' }}
-        env:
-          POSTER: ${{ needs.human-signoff.outputs.poster }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
-          STATE: ${{ needs.human-signoff.outputs.state }}
-          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
-          PR: ${{ needs.human-signoff.outputs.pr }}
-          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
-          if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head's status. Posting nothing."; exit 0; fi
-          # No poster name means evaluate's runner died. Post for it, unless its own
-          # verdict already reached the head. A failed read posts (red, fail closed).
-          if [ -z "${POSTER:-}" ]; then
-            MINE=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/status?per_page=100" \
-              --jq '[.statuses[] | select(.context == "human-signoff" and .state != "pending" and .target_url == env.RUN_URL)] | length') || MINE=0
-            if [[ "$MINE" =~ ^[1-9][0-9]*$ ]]; then echo "Evaluate already posted this run's verdict; posting nothing."; exit 0; fi
-          fi
-          case "$STATE" in success|failure) ;; *) STATE=error ;; esac
-          # Only the evaluate job has a group, so an older run can finish after the
-          # owner removed human-approved, and its success would replace the newer
-          # run's status. keep and record rest on that label, so their success needs
-          # it still on the PR.
-          case "$STATE:$VERDICT" in
-            success:keep|success:record)
-              LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'any(.labels[]; .name == "human-approved")') || LIVE=unknown
-              if [ "$LIVE" != true ]; then
-                echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
-                exit 0
-              fi ;;
-          esac
-          if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
-            -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
-            echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
-          fi
-      # All checks settled no longer hears this gate finish: this run belongs to
-      # master's tip, so the aggregator's workflow_run trigger never sees it.
-      # Re-settle the PR head here. The script comes from master's tip (the
-      # default ref), never the PR head, because this job holds write grants.
-      - name: Checkout master (for bin/settle-pr-status and bin/check-pr-checks-green)
-        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Re-settle All checks settled on the PR head
-        # Keep --self, --anchor and --ignore equal to all-checks-settled.yml
-        # (bin/test-human-signoff-classifier pins them), so both writers of the
-        # context reach the same verdict.
-        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}
-          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
-          PR: ${{ needs.human-signoff.outputs.pr }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
-          OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}
-        run: |
-          set -euo pipefail
-          # A Dependabot-triggered run has a read-only token, so this write can
-          # fail. A failed job here would put a red check on master's tip, so
-          # warn and go on, like the verdict post above.
-          # human-signoff is in --ignore, so its verdict never changes All checks
-          # settled and the script's change test never fires. A success verdict
-          # forces the merge-line dispatch instead (backlog#1990).
-          line_force=()
-          if [ "$SIGNOFF_STATE" = success ]; then line_force=(--line-dispatch-force); fi
-          if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA" \
-            --context='All checks settled' --target-url="$RUN_URL" \
-            --line-dispatch=update-behind-prs.yml \
-            "${line_force[@]}" \
-            --self='Aggregate check status,All checks settled' \
-            --anchor='Tests and Analysis,E2E Tests,Meta checks,Infection PHP (per-PR diff)' \
-            --ignore='human-signoff,needs-a-human label,human-approved fingerprint,auto-mergeable label,Enable auto-merge,notify-merge-digest,notify-fixed,Dispatch hotfix pass,Infection PHP,Plan mutation shards,Mutation coverage,Aggregate MSI,Infection PHP s01,Infection PHP s02,Infection PHP s03,Infection PHP s04,Infection PHP s05,Infection PHP s06,Infection PHP s07,Infection PHP s08,Infection PHP s09,Infection PHP s10,Notify Mutation Failure'
-          then
-            echo "::warning::Could not re-settle All checks settled on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run all-checks-settled.yml -f pr_number=${PR:-N}"
-          fi
-      # A drop on a newer head can hold its revoke and post no status, while this
-      # run posts only on its own head (backlog#2250). With the record on the PR,
-      # re-read the live head; when it moved, dispatch the gate for it. That run
-      # reads this record and posts the newer head's status. Only a workflow_run
-      # run with a posted record dispatches: a dispatch never runs before the
-      # record exists (a dispatch run never defers its drop), and a dispatched
-      # run never dispatches again. head_sha lets the settle sweep count it.
-      - name: Dispatch the gate for a newer head after a record
-        if: ${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
-          PR: ${{ needs.human-signoff.outputs.pr }}
-        run: |
-          # Every failure warns and exits 0. The head then stays pending and the
-          # all-checks-settled sweep re-runs the gate after 120 minutes, as before.
-          if ! source bin/lib/human-signoff-classifier.sh 2>/dev/null || ! declare -F hs_moved_head >/dev/null; then
-            echo "::warning::base lib has no hs_moved_head; no newer-head dispatch"; exit 0
-          fi
-          if ! hs_pr_number_ok "$PR"; then echo "::warning::no usable PR number; no newer-head dispatch"; exit 0; fi
-          # Newer-head dispatch point (backlog#2250).
-          LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha') || { echo "::warning::could not re-read PR #$PR; no newer-head dispatch. Run: gh workflow run human-signoff.yml -f pr_number=$PR"; exit 0; }
-          if ! NEW_HEAD=$(hs_moved_head "$HEAD_SHA" "$LIVE"); then
-            echo "PR #$PR head is still $HEAD_SHA (live read: '$LIVE'); no dispatch"; exit 0
-          fi
-          if gh workflow run human-signoff.yml --repo "$GH_REPO" --ref master -f pr_number="$PR" -f head_sha="$NEW_HEAD"; then
-            echo "Head moved from $HEAD_SHA to $NEW_HEAD after the record; dispatched the gate for it"
-          else
-            echo "::warning::Could not dispatch human-signoff for $NEW_HEAD (a Dependabot-triggered run has a read-only token). The all-checks-settled sweep re-runs it after 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=$PR"
-          fi
-
-  needs-a-human-label:
-    name: needs-a-human label
-    needs: [human-signoff, human-approved-fingerprint]
-    # Runs once the gate mapped a state. A cancelled gate was superseded by a
-    # newer run, which owns the label instead.
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
-    runs-on: ubuntu-26.04
-    permissions:
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Sync the needs-a-human label with the gate result
-        # The label is advisory. A label API error must never add a red check
-        # that bin/lib/pr-armable.sh condition (15) would read as a CI failure.
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ needs.human-signoff.outputs.pr }}
-          RESULT: ${{ needs.human-signoff.outputs.state }}
-          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
-          LABELS: ${{ needs.human-signoff.outputs.labels }}
-          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}
-        run: |
-          set -euo pipefail
-          # The head moved during the gate's wait. The newer head's run owns the label.
-          if [ "$VERDICT" = "superseded" ]; then
-            echo "Gate superseded by a newer head; label left alone"
-            exit 0
-          fi
-          if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run owns the label"; exit 0; fi
-          if [ "$RESULT" = "failure" ]; then
-            # Create the label on first use; a no-op once it exists.
-            gh label create needs-a-human --color D93F0B \
-              --description "Blocked on the human-signoff check; a maintainer must inspect it and apply human-approved" \
-              2>/dev/null || true
-            gh api --method POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=needs-a-human' >/dev/null \
-              || echo "::warning::Could not add needs-a-human to PR #$PR (a Dependabot-triggered run has a read-only token)"
-          elif case ",$LABELS," in *,needs-a-human,*) true ;; *) false ;; esac; then
-            gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/needs-a-human" >/dev/null \
-              || echo "::warning::Could not remove needs-a-human from PR #$PR (a Dependabot-triggered run has a read-only token)"
-          fi
-
-  human-approved-fingerprint:
-    name: human-approved fingerprint
-    needs: human-signoff
-    # Runs only when the gate asked for a write: record on approval (also from a stale head), or drop.
-    # A cancelled gate was superseded by a newer run, which owns the write.
-    # !cancelled() so a cancelled run skips this job even if its gate finished.
-    if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-      # Lists human-signoff runs for the drop-hold check.
-      actions: read
-    outputs:
-      held: ${{ steps.write.outputs.held }}
-      recorded: ${{ steps.write.outputs.recorded }}
-    steps:
-      # The record guard and the drop-hold check read the lib. A failed checkout
-      # makes the record guard skip and the drop revoke as before. The lib comes
-      # from master's tip (the default ref): this job holds a write token.
+      # The record guard, the drop-hold check, the settle step and the dispatch step
+      # read master's files. A failed checkout makes the record guard skip and the
+      # drop revoke as before. The files come from master's tip (the default ref),
+      # never the PR head, because this job holds write grants.
       - name: Checkout the base ref (trusted classifier lib)
+        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-signoff.outputs.stale_record == 'true' }}
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
       - name: Record or revoke the approved diff fingerprint
+        # Runs only when the gate asked for a write: record on approval (also from a
+        # stale head), or drop. A cancelled gate was superseded by a newer run, which
+        # owns the write. With !cancelled() a cancelled run skips this step.
+        if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
         id: write
         # A failed write never adds a red check (pr-armable.sh condition 15).
         # A failed record leaves no fingerprint, so the next push drops the
         # label (fail closed). A failed drop leaves the gate red, and the
         # revoked marker posted first makes the next run drop again.
         continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -890,8 +727,148 @@ jobs:
             fi
           fi
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
-          # The record is on the PR now, so post-status may dispatch the gate for a newer head (backlog#2250).
+          # The record is on the PR now, so the last step may dispatch the gate for a newer head (backlog#2250).
           if [ "$VERDICT" = "record" ]; then echo "recorded=true" >> "$GITHUB_OUTPUT"; fi
           if [ "$VERDICT" = "drop" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
+          fi
+      - name: Post the verdict on the PR head
+        if: ${{ needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.poster != 'evaluate' }}
+        env:
+          POSTER: ${{ needs.human-signoff.outputs.poster }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          STATE: ${{ needs.human-signoff.outputs.state }}
+          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+          HELD: ${{ steps.write.outputs.held }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
+          if [ -n "${HELD:-}" ]; then echo "The write step held the revoke ($HELD); another run judges this PR. Posting nothing."; exit 0; fi
+          # No poster name means evaluate's runner died. Post for it, unless its own
+          # verdict already reached the head. A failed read posts (red, fail closed).
+          if [ -z "${POSTER:-}" ]; then
+            MINE=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/status?per_page=100" \
+              --jq '[.statuses[] | select(.context == "human-signoff" and .state != "pending" and .target_url == env.RUN_URL)] | length') || MINE=0
+            if [[ "$MINE" =~ ^[1-9][0-9]*$ ]]; then echo "Evaluate already posted this run's verdict; posting nothing."; exit 0; fi
+          fi
+          case "$STATE" in success|failure) ;; *) STATE=error ;; esac
+          # Only the evaluate job has a group, so an older run can finish after the
+          # owner removed human-approved, and its success would replace the newer
+          # run's status. keep and record rest on that label, so their success needs
+          # it still on the PR.
+          case "$STATE:$VERDICT" in
+            success:keep|success:record)
+              LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'any(.labels[]; .name == "human-approved")') || LIVE=unknown
+              if [ "$LIVE" != true ]; then
+                echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+                exit 0
+              fi ;;
+          esac
+          if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
+            -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
+            echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+          fi
+      - name: Sync the needs-a-human label with the gate result
+        # Runs once the gate mapped a state. A cancelled gate was superseded by a
+        # newer run, which owns the label instead.
+        if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+        # The label is advisory. A label API error must never add a red check
+        # that bin/lib/pr-armable.sh condition (15) would read as a CI failure.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+          RESULT: ${{ needs.human-signoff.outputs.state }}
+          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
+          LABELS: ${{ needs.human-signoff.outputs.labels }}
+          HELD: ${{ steps.write.outputs.held }}
+        run: |
+          set -euo pipefail
+          # The head moved during the gate's wait. The newer head's run owns the label.
+          if [ "$VERDICT" = "superseded" ]; then
+            echo "Gate superseded by a newer head; label left alone"
+            exit 0
+          fi
+          if [ -n "${HELD:-}" ]; then echo "The write step held the revoke ($HELD); another run owns the label"; exit 0; fi
+          if [ "$RESULT" = "failure" ]; then
+            # Create the label on first use; a no-op once it exists.
+            gh label create needs-a-human --color D93F0B \
+              --description "Blocked on the human-signoff check; a maintainer must inspect it and apply human-approved" \
+              2>/dev/null || true
+            gh api --method POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=needs-a-human' >/dev/null \
+              || echo "::warning::Could not add needs-a-human to PR #$PR (a Dependabot-triggered run has a read-only token)"
+          elif case ",$LABELS," in *,needs-a-human,*) true ;; *) false ;; esac; then
+            gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/needs-a-human" >/dev/null \
+              || echo "::warning::Could not remove needs-a-human from PR #$PR (a Dependabot-triggered run has a read-only token)"
+          fi
+      # All checks settled no longer hears this gate finish: this run belongs to
+      # master's tip, so the aggregator's workflow_run trigger never sees it.
+      # Re-settle the PR head here with the script from the checkout above.
+      - name: Re-settle All checks settled on the PR head
+        # Keep --self, --anchor and --ignore equal to all-checks-settled.yml
+        # (bin/test-human-signoff-classifier pins them), so both writers of the
+        # context reach the same verdict.
+        if: ${{ needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && needs.human-signoff.outputs.verdict != 'superseded' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
+          OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}
+        run: |
+          set -euo pipefail
+          # A Dependabot-triggered run has a read-only token, so this write can
+          # fail. A failed job here would put a red check on master's tip, so
+          # warn and go on, like the verdict post above.
+          # human-signoff is in --ignore, so its verdict never changes All checks
+          # settled and the script's change test never fires. A success verdict
+          # forces the merge-line dispatch instead (backlog#1990).
+          line_force=()
+          if [ "$SIGNOFF_STATE" = success ]; then line_force=(--line-dispatch-force); fi
+          if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA" \
+            --context='All checks settled' --target-url="$RUN_URL" \
+            --line-dispatch=update-behind-prs.yml \
+            "${line_force[@]}" \
+            --self='Aggregate check status,All checks settled' \
+            --anchor='Tests and Analysis,E2E Tests,Meta checks,Infection PHP (per-PR diff)' \
+            --ignore='human-signoff,needs-a-human label,human-approved fingerprint,auto-mergeable label,Enable auto-merge,notify-merge-digest,notify-fixed,Dispatch hotfix pass,Infection PHP,Plan mutation shards,Mutation coverage,Aggregate MSI,Infection PHP s01,Infection PHP s02,Infection PHP s03,Infection PHP s04,Infection PHP s05,Infection PHP s06,Infection PHP s07,Infection PHP s08,Infection PHP s09,Infection PHP s10,Notify Mutation Failure'
+          then
+            echo "::warning::Could not re-settle All checks settled on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run all-checks-settled.yml -f pr_number=${PR:-N}"
+          fi
+      # A drop on a newer head can hold its revoke and post no status, while this
+      # run posts only on its own head (backlog#2250). With the record on the PR,
+      # re-read the live head; when it moved, dispatch the gate for it. That run
+      # reads this record and posts the newer head's status. Only a workflow_run
+      # run with a posted record dispatches: a dispatch never runs before the
+      # record exists (a dispatch run never defers its drop), and a dispatched
+      # run never dispatches again. head_sha lets the settle sweep count it.
+      - name: Dispatch the gate for a newer head after a record
+        if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' && github.event_name == 'workflow_run' && steps.write.outputs.recorded == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+        run: |
+          # Every failure warns and exits 0. The head then stays pending and the
+          # all-checks-settled sweep re-runs the gate after 120 minutes, as before.
+          if ! source bin/lib/human-signoff-classifier.sh 2>/dev/null || ! declare -F hs_moved_head >/dev/null; then
+            echo "::warning::base lib has no hs_moved_head; no newer-head dispatch"; exit 0
+          fi
+          if ! hs_pr_number_ok "$PR"; then echo "::warning::no usable PR number; no newer-head dispatch"; exit 0; fi
+          # Newer-head dispatch point (backlog#2250).
+          LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha') || { echo "::warning::could not re-read PR #$PR; no newer-head dispatch. Run: gh workflow run human-signoff.yml -f pr_number=$PR"; exit 0; }
+          if ! NEW_HEAD=$(hs_moved_head "$HEAD_SHA" "$LIVE"); then
+            echo "PR #$PR head is still $HEAD_SHA (live read: '$LIVE'); no dispatch"; exit 0
+          fi
+          if gh workflow run human-signoff.yml --repo "$GH_REPO" --ref master -f pr_number="$PR" -f head_sha="$NEW_HEAD"; then
+            echo "Head moved from $HEAD_SHA to $NEW_HEAD after the record; dispatched the gate for it"
+          else
+            echo "::warning::Could not dispatch human-signoff for $NEW_HEAD (a Dependabot-triggered run has a read-only token). The all-checks-settled sweep re-runs it after 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=$PR"
           fi
